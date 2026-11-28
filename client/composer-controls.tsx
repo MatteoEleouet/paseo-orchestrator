@@ -7,7 +7,7 @@ import {
 } from "@getpaseo/plugin/client";
 import { Action, Modal, Select, Toggle } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
-import { Text } from "react-native";
+import { Text, View } from "react-native";
 import { pickMode } from "../shared/modes";
 import {
   COMPOSER_TEAM_KEY,
@@ -44,7 +44,7 @@ const TEAM_DEFAULT = {
 
 const ROLE_HINTS: Record<TeamRole, string> = {
   implementer: "Code chaque tâche dans son worktree",
-  reviewer: "Relit chaque tâche, sans rien modifier",
+  reviewer: "Vérifie chaque tâche avec un regard neuf",
 };
 
 function saveTeam(composer: PluginComposer, team: ComposerTeam | null): Promise<void> {
@@ -108,12 +108,11 @@ export function NeonTeamButton({ theme, layout }: PluginComposerItemProps) {
       <Action title="Équipe Neon" icon="Users" onPress={() => setOpen(true)} />
       <Modal title="Équipe Neon" open={open} onOpenChange={setOpen}>
         <Modal.Content>
-          <Text style={{ color: theme.colors.foregroundMuted }}>
-            Le planificateur conçoit le plan en lecture seule. Chaque tâche part ensuite dans son worktree avec
-            l'implémenteur, puis un relecteur neuf la vérifie avant la fusion.
-          </Text>
+          <Text style={{ color: theme.colors.foregroundMuted }}>Le modèle et l'effort de chaque rôle, pour cette demande.</Text>
           <ComposerTeamEditor composer={composer} team={team} theme={theme} />
-          <Button theme={theme} label="Terminé" onPress={() => setOpen(false)} />
+          <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
+            <Button theme={theme} label="Terminé" onPress={() => setOpen(false)} />
+          </View>
         </Modal.Content>
       </Modal>
     </>
@@ -146,8 +145,9 @@ function ComposerTeamEditor({
   const planner: TeamRow = {
     key: "planner",
     title: ROLE_LABELS.planner,
-    hint: "Le modèle de ce composer, en lecture seule",
+    hint: "Conçoit le plan : c'est le modèle de ce composer",
     icon: "Map",
+    access: "read",
     options: profiles
       .filter((profile) => runnable(profile) && readOnlyModes.get(profile.provider))
       .map((profile) => profileOption(profile, available)),
@@ -194,6 +194,7 @@ function useTeamRow(
     title: ROLE_LABELS[role],
     hint: ROLE_HINTS[role],
     icon: ROLE_ICONS[role],
+    access: role === "implementer" ? "write" : "read",
     options: [
       TEAM_DEFAULT,
       ...profiles

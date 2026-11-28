@@ -19,9 +19,9 @@ import { TeamEditor, type TeamRow } from "./team-editor";
 
 const ROLE_ICONS: Record<Role, string> = { planner: "Map", implementer: "Hammer", reviewer: "ScanSearch" };
 const ROLE_HINTS: Record<Role, string> = {
-  planner: "Conçoit le plan, en lecture seule",
+  planner: "Conçoit le plan",
   implementer: "Code chaque tâche dans son worktree",
-  reviewer: "Relit chaque tâche, sans rien modifier",
+  reviewer: "Vérifie chaque tâche avec un regard neuf",
 };
 
 /** Starts a run; the role pickers replace the team's profiles and reasoning levels for this run only. */
@@ -138,6 +138,7 @@ function useRoleRow(
     title: ROLE_LABELS[role],
     hint: ROLE_HINTS[role],
     icon: ROLE_ICONS[role],
+    access: role === "implementer" ? "write" : "read",
     options: profiles.filter(fits).map((candidate) => profileOption(candidate, available)),
     current: profile ? profileOption(profile, available) : null,
     // A level belongs to a model: a new profile starts from its own.

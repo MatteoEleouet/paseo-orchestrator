@@ -18,7 +18,9 @@ export interface TeamRow {
   title: string;
   hint: string;
   icon: string;
-  /** What ◂ ▸ cycle through. */
+  /** What the role may do in its working tree, shown as a badge. */
+  access: "read" | "write";
+  /** What ‹ › cycle through. */
   options: ModelOption[];
   /** The role's model now; it may sit outside `options`, such as a model picked elsewhere. */
   current: ModelOption | null;
@@ -34,21 +36,18 @@ export interface TeamRow {
   onLevel?: (level: string) => void | Promise<void>;
 }
 
-/**
- * The whole team on one surface, one row per role: ◂ model ▸ with its position, then a notched
- * effort slider with one stop per reasoning level the model offers.
- */
+/** The whole team on one surface: per role, a model stepper and an effort slider over the model's levels. */
 export function TeamEditor({ rows, theme, compact }: { rows: TeamRow[]; theme: PluginTheme; compact: boolean }) {
   return (
-    <View style={{ gap: 10 }}>
+    <View style={{ gap: compact ? 10 : 12 }}>
       {rows.map((row) => (
-        <TeamRowView key={row.key} row={row} theme={theme} compact={compact} />
+        <RoleCard key={row.key} row={row} theme={theme} compact={compact} />
       ))}
     </View>
   );
 }
 
-function TeamRowView({ row, theme, compact }: { row: TeamRow; theme: PluginTheme; compact: boolean }) {
+function RoleCard({ row, theme, compact }: { row: TeamRow; theme: PluginTheme; compact: boolean }) {
   const toast = useToast();
   const [pending, setPending] = useState(false);
   const run = (work: () => void | Promise<void>) => {
@@ -58,50 +57,84 @@ function TeamRowView({ row, theme, compact }: { row: TeamRow; theme: PluginTheme
       .catch((error: unknown) => toast.error(error instanceof Error ? error.message : String(error)))
       .finally(() => setPending(false));
   };
-  const onSelect = row.onSelect;
-  const onLevel = row.onLevel;
+  const { onSelect, onLevel } = row;
 
   return (
     <View
       style={{
-        flexDirection: compact ? "column" : "row",
-        alignItems: compact ? "stretch" : "center",
-        gap: compact ? 10 : 16,
-        padding: 12,
-        borderRadius: 12,
+        gap: 14,
+        padding: compact ? 12 : 16,
+        borderRadius: 14,
         borderWidth: 1,
         borderColor: theme.colors.border,
         backgroundColor: theme.colors.surface1,
         opacity: pending ? 0.6 : 1,
       }}
     >
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 10, width: compact ? undefined : 150 }}>
-        <Icon name={row.icon} size={18} color={theme.colors.accent} />
-        <View style={{ flexShrink: 1 }}>
-          <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>{row.title}</Text>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{row.hint}</Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+        <View
+          style={{
+            width: 34,
+            height: 34,
+            borderRadius: 17,
+            alignItems: "center",
+            justifyContent: "center",
+            backgroundColor: theme.colors.surface2,
+          }}
+        >
+          <Icon name={row.icon} size={17} color={theme.colors.accent} />
+        </View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={{ color: theme.colors.foreground, fontWeight: "700", fontSize: 15 }}>{row.title}</Text>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }} numberOfLines={1}>
+            {row.hint}
+          </Text>
+        </View>
+        <Badge theme={theme} label={row.access === "read" ? "Lecture seule" : "Écrit le code"} />
+      </View>
+      {/* Side by side on wide layouts, stacked on phones. */}
+      <View style={{ flexDirection: compact ? "column" : "row", alignItems: compact ? "stretch" : "center", gap: compact ? 14 : 20 }}>
+        <View style={{ flex: compact ? undefined : 1.15, minWidth: 0 }}>
+          <ModelStepper
+            row={row}
+            theme={theme}
+            disabled={pending}
+            onSelect={onSelect ? (option) => run(() => onSelect(option)) : undefined}
+          />
+        </View>
+        <View style={{ flex: compact ? undefined : 1, minWidth: 0 }}>
+          <EffortSlider
+            levels={row.levels}
+            note={row.levelNote}
+            level={row.level}
+            isDefault={row.levelIsDefault}
+            theme={theme}
+            disabled={pending}
+            onLevel={onLevel ? (level) => run(() => onLevel(level)) : undefined}
+          />
         </View>
       </View>
-      <ModelSwitcher
-        row={row}
-        theme={theme}
-        disabled={pending}
-        onSelect={onSelect ? (option) => run(() => onSelect(option)) : undefined}
-      />
-      <EffortSlider
-        levels={row.levels}
-        note={row.levelNote}
-        level={row.level}
-        isDefault={row.levelIsDefault}
-        theme={theme}
-        disabled={pending}
-        onLevel={onLevel ? (level) => run(() => onLevel(level)) : undefined}
-      />
     </View>
   );
 }
 
-function ModelSwitcher({
+function Badge({ theme, label }: { theme: PluginTheme; label: string }) {
+  return (
+    <View
+      style={{
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+      }}
+    >
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>{label}</Text>
+    </View>
+  );
+}
+
+function ModelStepper({
   row,
   theme,
   disabled,
@@ -120,44 +153,87 @@ function ModelSwitcher({
     const from = index === -1 ? (delta > 0 ? -1 : 0) : index;
     onSelect(row.options[(from + delta + count) % count]);
   };
-  const arrow = (name: string, delta: number, label: string) => (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={`${label} : ${row.title}`}
-      disabled={disabled || !canCycle}
-      onPress={() => step(delta)}
-      hitSlop={8}
-      style={({ pressed }) => ({
-        padding: 4,
-        borderRadius: 6,
-        opacity: canCycle ? 1 : 0.25,
-        backgroundColor: pressed ? theme.colors.surface2 : "transparent",
-      })}
-    >
-      <Icon name={name} size={16} color={theme.colors.foregroundMuted} />
-    </Pressable>
-  );
 
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
-      {arrow("ChevronLeft", -1, "Modèle précédent")}
-      <View style={{ flex: 1, minWidth: 0, alignItems: "center" }}>
-        <Text style={{ color: theme.colors.accent, fontWeight: "700" }} numberOfLines={1}>
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 10,
+        padding: 6,
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+        backgroundColor: theme.colors.surface0,
+      }}
+    >
+      {canCycle ? (
+        <StepButton theme={theme} icon="ChevronLeft" label={`Modèle précédent : ${row.title}`} disabled={disabled} onPress={() => step(-1)} />
+      ) : null}
+      <View style={{ flex: 1, minWidth: 0, paddingVertical: 4, paddingLeft: canCycle ? 0 : 8 }}>
+        <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "600" }} numberOfLines={1}>
           {row.current?.label ?? "Aucun modèle"}
         </Text>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }} numberOfLines={1}>
-          {row.current?.detail ?? ""}
-        </Text>
+        {row.current?.detail ? (
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }} numberOfLines={1}>
+            {row.current.detail}
+          </Text>
+        ) : null}
       </View>
-      {arrow("ChevronRight", 1, "Modèle suivant")}
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, minWidth: 40, textAlign: "right" }}>
+      <Text
+        style={{
+          color: theme.colors.foregroundMuted,
+          fontSize: 12,
+          fontVariant: ["tabular-nums"],
+          paddingRight: canCycle ? 0 : 8,
+        }}
+      >
         {onSelect ? `${index === -1 ? "–" : index + 1} / ${count}` : "fixé"}
       </Text>
+      {canCycle ? (
+        <StepButton theme={theme} icon="ChevronRight" label={`Modèle suivant : ${row.title}`} disabled={disabled} onPress={() => step(1)} />
+      ) : null}
     </View>
   );
 }
 
-const STOP = 14;
+function StepButton({
+  theme,
+  icon,
+  label,
+  disabled,
+  onPress,
+}: {
+  theme: PluginTheme;
+  icon: string;
+  label: string;
+  disabled: boolean;
+  onPress(): void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      disabled={disabled}
+      onPress={onPress}
+      hitSlop={6}
+      style={({ pressed }) => ({
+        width: 34,
+        height: 34,
+        borderRadius: 9,
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: pressed ? theme.colors.border : theme.colors.surface2,
+      })}
+    >
+      <Icon name={icon} size={16} color={theme.colors.foreground} />
+    </Pressable>
+  );
+}
+
+const STOP = 16;
+const TRACK = 4;
+const LABEL_WIDTH = 76;
 
 function EffortSlider({
   levels,
@@ -176,56 +252,104 @@ function EffortSlider({
   disabled: boolean;
   onLevel?: (level: string) => void;
 }) {
-  if (levels.length === 0) {
-    return (
-      <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Effort</Text>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontStyle: "italic" }}>{note}</Text>
-      </View>
-    );
-  }
   const selected = levels.findIndex((entry) => entry.id === level);
-  const active = isDefault ? theme.colors.foregroundMuted : theme.colors.accent;
-  const label = selected === -1 ? "par défaut" : `${levels[selected].label}${isDefault ? " (défaut)" : ""}`;
+  // The chosen level already stands out under the track; the header only says when nothing is forced.
+  const summary = levels.length === 0 ? note : isDefault ? "par défaut" : "";
+  const header = (
+    <View style={{ flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>Effort</Text>
+      <Text
+        style={{ flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: 12, fontStyle: "italic" }}
+        numberOfLines={1}
+      >
+        {summary}
+      </Text>
+    </View>
+  );
+  if (levels.length === 0) return header;
+
+  const color = isDefault ? theme.colors.foregroundMuted : theme.colors.accent;
+  const position = (index: number) => (levels.length === 1 ? 50 : (index / (levels.length - 1)) * 100);
+  const enabled = Boolean(onLevel) && !disabled;
 
   return (
-    <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 10, minWidth: 0 }}>
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Effort</Text>
-      <View style={{ flex: 1, flexDirection: "row", alignItems: "center", minWidth: 80 }}>
+    <View style={{ gap: 6 }}>
+      {header}
+      {/* Each stop sits at its exact share of the track, which starts and ends half a stop in. */}
+      <View style={{ height: STOP + 8, justifyContent: "center", marginHorizontal: STOP / 2 }}>
+        <View style={{ height: TRACK, borderRadius: TRACK / 2, backgroundColor: theme.colors.border }} />
+        {selected > 0 ? (
+          <View
+            style={{
+              position: "absolute",
+              left: 0,
+              width: `${position(selected)}%`,
+              height: TRACK,
+              borderRadius: TRACK / 2,
+              backgroundColor: color,
+            }}
+          />
+        ) : null}
         {levels.map((entry, index) => {
-          const reached = selected !== -1 && index <= selected;
+          const isSelected = index === selected;
+          const reached = selected !== -1 && index < selected;
           return (
-            <View key={entry.id} style={{ flexDirection: "row", alignItems: "center", flex: index === 0 ? 0 : 1 }}>
-              {index > 0 ? (
-                <View style={{ flex: 1, height: 2, backgroundColor: reached ? active : theme.colors.border }} />
-              ) : null}
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Effort ${entry.label}`}
-                accessibilityState={{ selected: index === selected, disabled: disabled || !onLevel }}
-                disabled={disabled || !onLevel}
-                onPress={() => onLevel?.(entry.id)}
-                hitSlop={10}
-                style={{
-                  width: STOP,
-                  height: STOP,
-                  borderRadius: STOP / 2,
-                  borderWidth: 2,
-                  borderColor: reached ? active : theme.colors.border,
-                  backgroundColor: index === selected ? active : reached ? active : theme.colors.surface0,
-                  transform: [{ scale: index === selected ? 1.25 : 1 }],
-                }}
-              />
-            </View>
+            <Pressable
+              key={entry.id}
+              accessibilityRole="button"
+              accessibilityLabel={`Effort ${entry.label}`}
+              accessibilityState={{ selected: isSelected, disabled: !enabled }}
+              disabled={!enabled}
+              onPress={() => onLevel?.(entry.id)}
+              hitSlop={10}
+              style={{
+                position: "absolute",
+                left: `${position(index)}%`,
+                marginLeft: -STOP / 2,
+                width: STOP,
+                height: STOP,
+                borderRadius: STOP / 2,
+                borderWidth: isSelected ? 4 : 2,
+                borderColor: isSelected || reached ? color : theme.colors.border,
+                backgroundColor: reached ? color : theme.colors.surface0,
+              }}
+            />
           );
         })}
       </View>
-      <Text
-        style={{ color: isDefault ? theme.colors.foregroundMuted : theme.colors.foreground, fontSize: 12, minWidth: 64, textAlign: "right" }}
-        numberOfLines={1}
-      >
-        {label}
-      </Text>
+      <View style={{ height: 18, marginHorizontal: STOP / 2 }}>
+        {levels.map((entry, index) => {
+          const first = index === 0;
+          const last = index === levels.length - 1 && levels.length > 1;
+          return (
+            <Pressable
+              key={entry.id}
+              accessibilityElementsHidden
+              importantForAccessibility="no"
+              disabled={!enabled}
+              onPress={() => onLevel?.(entry.id)}
+              style={{
+                position: "absolute",
+                left: `${position(index)}%`,
+                width: LABEL_WIDTH,
+                marginLeft: first ? -STOP / 2 : last ? -LABEL_WIDTH + STOP / 2 : -LABEL_WIDTH / 2,
+              }}
+            >
+              <Text
+                style={{
+                  textAlign: first ? "left" : last ? "right" : "center",
+                  fontSize: 12,
+                  color: index === selected ? color : theme.colors.foregroundMuted,
+                  fontWeight: index === selected ? "700" : "400",
+                }}
+                numberOfLines={1}
+              >
+                {entry.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
     </View>
   );
 }
