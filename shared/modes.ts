@@ -1,17 +1,35 @@
-import type { Profile } from "./settings";
-
 /** What a role may do in its working tree. */
 export type Access = "read" | "write";
 
-/**
- * Paseo mode ids per provider (Paseo 0.18.1). The planner and the reviewer must run read-only, so a
- * provider missing from READ_MODES needs `readMode` on its profile.
- */
-const WRITE_MODES: Record<string, string> = { claude: "auto", opencode: "build", antigravity: "full-access" };
-const READ_MODES: Record<string, string> = { claude: "plan", opencode: "plan", antigravity: "plan" };
+/** A provider mode as Paseo lists it. */
+export interface ModeInfo {
+  id: string;
+  label: string;
+  colorTier?: string;
+}
 
-export function modeFor(profile: Profile, access: Access): string | undefined {
-  return access === "read"
-    ? (profile.readMode ?? READ_MODES[profile.provider])
-    : (profile.writeMode ?? WRITE_MODES[profile.provider]);
+function isReadOnly(mode: ModeInfo): boolean {
+  return mode.colorTier === "planning" || mode.id === "plan" || /read[-_ ]?only/i.test(`${mode.id} ${mode.label}`);
+}
+
+/** The order Paseo Agent Team uses for unattended work: a reviewed auto mode first. */
+const WRITE_PREFERENCES: ((mode: ModeInfo) => boolean)[] = [
+  (mode) => mode.id === "auto-review",
+  (mode) => mode.id === "auto",
+  (mode) => /\bauto/i.test(`${mode.id} ${mode.label}`),
+  (mode) => !isReadOnly(mode) && mode.colorTier !== "dangerous",
+];
+
+/**
+ * Picks a role's mode from the modes a provider declares. Read-only roles (planner, reviewer) take
+ * the provider's planning mode; writing roles take a reviewed auto mode, otherwise the first mode
+ * that is neither read-only nor dangerous. Undefined means the provider offers no fitting mode.
+ */
+export function pickMode(modes: readonly ModeInfo[], access: Access): string | undefined {
+  if (access === "read") return modes.find(isReadOnly)?.id;
+  for (const preferred of WRITE_PREFERENCES) {
+    const mode = modes.find(preferred);
+    if (mode) return mode.id;
+  }
+  return undefined;
 }

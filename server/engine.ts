@@ -1,49 +1,54 @@
 import { randomUUID } from "node:crypto";
+import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import type { PluginSettings } from "@getpaseo/plugin/server";
 import type { ParseResult } from "../shared/json";
 import { parsePlan, type Plan, type PlanTask } from "../shared/plan";
 import {
   RUN_CARD_KIND,
   RUN_CARD_VERSION,
+  TERMINAL_RUN_STATUSES,
   toRunCard,
+  type getTeam,
   type Run,
-  type TaskState,
   type startRun,
+  type TaskState,
 } from "../shared/run";
-import type { RpcInput } from "@getpaseo/plugin";
-import { neonSettings, type NeonSettings, type Role } from "../shared/settings";
-import { parseVerdict, type Verdict } from "../shared/verdict";
+import { neonSettings, ROLE_ACCESS, type NeonSettings, type Role } from "../shared/settings";
+import { isBlocking, parseVerdict, type Verdict } from "../shared/verdict";
 import {
   agentConfig,
   finishTurn,
-  resolveRoles,
   type AgentHandle,
   type PaseoApi,
-  type TurnOutcome,
+  type TurnOptions,
   type WorkspaceHandle,
 } from "./agents";
 import {
-  commitAll,
+  commitReviewed,
   commonDir,
   currentBranch,
   errorMessage,
   hasUncommittedChanges,
   mergeBranch,
   repoRoot,
+  requireIdentity,
   stagedChanges,
 } from "./git";
 import {
   fixPrompt,
   implementerPrompt,
   jsonCorrectionPrompt,
+  MAX_DIFF_CHARS,
   NO_CHANGES_VERDICT,
   plannerPrompt,
   reviewerPrompt,
 } from "./prompts";
+import { effectiveSettings, prepareRoles, selectRoles } from "./roles";
 import { blockedTasks, readyTasks } from "./schedule";
 import type { RunStore } from "./store";
 
 type StartInput = RpcInput<typeof startRun>;
+type TurnStart = Parameters<typeof finishTurn>[1];
 
 /** What the run needs from the settings once the plan is approved. */
 interface Limits {
@@ -53,11 +58,15 @@ interface Limits {
   reviewMs: number;
 }
 
-/** A run in progress: its cancel switch and the worker agents to stop on cancel. */
+/** A run in progress: its cancel switch and the agents a cancel must stop. */
 interface ActiveRun {
   controller: AbortController;
   workers: Set<AgentHandle>;
+  /** Stopped by a cancel only while it is still planning. */
+  planner: AgentHandle | null;
 }
+
+const IGNORE_PERMISSION = async () => undefined;
 
 export class Engine {
   private readonly active = new Map<string, ActiveRun>();
@@ -72,15 +81,25 @@ export class Engine {
   async repoOf(paseo: PaseoApi, workspaceId: string): Promise<{ root: string; gitDir: string }> {
     const workspace = await paseo.workspaces.ref(workspaceId).refresh();
     if (!workspace) throw new Error("Espace de travail introuvable.");
-    const [root, gitDir] = await Promise.all([repoRoot(workspace.workspaceDirectory), commonDir(workspace.workspaceDirectory)]);
+    const directory = workspace.workspaceDirectory;
+    const [root, gitDir] = await Promise.all([repoRoot(directory), commonDir(directory)]);
     await this.store.load(gitDir);
     return { root, gitDir };
   }
 
+  /** The team a new run in this workspace would get. */
+  async team(paseo: PaseoApi, workspaceId: string): Promise<RpcOutput<typeof getTeam>> {
+    const { root } = await this.repoOf(paseo, workspaceId);
+    const { settings, repoConfigPath } = await effectiveSettings(await this.readSettings(), root);
+    return { profiles: settings.profiles, roles: settings.roles, repoConfigPath };
+  }
+
   async start(input: StartInput, paseo: PaseoApi): Promise<string> {
-    const settings = await this.readSettings();
-    const roles = resolveRoles(settings, input.roles);
     const { root, gitDir } = await this.repoOf(paseo, input.workspaceId);
+    await requireIdentity(root);
+    const { settings, repoConfigPath } = await effectiveSettings(await this.readSettings(), root);
+    const roles = await prepareRoles(paseo, selectRoles(settings, input.roles));
+    const dirty = await hasUncommittedChanges(root);
     const now = new Date().toISOString();
     const run: Run = {
       id: randomUUID(),
@@ -97,24 +116,29 @@ export class Engine {
       integration: null,
       tasks: [],
       error: null,
-      notes: (await hasUncommittedChanges(root))
-        ? ["Les changements non commités de l'espace de travail ne sont pas inclus : Neon part du dernier commit."]
-        : [],
+      notes: [
+        ...(repoConfigPath ? [`Équipe lue dans ${repoConfigPath}.`] : []),
+        ...(dirty ? ["Les changements non commités de l'espace de travail ne sont pas inclus : Neon part du dernier commit."] : []),
+      ],
+      cleanedAt: null,
       createdAt: now,
       updatedAt: now,
     };
-    await this.store.save(run);
+    await this.persist(run);
     this.launch(run, paseo, () => this.plan(run, paseo, settings));
     return run.id;
   }
 
   async approve(runId: string, paseo: PaseoApi): Promise<void> {
     const run = this.store.get(runId);
-    if (run.status !== "plan_ready") throw new Error("Ce plan n'attend pas de validation.");
-    const settings = await this.readSettings();
+    if (run.status !== "plan_ready" || this.active.has(runId)) throw new Error("Ce plan n'attend pas de validation.");
+    // Flipped before any await, so a second tap or another device cannot start the run twice.
     run.status = "running";
-    await this.save(run, paseo);
-    this.launch(run, paseo, () => this.execute(run, paseo, limitsOf(settings)));
+    this.launch(run, paseo, async () => {
+      await this.save(run, paseo);
+      const { settings } = await effectiveSettings(await this.readSettings(), run.repoDir);
+      await this.execute(run, paseo, limitsOf(settings));
+    });
   }
 
   async cancel(runId: string, paseo: PaseoApi): Promise<void> {
@@ -127,7 +151,32 @@ export class Engine {
       return;
     }
     active.controller.abort();
-    await Promise.all([...active.workers].map((agent) => agent.archive().catch(() => undefined)));
+    const agents = [...active.workers, ...(run.status === "planning" && active.planner ? [active.planner] : [])];
+    await Promise.all(agents.map((agent) => agent.archive().catch(() => undefined)));
+  }
+
+  /** Archives the workspaces a finished run left behind (failed tasks, integration); branches stay. */
+  async cleanup(runId: string, paseo: PaseoApi): Promise<number> {
+    const run = this.store.get(runId);
+    if (this.active.has(runId) || !TERMINAL_RUN_STATUSES.includes(run.status)) {
+      throw new Error("Seule une exécution terminée peut être rangée.");
+    }
+    const archived = await archiveWorkspaces(paseo, [
+      ...run.tasks.map((task) => task.workspaceId),
+      run.integration?.workspaceId ?? null,
+    ]);
+    run.cleanedAt = new Date().toISOString();
+    await this.save(run, paseo);
+    return archived;
+  }
+
+  /** Active runs and runs finished in the last day, across every repository loaded so far. */
+  recentRuns(): Run[] {
+    const since = Date.now() - 24 * 60 * 60_000;
+    return this.store
+      .all()
+      .filter((run) => !TERMINAL_RUN_STATUSES.includes(run.status) || Date.parse(run.updatedAt) > since)
+      .slice(0, 20);
   }
 
   /** Stops orchestrating; agents keep their history and the runs read as interrupted on next load. */
@@ -136,15 +185,21 @@ export class Engine {
   }
 
   private launch(run: Run, paseo: PaseoApi, work: () => Promise<void>): void {
-    const controller = new AbortController();
-    this.active.set(run.id, { controller, workers: new Set() });
+    const entry: ActiveRun = { controller: new AbortController(), workers: new Set(), planner: null };
+    this.active.set(run.id, entry);
+    const { signal } = entry.controller;
     void work()
       .catch(async (error: unknown) => {
-        run.status = controller.signal.aborted ? "cancelled" : "failed";
-        run.error = controller.signal.aborted ? null : errorMessage(error);
+        run.status = signal.aborted ? "cancelled" : "failed";
+        run.error = signal.aborted ? null : errorMessage(error);
+        for (const task of run.tasks) {
+          if (!["done", "failed", "blocked", "cancelled"].includes(task.status)) task.status = "cancelled";
+          task.waitingPermission = false;
+        }
         await this.save(run, paseo);
       })
       .finally(() => {
+        if (this.active.get(run.id) !== entry) return;
         this.active.delete(run.id);
         this.mergeQueues.delete(run.id);
       });
@@ -157,17 +212,14 @@ export class Engine {
       prompt: plannerPrompt(run.request),
       labels: labels(run, "planner"),
     });
+    this.activeOf(run).planner = planner;
     run.plannerAgentId = planner.id;
     await this.save(run, paseo);
 
-    const plan = await this.askJson(
-      run,
-      planner,
-      (ms) => planner.waitForFinish(ms),
-      parsePlan,
-      minutes(settings.timeoutMinutes.plan),
-      async () => undefined,
-    );
+    const plan = await this.askJson(run, planner, "planner", (ms) => planner.waitForFinish(ms), parsePlan, {
+      timeoutMs: minutes(settings.timeoutMinutes.plan),
+      onPermission: IGNORE_PERMISSION,
+    });
     this.checkpoint(run);
     run.plan = plan;
     run.tasks = plan.tasks.map(initialTask);
@@ -189,6 +241,7 @@ export class Engine {
     });
     run.integration = { workspaceId: integration.id, branch, directory: await directoryOf(integration) };
     await this.save(run, paseo);
+    this.checkpoint(run);
 
     const signal = this.signalOf(run);
     const running = new Map<string, Promise<void>>();
@@ -223,6 +276,10 @@ export class Engine {
     if (signal.aborted) {
       for (const task of run.tasks) if (task.status === "pending") task.status = "cancelled";
       run.status = "cancelled";
+      await archiveWorkspaces(
+        paseo,
+        run.tasks.filter((task) => task.status === "cancelled").map((task) => task.workspaceId),
+      );
     } else {
       const unfinished = run.tasks.filter((task) => task.status !== "done").length;
       run.status = unfinished === 0 ? "done" : "failed";
@@ -236,21 +293,25 @@ export class Engine {
     const planTask = plan.tasks[index];
     const integration = run.integration;
     if (!integration) throw new Error("La branche d'intégration manque.");
-    const signal = this.signalOf(run);
     const branch = `${integration.branch}--${index + 1}`;
 
     const workspace = await paseo.workspaces.create({
       source: { kind: "worktree", cwd: run.repoDir, action: "branch-off", refName: integration.branch, branchName: branch },
       title: `Neon · ${shorten(task.title, 50)}`,
     });
-    const directory = await directoryOf(workspace);
     task.workspaceId = workspace.id;
     task.branch = branch;
     await this.save(run, paseo);
+    this.checkpoint(run);
+    const directory = await directoryOf(workspace);
 
-    const onPermission = async (waiting: boolean) => {
-      task.waitingPermission = waiting;
-      await this.save(run, paseo);
+    const turn = {
+      access: ROLE_ACCESS.implementer,
+      timeoutMs: limits.implementMs,
+      onPermission: async (waiting: boolean) => {
+        task.waitingPermission = waiting;
+        await this.save(run, paseo);
+      },
     };
     const implementer = await this.createWorker(run, workspace, "implementer", {
       title: `Neon · ${task.id} · implémentation`,
@@ -258,37 +319,32 @@ export class Engine {
     });
     task.implementerAgentId = implementer.id;
     await this.save(run, paseo);
-    expectOk(await finishTurn(implementer, (ms) => implementer.waitForFinish(ms), limits.implementMs, onPermission, signal), "Implémentation");
+    await this.turn(run, implementer, (ms) => implementer.waitForFinish(ms), turn, "Implémentation");
 
     for (;;) {
       this.checkpoint(run);
       task.status = "reviewing";
       await this.save(run, paseo);
-      const verdict = await this.review(run, task, planTask, workspace, directory, limits, onPermission);
+      const verdict = await this.review(run, task, planTask, workspace, directory, limits);
       task.verdict = verdict;
-      if (verdict.verdict === "OK") break;
+      if (!isBlocking(verdict)) break;
       if (task.round >= limits.fixRounds) throw new Error("Des constats bloquants restent après les tours de correction.");
       task.round += 1;
       task.status = "fixing";
       await this.save(run, paseo);
-      expectOk(
-        await finishTurn(implementer, (ms) => implementer.run(fixPrompt(verdict), { timeoutMs: ms }), limits.implementMs, onPermission, signal),
-        "Correction",
-      );
+      await this.turn(run, implementer, (ms) => implementer.run(fixPrompt(verdict), { timeoutMs: ms }), turn, "Correction");
     }
 
     this.checkpoint(run);
     task.status = "merging";
     await this.save(run, paseo);
-    await commitAll(directory, `neon: ${task.title}`);
+    await commitReviewed(directory, `neon: ${task.title}`);
     await this.serialMerge(run.id, () =>
       mergeBranch(integration.directory, branch, `Merge ${branch} (neon: ${task.title})`),
     );
     task.status = "done";
     await this.save(run, paseo);
-    await paseo.workspaces.archive(workspace.id).catch((error: unknown) => {
-      console.error(`Neon: archiving ${workspace.id} failed`, errorMessage(error));
-    });
+    await archiveWorkspaces(paseo, [workspace.id]);
   }
 
   /** Asks a fresh read-only reviewer for a verdict on everything the task changed. */
@@ -299,15 +355,22 @@ export class Engine {
     workspace: WorkspaceHandle,
     directory: string,
     limits: Limits,
-    onPermission: (waiting: boolean) => Promise<void>,
   ): Promise<Verdict> {
     const { stat, diff } = await stagedChanges(directory);
     if (diff === "") return NO_CHANGES_VERDICT;
+    if (diff.length > MAX_DIFF_CHARS) {
+      throw new Error(`Le diff dépasse ${MAX_DIFF_CHARS} caractères : découpe cette tâche pour qu'elle reste relisible.`);
+    }
     const reviewer = await this.createWorker(run, workspace, "reviewer", {
       title: `Neon · ${task.id} · relecture ${task.round + 1}`,
       prompt: reviewerPrompt(requirePlan(run), planTask, stat, diff),
     });
-    return this.askJson(run, reviewer, (ms) => reviewer.waitForFinish(ms), parseVerdict, limits.reviewMs, onPermission);
+    task.reviewerAgentIds.push(reviewer.id);
+    await this.persist(run);
+    return this.askJson(run, reviewer, "reviewer", (ms) => reviewer.waitForFinish(ms), parseVerdict, {
+      timeoutMs: limits.reviewMs,
+      onPermission: IGNORE_PERMISSION,
+    });
   }
 
   private async createWorker(
@@ -322,28 +385,45 @@ export class Engine {
       labels: labels(run, role),
       ...options,
     });
-    this.active.get(run.id)?.workers.add(agent);
+    const active = this.activeOf(run);
+    // A cancel that landed while the agent was being created could not archive it.
+    if (active.controller.signal.aborted) {
+      await agent.archive().catch(() => undefined);
+      throw new Error("Exécution annulée.");
+    }
+    active.workers.add(agent);
     return agent;
+  }
+
+  /** Runs one worker turn; a worker whose turn fails (timeout, error) is archived so it stops working. */
+  private async turn(
+    run: Run,
+    agent: AgentHandle,
+    start: TurnStart,
+    options: Omit<TurnOptions, "signal">,
+    step: string,
+  ): Promise<string> {
+    const outcome = await finishTurn(agent, start, { ...options, signal: this.signalOf(run) });
+    if (outcome.ok) return outcome.text;
+    if (agent !== this.active.get(run.id)?.planner) await agent.archive().catch(() => undefined);
+    throw new Error(`${step} : ${outcome.error}`);
   }
 
   /** Runs a turn that must answer with JSON, and gives the agent one chance to fix an unreadable answer. */
   private async askJson<T>(
     run: Run,
     agent: AgentHandle,
-    firstTurn: Parameters<typeof finishTurn>[1],
+    role: Extract<Role, "planner" | "reviewer">,
+    firstTurn: TurnStart,
     parse: (text: string) => ParseResult<T>,
-    timeoutMs: number,
-    onPermission: (waiting: boolean) => Promise<void>,
+    options: Omit<TurnOptions, "signal" | "access">,
   ): Promise<T> {
-    const signal = this.signalOf(run);
-    const first = parse(expectOk(await finishTurn(agent, firstTurn, timeoutMs, onPermission, signal), "Réponse"));
+    const turn = { ...options, access: ROLE_ACCESS[role] };
+    const first = parse(await this.turn(run, agent, firstTurn, turn, "Réponse"));
     if (first.ok) return first.value;
     const correction = jsonCorrectionPrompt(first.error);
     const second = parse(
-      expectOk(
-        await finishTurn(agent, (ms) => agent.run(correction, { timeoutMs: ms }), timeoutMs, onPermission, signal),
-        "Réponse corrigée",
-      ),
+      await this.turn(run, agent, (ms) => agent.run(correction, { timeoutMs: ms }), turn, "Réponse corrigée"),
     );
     if (!second.ok) throw new Error(`Réponse inexploitable après correction : ${second.error}`);
     return second.value;
@@ -356,10 +436,13 @@ export class Engine {
     return next;
   }
 
-  /** Saves the run and refreshes its live card in the planner's timeline. */
+  /**
+   * Saves the run and refreshes its live card in the planner's timeline. The card first appears once
+   * the planner has answered, so it sits below the plan rather than above it.
+   */
   private async save(run: Run, paseo: PaseoApi): Promise<void> {
-    await this.store.save(run);
-    if (!run.plannerAgentId) return;
+    await this.persist(run);
+    if (!run.plannerAgentId || run.status === "planning") return;
     await paseo.agents
       .ref(run.plannerAgentId)
       .timeline.append({
@@ -372,15 +455,24 @@ export class Engine {
       .catch((error: unknown) => console.error("Neon: timeline card update failed", errorMessage(error)));
   }
 
+  /** A failed write must not fail a task: the state stays in memory and the next save retries. */
+  private async persist(run: Run): Promise<void> {
+    await this.store.save(run).catch((error: unknown) => console.error("Neon: saving run failed", errorMessage(error)));
+  }
+
   /** Stops the run's own flow once it has been cancelled. */
   private checkpoint(run: Run): void {
     if (this.signalOf(run).aborted) throw new Error("Exécution annulée.");
   }
 
   private signalOf(run: Run): AbortSignal {
+    return this.activeOf(run).controller.signal;
+  }
+
+  private activeOf(run: Run): ActiveRun {
     const active = this.active.get(run.id);
     if (!active) throw new Error("Cette exécution n'est plus en cours.");
-    return active.controller.signal;
+    return active;
   }
 
   private async readSettings(): Promise<NeonSettings> {
@@ -388,6 +480,24 @@ export class Engine {
     if (state.status !== "ready") throw new Error(`Réglages Neon invalides : ${state.error}`);
     return state.values;
   }
+}
+
+/** Archives workspaces (an archived worktree is removed, its branch stays) and counts the successes. */
+async function archiveWorkspaces(paseo: PaseoApi, workspaceIds: (string | null)[]): Promise<number> {
+  const results = await Promise.all(
+    workspaceIds
+      .filter((id): id is string => id !== null)
+      .map((id) =>
+        paseo.workspaces.archive(id).then(
+          (result) => result.error === null,
+          (error: unknown) => {
+            console.error(`Neon: archiving ${id} failed`, errorMessage(error));
+            return false;
+          },
+        ),
+      ),
+  );
+  return results.filter(Boolean).length;
 }
 
 function initialTask(task: PlanTask): TaskState {
@@ -402,6 +512,7 @@ function initialTask(task: PlanTask): TaskState {
     workspaceId: null,
     branch: null,
     implementerAgentId: null,
+    reviewerAgentIds: [],
     verdict: null,
     error: null,
   };
@@ -414,11 +525,6 @@ function limitsOf(settings: NeonSettings): Limits {
     implementMs: minutes(settings.timeoutMinutes.implement),
     reviewMs: minutes(settings.timeoutMinutes.review),
   };
-}
-
-function expectOk(outcome: TurnOutcome, step: string): string {
-  if (!outcome.ok) throw new Error(`${step} : ${outcome.error}`);
-  return outcome.text;
 }
 
 function requirePlan(run: Run): Plan {

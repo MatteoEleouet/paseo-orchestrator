@@ -4,16 +4,37 @@ import { Markdown, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { Text, View } from "react-native";
-import { approveRun, cancelRun, type Run, type TaskState } from "../shared/run";
+import { approveRun, cancelRun, cleanupRun, TERMINAL_RUN_STATUSES, type Run, type TaskState } from "../shared/run";
+import { AgentPill, type Navigation } from "./agent-pill";
 import { Button, Chip, StatusDot } from "./kit";
 import { RUN_STATUS_LABELS, statusColor, taskStatusLabel } from "./presentation";
 
-export function RunView({ run, theme, compact }: { run: Run; theme: PluginTheme; compact: boolean }) {
+type Action = "approve" | "cancel" | "cleanup";
+
+export function RunView({
+  run,
+  theme,
+  compact,
+  navigation,
+}: {
+  run: Run;
+  theme: PluginTheme;
+  compact: boolean;
+  navigation: Navigation;
+}) {
   const approve = useRpc(approveRun);
   const cancel = useRpc(cancelRun);
+  const cleanup = useRpc(cleanupRun);
   const toast = useToast();
   const act = useMutation({
-    mutationFn: (action: "approve" | "cancel") => (action === "approve" ? approve : cancel)({ runId: run.id }),
+    mutationFn: async (action: Action) => {
+      if (action === "approve") await approve({ runId: run.id });
+      else if (action === "cancel") await cancel({ runId: run.id });
+      else {
+        const { archived } = await cleanup({ runId: run.id });
+        toast.show(`${archived} espace(s) de travail archivé(s), les branches restent.`, { variant: "success" });
+      }
+    },
     onError: (error) => toast.error(error instanceof Error ? error.message : String(error)),
   });
   const styles = useMemo(
@@ -36,6 +57,8 @@ export function RunView({ run, theme, compact }: { run: Run; theme: PluginTheme;
     [theme, compact, run.status],
   );
   const active = run.status === "planning" || run.status === "running";
+  const finished = TERMINAL_RUN_STATUSES.includes(run.status);
+  const leftovers = run.integration !== null || run.tasks.some((task) => task.workspaceId !== null);
 
   return (
     <View style={styles.card}>
@@ -52,6 +75,11 @@ export function RunView({ run, theme, compact }: { run: Run; theme: PluginTheme;
         <Chip theme={theme} label="Code" value={run.roles.implementer.label} />
         <Chip theme={theme} label="Relecture" value={run.roles.reviewer.label} />
       </View>
+      {run.plannerAgentId ? (
+        <View style={styles.wrap}>
+          <AgentPill agentId={run.plannerAgentId} label="Planificateur" theme={theme} navigation={navigation} />
+        </View>
+      ) : null}
       {run.notes.map((note) => (
         <Text key={note} style={styles.muted}>
           {note}
@@ -59,32 +87,44 @@ export function RunView({ run, theme, compact }: { run: Run; theme: PluginTheme;
       ))}
       {run.plan ? <Markdown>{planMarkdown(run)}</Markdown> : null}
       {run.tasks.map((task) => (
-        <TaskRow key={task.id} task={task} theme={theme} />
+        <TaskRow key={task.id} task={task} theme={theme} navigation={navigation} />
       ))}
       {run.integration ? (
         <Text style={styles.muted} selectable>
-          Branche d'intégration : {run.integration.branch}. Ouvre l'espace « Neon · … » pour voir le diff.
+          Branche d'intégration : {run.integration.branch}
         </Text>
       ) : null}
       {run.error ? <Text style={styles.danger}>{run.error}</Text> : null}
-      {run.status === "plan_ready" || active ? (
-        <View style={styles.wrap}>
-          {run.status === "plan_ready" ? (
-            <Button
-              theme={theme}
-              label="Lancer l'implémentation"
-              disabled={act.isPending}
-              onPress={() => act.mutate("approve")}
-            />
-          ) : null}
+      <View style={styles.wrap}>
+        {run.status === "plan_ready" ? (
+          <Button theme={theme} label="Lancer l'implémentation" disabled={act.isPending} onPress={() => act.mutate("approve")} />
+        ) : null}
+        {run.status === "plan_ready" || active ? (
           <Button theme={theme} tone="danger" label="Annuler" disabled={act.isPending} onPress={() => act.mutate("cancel")} />
-        </View>
-      ) : null}
+        ) : null}
+        {run.integration && navigation && !run.cleanedAt ? (
+          <Button
+            theme={theme}
+            tone="secondary"
+            label="Ouvrir l'intégration"
+            onPress={() => navigation.openWorkspace({ workspaceId: run.integration?.workspaceId ?? run.workspaceId })}
+          />
+        ) : null}
+        {finished && leftovers && !run.cleanedAt ? (
+          <Button
+            theme={theme}
+            tone="secondary"
+            label="Ranger les espaces de travail"
+            disabled={act.isPending}
+            onPress={() => act.mutate("cleanup")}
+          />
+        ) : null}
+      </View>
     </View>
   );
 }
 
-function TaskRow({ task, theme }: { task: TaskState; theme: PluginTheme }) {
+function TaskRow({ task, theme, navigation }: { task: TaskState; theme: PluginTheme; navigation: Navigation }) {
   const findings = task.verdict?.verdict === "A_CORRIGER" ? task.verdict.findings : [];
   return (
     <View style={{ gap: 4 }}>
@@ -94,6 +134,14 @@ function TaskRow({ task, theme }: { task: TaskState; theme: PluginTheme }) {
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13, marginLeft: "auto" }}>{taskStatusLabel(task)}</Text>
       </View>
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, marginLeft: 16 }}>{task.files.join(", ")}</Text>
+      {task.implementerAgentId ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginLeft: 16 }}>
+          <AgentPill agentId={task.implementerAgentId} label="Code" theme={theme} navigation={navigation} />
+          {task.reviewerAgentIds.map((agentId, index) => (
+            <AgentPill key={agentId} agentId={agentId} label={`Relecture ${index + 1}`} theme={theme} navigation={navigation} />
+          ))}
+        </View>
+      ) : null}
       {findings.map((finding, index) => (
         <Text key={index} style={{ color: theme.colors.statusWarning, fontSize: 12, marginLeft: 16 }}>
           [{finding.severity}] {finding.location} {finding.problem}

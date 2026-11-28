@@ -29,6 +29,25 @@ export function taskStatusLabel(task: { status: TaskStatus; round: number; waiti
   return TASK_STATUS_LABELS[task.status];
 }
 
+/** What an agent card shows; `null` is an agent the app no longer has, usually archived. */
+export function agentBadge(
+  theme: PluginTheme,
+  agent: { status: string; attention: string | null } | null,
+): { symbol: string; color: string; description: string } {
+  if (!agent) return { symbol: "–", color: theme.colors.foregroundMuted, description: "archivé" };
+  if (agent.attention === "permission") {
+    return { symbol: "?", color: theme.colors.statusWarning, description: "attend une permission" };
+  }
+  if (agent.status === "error" || agent.attention === "error") {
+    return { symbol: "!", color: theme.colors.statusDanger, description: "arrêté sur une erreur" };
+  }
+  if (agent.status === "running" || agent.status === "initializing") {
+    return { symbol: "●", color: theme.colors.accent, description: "en cours" };
+  }
+  if (agent.status === "closed") return { symbol: "–", color: theme.colors.foregroundMuted, description: "fermé" };
+  return { symbol: "✓", color: theme.colors.statusSuccess, description: "terminé" };
+}
+
 export function statusColor(theme: PluginTheme, status: RunStatus | TaskStatus, waitingPermission = false): string {
   if (waitingPermission) return theme.colors.statusWarning;
   switch (status) {

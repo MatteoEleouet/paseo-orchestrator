@@ -7,7 +7,7 @@ import { NewRunForm } from "./new-run-form";
 import { RunView } from "./run-view";
 
 /** Workspace tab: start a run and follow every run of this repository live. */
-export function RunsPanel({ theme, layout, workspaceId }: PluginWorkspacePanelProps) {
+export function RunsPanel({ theme, layout, workspaceId, navigation }: PluginWorkspacePanelProps) {
   const [runs, setRuns] = useState<Run[]>([]);
   const subscription = useSubscription(watchRuns, { workspaceId }, (event) => setRuns(event.runs));
   const padding = layout.compact ? 16 : 24;
@@ -33,11 +33,14 @@ export function RunsPanel({ theme, layout, workspaceId }: PluginWorkspacePanelPr
           {subscription.status === "error" ? (
             <Text style={{ color: theme.colors.statusDanger }}>{subscription.error.message}</Text>
           ) : null}
+          {subscription.status === "closed" ? (
+            <Text style={{ color: theme.colors.statusWarning }}>Le suivi en direct s'est arrêté. Ferme et rouvre ce panneau.</Text>
+          ) : null}
           {subscription.status === "live" && runs.length === 0 ? (
             <Text style={{ color: theme.colors.foregroundMuted }}>Aucune exécution pour ce dépôt.</Text>
           ) : null}
           {runs.map((run) => (
-            <RunView key={run.id} run={run} theme={theme} compact={layout.compact} />
+            <RunView key={run.id} run={run} theme={theme} compact={layout.compact} navigation={navigation} />
           ))}
         </View>
       </SettingsSection>

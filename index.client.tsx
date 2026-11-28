@@ -1,10 +1,13 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { NeonSidebarItem, RECENT_RUNS_SCREEN, RecentRunsScreen } from "./client/recent-runs";
 import { RunCardView } from "./client/run-card";
 import { RunsPanel } from "./client/runs-panel";
 import { SettingsScreen } from "./client/settings-screen";
 import { RUN_CARD_KIND, RUN_CARD_VERSION, RunCardSchema, startRun } from "./shared/run";
 
 export default function contribute(client: PluginClientContext) {
+  client.addScreen({ id: RECENT_RUNS_SCREEN, title: "Neon", Component: RecentRunsScreen });
+  client.addSidebarHeaderItem({ id: "neon", title: "Neon", Component: NeonSidebarItem });
   client.addWorkspacePanel({ id: "runs", title: "Neon", icon: "Workflow", Component: RunsPanel });
   client.addSettingsScreen({ id: "settings", title: "Neon", icon: "Workflow", Component: SettingsScreen });
   client.addTimelineRenderer({

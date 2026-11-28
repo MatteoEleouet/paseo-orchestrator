@@ -1,0 +1,127 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { pickMode, type ModeInfo } from "../shared/modes";
+import {
+  REPO_CONFIG_PATH,
+  RepoConfigSchema,
+  ROLE_ACCESS,
+  ROLE_LABELS,
+  ROLES,
+  withRepoConfig,
+  type NeonSettings,
+  type Profile,
+  type Role,
+  type RoleAssignment,
+} from "../shared/settings";
+import type { PaseoApi } from "./agents";
+
+export interface EffectiveSettings {
+  settings: NeonSettings;
+  /** Absolute path of the repository's team file, when it has one. */
+  repoConfigPath: string | null;
+}
+
+/** Host settings with the repository's `.agents/neon.json` on top, when the repository has one. */
+export async function effectiveSettings(host: NeonSettings, repoDir: string): Promise<EffectiveSettings> {
+  const path = join(repoDir, REPO_CONFIG_PATH);
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch {
+    return { settings: host, repoConfigPath: null };
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new Error(`${REPO_CONFIG_PATH} n'est pas du JSON valide.`);
+  }
+  const parsed = RepoConfigSchema.safeParse(raw);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.map((issue) => `${issue.path.join(".")} : ${issue.message}`).join(" ; ");
+    throw new Error(`${REPO_CONFIG_PATH} est invalide : ${issues}`);
+  }
+  return { settings: withRepoConfig(host, parsed.data), repoConfigPath: path };
+}
+
+/** Picks each role's profile, applying this run's overrides. */
+export function selectRoles(settings: NeonSettings, overrides: Partial<RoleAssignment>): Record<Role, Profile> {
+  const selected = {} as Record<Role, Profile>;
+  for (const role of ROLES) {
+    const profileId = overrides[role] ?? settings.roles[role];
+    const profile = settings.profiles.find((candidate) => candidate.id === profileId);
+    if (!profile) throw new Error(`${ROLE_LABELS[role]} : le profil « ${profileId} » n'existe pas.`);
+    selected[role] = profile;
+  }
+  return selected;
+}
+
+/**
+ * Checks every role against what the host can run (provider available, model listed, reasoning
+ * level offered) and freezes the mode each role uses, so a run never starts with a role that cannot
+ * work or with a planner or reviewer that could edit files.
+ */
+export async function prepareRoles(paseo: PaseoApi, roles: Record<Role, Profile>): Promise<Record<Role, Profile>> {
+  const catalog = new ProviderCatalog(paseo);
+  const available = await paseo.providers.listAvailable();
+  const prepared = {} as Record<Role, Profile>;
+  for (const role of ROLES) {
+    const profile = roles[role];
+    const who = `${ROLE_LABELS[role]} (${profile.label})`;
+    const availability = available.providers.find((entry) => entry.provider === profile.provider);
+    if (!availability?.available) {
+      const reason = availability?.error ? ` : ${availability.error}` : "";
+      throw new Error(`${who} : le fournisseur ${profile.provider} n'est pas disponible sur cet hôte${reason}.`);
+    }
+
+    const model = (await catalog.models(profile.provider)).find(
+      (entry) => entry.id === profile.model || entry.aliases?.includes(profile.model),
+    );
+    if (!model) throw new Error(`${who} : ${profile.provider} ne propose pas le modèle ${profile.model}.`);
+    const levels = (model.thinkingOptions ?? []).map((option) => option.id);
+    if (profile.thinking && !levels.includes(profile.thinking)) {
+      const choices = levels.length > 0 ? ` (choix : ${levels.join(", ")})` : "";
+      throw new Error(`${who} : le niveau de réflexion « ${profile.thinking} » n'existe pas pour ${model.label}${choices}.`);
+    }
+
+    const modes = await catalog.modes(profile.provider);
+    const access = ROLE_ACCESS[role];
+    const mode = (access === "read" ? profile.readMode : profile.writeMode) ?? pickMode(modes, access);
+    if (mode && modes.length > 0 && !modes.some((entry) => entry.id === mode)) {
+      throw new Error(`${who} : ${profile.provider} n'a pas de mode « ${mode} ».`);
+    }
+    if (access === "read" && !mode) {
+      throw new Error(`${who} : ${profile.provider} n'a pas de mode lecture seule, ce profil ne peut ni planifier ni relire.`);
+    }
+    prepared[role] = access === "read" ? { ...profile, readMode: mode } : { ...profile, writeMode: mode };
+  }
+  return prepared;
+}
+
+type ModelEntry = NonNullable<Awaited<ReturnType<PaseoApi["providers"]["listModels"]>>["models"]>[number];
+
+/** Lists each provider's models and modes once, since two roles often share a provider. */
+class ProviderCatalog {
+  private readonly modelLists = new Map<string, Promise<ModelEntry[]>>();
+  private readonly modeLists = new Map<string, Promise<ModeInfo[]>>();
+
+  constructor(private readonly paseo: PaseoApi) {}
+
+  models(provider: string): Promise<ModelEntry[]> {
+    let list = this.modelLists.get(provider);
+    if (!list) {
+      list = this.paseo.providers.listModels(provider).then((result) => result.models ?? []);
+      this.modelLists.set(provider, list);
+    }
+    return list;
+  }
+
+  modes(provider: string): Promise<ModeInfo[]> {
+    let list = this.modeLists.get(provider);
+    if (!list) {
+      list = this.paseo.providers.listModes(provider).then((result) => result.modes ?? []);
+      this.modeLists.set(provider, list);
+    }
+    return list;
+  }
+}

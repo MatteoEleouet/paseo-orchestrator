@@ -1,5 +1,5 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { approveRun, cancelRun, startRun, watchRuns } from "./shared/run";
+import { approveRun, cancelRun, cleanupRun, getTeam, startRun, watchRecentRuns, watchRuns, type Run } from "./shared/run";
 import { neonSettings } from "./shared/settings";
 import { Engine } from "./server/engine";
 import { RunStore } from "./server/store";
@@ -8,6 +8,7 @@ export default function contribute(server: PluginServerContext) {
   const store = new RunStore();
   const engine = new Engine(server.registerSettings(neonSettings), store);
 
+  server.handle(getTeam, ({ workspaceId }, { paseo }) => engine.team(paseo, workspaceId));
   server.handle(startRun, async (input, { paseo }) => ({ runId: await engine.start(input, paseo) }));
   server.handle(approveRun, async ({ runId }, { paseo }) => {
     await engine.approve(runId, paseo);
@@ -17,18 +18,36 @@ export default function contribute(server: PluginServerContext) {
     await engine.cancel(runId, paseo);
     return { runId };
   });
+  server.handle(cleanupRun, async ({ runId }, { paseo }) => ({ runId, archived: await engine.cleanup(runId, paseo) }));
 
-  // Resolving the promise would close the subscription, so the handler waits for the client to leave.
   server.handle(watchRuns, async ({ workspaceId }, { paseo, push, signal }) => {
     const { gitDir } = await engine.repoOf(paseo, workspaceId);
-    const publish = () => void push({ runs: store.list(gitDir) });
-    const stop = store.onChange((run) => {
-      if (run.gitDir === gitDir) publish();
-    });
-    publish();
-    await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
-    stop();
+    if (signal.aborted) return;
+    await streamRuns(store, signal, (run) => run.gitDir === gitDir, () => push({ runs: store.list(gitDir) }));
+  });
+  server.handle(watchRecentRuns, async (_input, { push, signal }) => {
+    await streamRuns(store, signal, () => true, () => push({ runs: engine.recentRuns() }));
   });
 
   return () => engine.dispose();
+}
+
+/**
+ * Pushes a fresh list now and after every matching change, until the client leaves. The handler
+ * must not resolve earlier: a settled handler closes its subscription.
+ */
+async function streamRuns(
+  store: RunStore,
+  signal: AbortSignal,
+  matches: (run: Run) => boolean,
+  publish: () => Promise<void>,
+): Promise<void> {
+  // A push fails once the client is gone; the abort below ends the stream.
+  const send = () => void publish().catch(() => undefined);
+  const stop = store.onChange((run) => {
+    if (matches(run)) send();
+  });
+  send();
+  await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+  stop();
 }

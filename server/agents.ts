@@ -1,6 +1,6 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
-import { modeFor, type Access } from "../shared/modes";
-import { ROLE_LABELS, ROLES, type NeonSettings, type Profile, type Role, type RoleAssignment } from "../shared/settings";
+import type { Access } from "../shared/modes";
+import { ROLE_ACCESS, type Profile, type Role } from "../shared/settings";
 
 export type PaseoApi = PluginHandlerContext["paseo"];
 export type AgentHandle = Awaited<ReturnType<PaseoApi["agents"]["create"]>>;
@@ -9,58 +9,65 @@ type TurnResult = Awaited<ReturnType<AgentHandle["waitForFinish"]>>;
 
 export type TurnOutcome = { ok: true; text: string } | { ok: false; error: string };
 
-const ROLE_ACCESS: Record<Role, Access> = { planner: "read", implementer: "write", reviewer: "read" };
 const PERMISSION_POLL_MS = 3_000;
 
-/** Picks each role's profile, applying this run's overrides, and refuses a role that cannot run safely. */
-export function resolveRoles(settings: NeonSettings, overrides: Partial<RoleAssignment>): Record<Role, Profile> {
-  const resolved = {} as Record<Role, Profile>;
-  for (const role of ROLES) {
-    const profileId = overrides[role] ?? settings.roles[role];
-    const profile = settings.profiles.find((candidate) => candidate.id === profileId);
-    if (!profile) throw new Error(`${ROLE_LABELS[role]} : le profil « ${profileId} » n'existe pas.`);
-    if (ROLE_ACCESS[role] === "read" && !modeFor(profile, "read")) {
-      throw new Error(
-        `${ROLE_LABELS[role]} : Neon ne connaît pas de mode lecture seule pour ${profile.provider}. Renseigne « readMode » dans le profil « ${profile.label} ».`,
-      );
-    }
-    resolved[role] = profile;
-  }
-  return resolved;
-}
-
+/** The agent configuration of a role whose profile `prepareRoles` already checked and froze. */
 export function agentConfig(profile: Profile, role: Role) {
   return {
     provider: `${profile.provider}/${profile.model}`,
-    modeId: modeFor(profile, ROLE_ACCESS[role]),
+    modeId: ROLE_ACCESS[role] === "read" ? profile.readMode : profile.writeMode,
     thinkingOptionId: profile.thinking,
   };
 }
 
+export interface TurnOptions {
+  timeoutMs: number;
+  signal: AbortSignal;
+  /** Read-only roles never need a permission: Neon refuses their requests instead of waiting. */
+  access: Access;
+  /** Called when a writing role starts and stops waiting on someone's answer in Paseo. */
+  onPermission(waiting: boolean): Promise<void>;
+}
+
+const READ_ONLY_DENIAL =
+  "Tu es en lecture seule pour Neon : ne modifie rien et réponds directement avec le bloc json demandé.";
+
 /**
- * Waits for a turn to end. A permission request does not end it: the run reports the wait and keeps
- * waiting until someone answers in Paseo or the deadline passes.
+ * Waits for a turn to end, or for the run to be cancelled. A permission request does not end a turn:
+ * a writing role's run reports the wait until someone answers in Paseo; a read-only role's request
+ * is refused, since the planner and the reviewer must not edit anything.
  */
 export async function finishTurn(
   agent: AgentHandle,
   start: (timeoutMs: number) => Promise<TurnResult>,
-  timeoutMs: number,
-  onPermission: (waiting: boolean) => Promise<void>,
-  signal: AbortSignal,
+  { timeoutMs, signal, access, onPermission }: TurnOptions,
 ): Promise<TurnOutcome> {
   const deadline = Date.now() + timeoutMs;
-  let result = await start(timeoutMs);
+  const cancelled = new Promise<null>((resolve) => {
+    if (signal.aborted) resolve(null);
+    signal.addEventListener("abort", () => resolve(null), { once: true });
+  });
   let waiting = false;
-  while (result.status === "permission" && !signal.aborted && Date.now() < deadline) {
-    if (!waiting) {
-      waiting = true;
-      await onPermission(true);
+  const setWaiting = async (next: boolean) => {
+    if (waiting === next) return;
+    waiting = next;
+    await onPermission(next);
+  };
+
+  let result = await Promise.race([start(timeoutMs), cancelled]);
+  while (result?.status === "permission" && Date.now() < deadline) {
+    if (access === "read") {
+      await denyPendingPermissions(agent);
+    } else {
+      await setWaiting(true);
+      await Promise.race([new Promise((resolve) => setTimeout(resolve, PERMISSION_POLL_MS)), cancelled]);
+      await agent.refresh().catch(() => null);
+      if (!agent.pendingPermissions?.length) await setWaiting(false);
     }
-    await new Promise((resolve) => setTimeout(resolve, PERMISSION_POLL_MS));
-    result = await agent.waitForFinish(Math.max(deadline - Date.now(), 1));
+    result = await Promise.race([agent.waitForFinish(Math.max(deadline - Date.now(), 1)), cancelled]);
   }
-  if (waiting) await onPermission(false);
-  if (signal.aborted) return { ok: false, error: "Exécution annulée." };
+  await setWaiting(false);
+  if (!result || signal.aborted) return { ok: false, error: "Exécution annulée." };
   switch (result.status) {
     case "idle":
       return { ok: true, text: result.lastMessage ?? "" };
@@ -69,5 +76,14 @@ export async function finishTurn(
       return { ok: false, error: `délai de ${Math.round(timeoutMs / 60_000)} min dépassé` };
     case "error":
       return { ok: false, error: result.error ?? "l'agent s'est arrêté sur une erreur" };
+  }
+}
+
+async function denyPendingPermissions(agent: AgentHandle): Promise<void> {
+  await agent.refresh().catch(() => null);
+  for (const request of agent.pendingPermissions ?? []) {
+    await agent
+      .respondToPermission({ requestId: request.id, response: { behavior: "deny", message: READ_ONLY_DENIAL } })
+      .catch(() => undefined);
   }
 }

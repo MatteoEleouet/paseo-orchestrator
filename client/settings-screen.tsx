@@ -36,6 +36,9 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
 
   return (
     <View style={{ gap: 24 }}>
+      {settings.saveError ? (
+        <Text style={{ color: theme.colors.statusDanger }}>Réglage non enregistré : {settings.saveError}</Text>
+      ) : null}
       <SettingsSection
         title="Rôles"
         info="Chaque rôle pointe vers un profil. Le panneau Neon permet aussi de les changer pour une seule exécution."
