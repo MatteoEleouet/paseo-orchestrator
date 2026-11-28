@@ -9,6 +9,7 @@ export const RUN_STATUS_LABELS: Record<RunStatus, string> = {
   failed: "Échec",
   cancelled: "Annulé",
   interrupted: "Interrompu",
+  superseded: "Remplacé par un plan plus récent",
 };
 
 const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
@@ -61,6 +62,7 @@ export function statusColor(theme: PluginTheme, status: RunStatus | TaskStatus, 
     case "blocked":
     case "cancelled":
     case "interrupted":
+    case "superseded":
       return theme.colors.foregroundMuted;
     default:
       return theme.colors.accent;

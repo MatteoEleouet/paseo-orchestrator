@@ -79,6 +79,30 @@ export async function finishTurn(
   }
 }
 
+type TimelineItem = Awaited<ReturnType<AgentHandle["timeline"]["refetch"]>>["entries"][number]["item"];
+
+/** The conversation's opening request, which names a composer run; null when the history does not reach it. */
+export async function firstUserMessage(agent: AgentHandle): Promise<string | null> {
+  const page = await agent.timeline.refetch({ direction: "after", limit: 20 }).catch(() => null);
+  const first = page?.entries.find(({ item }) => item.type === "user_message")?.item;
+  return first?.type === "user_message" && first.text.trim() !== "" ? first.text.trim() : null;
+}
+
+/** What one turn produced: the agent's text after the turn's prompt, and the tools it called. */
+export async function turnOutput(agent: AgentHandle, turnId: string | null): Promise<{ text: string; tools: string[] }> {
+  const page = await agent.timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true });
+  // Without a provider turn id, the latest turn is the best guess; with one, a newer turn yields nothing.
+  const items: TimelineItem[] = page.entries
+    .filter((entry) => turnId === null || entry.turnId === turnId)
+    .map(({ item }) => item);
+  const lastPrompt = items.map((item) => item.type).lastIndexOf("user_message");
+  const output = items.slice(lastPrompt + 1);
+  return {
+    text: output.flatMap((item) => (item.type === "assistant_message" ? [item.text] : [])).join(""),
+    tools: output.flatMap((item) => (item.type === "tool_call" ? [item.name] : [])),
+  };
+}
+
 async function denyPendingPermissions(agent: AgentHandle): Promise<void> {
   await agent.refresh().catch(() => null);
   for (const request of agent.pendingPermissions ?? []) {

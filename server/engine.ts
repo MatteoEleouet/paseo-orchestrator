@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import type { PluginSettings } from "@getpaseo/plugin/server";
 import type { ParseResult } from "../shared/json";
-import { parsePlan, type Plan, type PlanTask } from "../shared/plan";
+import { findGraphError, parsePlan, type Plan, type PlanTask } from "../shared/plan";
 import {
   RUN_CARD_KIND,
   RUN_CARD_VERSION,
@@ -13,11 +13,20 @@ import {
   type startRun,
   type TaskState,
 } from "../shared/run";
-import { neonSettings, ROLE_ACCESS, type NeonSettings, type Role } from "../shared/settings";
+import {
+  composerTeamOf,
+  neonSettings,
+  ROLE_ACCESS,
+  type ComposerTeam,
+  type NeonSettings,
+  type Profile,
+  type Role,
+} from "../shared/settings";
 import { isBlocking, parseVerdict, type Verdict } from "../shared/verdict";
 import {
   agentConfig,
   finishTurn,
+  firstUserMessage,
   type AgentHandle,
   type PaseoApi,
   type TurnOptions,
@@ -43,7 +52,7 @@ import {
   plannerPrompt,
   reviewerPrompt,
 } from "./prompts";
-import { effectiveSettings, prepareRoles, selectRoles } from "./roles";
+import { effectiveSettings, prepareRoles, ProviderCatalog, selectRoles } from "./roles";
 import { blockedTasks, readyTasks } from "./schedule";
 import type { RunStore } from "./store";
 
@@ -71,6 +80,8 @@ const IGNORE_PERMISSION = async () => undefined;
 export class Engine {
   private readonly active = new Map<string, ActiveRun>();
   private readonly mergeQueues = new Map<string, Promise<unknown>>();
+  /** One plan at a time per composer planner, so two quick proposals cannot both stay launchable. */
+  private readonly proposals = new Map<string, Promise<unknown>>();
 
   constructor(
     private readonly settings: PluginSettings<typeof neonSettings.schema>,
@@ -91,7 +102,7 @@ export class Engine {
   async team(paseo: PaseoApi, workspaceId: string): Promise<RpcOutput<typeof getTeam>> {
     const { root } = await this.repoOf(paseo, workspaceId);
     const { settings, repoConfigPath } = await effectiveSettings(await this.readSettings(), root);
-    return { profiles: settings.profiles, roles: settings.roles, repoConfigPath };
+    return { profiles: settings.profiles, roles: settings.roles, thinking: settings.thinking, repoConfigPath };
   }
 
   async start(input: StartInput, paseo: PaseoApi): Promise<string> {
@@ -99,41 +110,35 @@ export class Engine {
     await requireIdentity(root);
     const { settings, repoConfigPath } = await effectiveSettings(await this.readSettings(), root);
     const roles = await prepareRoles(paseo, selectRoles(settings, input.roles));
-    const dirty = await hasUncommittedChanges(root);
-    const now = new Date().toISOString();
-    const run: Run = {
-      id: randomUUID(),
+    const run = await newRun({
       workspaceId: input.workspaceId,
       repoDir: root,
       gitDir,
       request: input.request,
       planOnly: input.planOnly,
+      origin: "neon",
       status: "planning",
       roles,
       plannerAgentId: null,
       plan: null,
-      baseRef: await currentBranch(root),
-      integration: null,
-      tasks: [],
-      error: null,
-      notes: [
-        ...(repoConfigPath ? [`Équipe lue dans ${repoConfigPath}.`] : []),
-        ...(dirty ? ["Les changements non commités de l'espace de travail ne sont pas inclus : Neon part du dernier commit."] : []),
-      ],
-      cleanedAt: null,
-      createdAt: now,
-      updatedAt: now,
-    };
+      notes: repoConfigPath ? [`Équipe lue dans ${repoConfigPath}.`] : [],
+    });
     await this.persist(run);
     this.launch(run, paseo, () => this.plan(run, paseo, settings));
     return run.id;
   }
 
-  async approve(runId: string, paseo: PaseoApi): Promise<void> {
-    const run = this.store.get(runId);
+  async approve(runId: string, paseo: PaseoApi, workspaceId?: string): Promise<void> {
+    const run = await this.runOf(runId, paseo, workspaceId);
     if (run.status !== "plan_ready" || this.active.has(runId)) throw new Error("Ce plan n'attend pas de validation.");
     // Flipped before any await, so a second tap or another device cannot start the run twice.
     run.status = "running";
+    try {
+      if (run.origin === "composer") await this.prepareComposerTeam(run, paseo);
+    } catch (error) {
+      run.status = "plan_ready";
+      throw error;
+    }
     this.launch(run, paseo, async () => {
       await this.save(run, paseo);
       const { settings } = await effectiveSettings(await this.readSettings(), run.repoDir);
@@ -141,8 +146,78 @@ export class Engine {
     });
   }
 
-  async cancel(runId: string, paseo: PaseoApi): Promise<void> {
-    const run = this.store.get(runId);
+  /**
+   * Turns a plan that a composer planner proposed into a run waiting for approval. A plan of the same
+   * planner still waiting is superseded: the conversation goes on, the newest plan is the one to run.
+   */
+  proposePlan(agentId: string, plan: Plan, paseo: PaseoApi): Promise<Run> {
+    const next = (this.proposals.get(agentId) ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(() => this.recordPlan(agentId, plan, paseo));
+    this.proposals.set(agentId, next);
+    return next;
+  }
+
+  private async recordPlan(agentId: string, plan: Plan, paseo: PaseoApi): Promise<Run> {
+    const graphError = findGraphError(plan.tasks);
+    if (graphError) throw new Error(`Plan refusé : ${graphError}.`);
+    const planner = await plannerSnapshot(paseo, agentId);
+    const { root, gitDir } = await this.repoOf(paseo, planner.workspaceId);
+    const { settings, repoConfigPath } = await effectiveSettings(await this.readSettings(), root);
+    const ownRuns = this.store.list(gitDir).filter((entry) => entry.plannerAgentId === agentId);
+    // The planner repeating a plan that waits or runs, in a later answer, is not a new plan.
+    const same = ownRuns.find(
+      (entry) => (entry.status === "plan_ready" || entry.status === "running") && JSON.stringify(entry.plan) === JSON.stringify(plan),
+    );
+    if (same) return same;
+    for (const previous of ownRuns) {
+      if (previous.status !== "plan_ready") continue;
+      previous.status = "superseded";
+      await this.save(previous, paseo);
+    }
+    const run = await newRun({
+      workspaceId: planner.workspaceId,
+      repoDir: root,
+      gitDir,
+      request: (await firstUserMessage(paseo.agents.ref(agentId))) ?? plan.goal,
+      planOnly: true,
+      origin: "composer",
+      status: "plan_ready",
+      roles: await composerRoles(paseo, settings, planner),
+      plannerAgentId: agentId,
+      plan,
+      notes: repoConfigPath ? [`Profils lus dans ${repoConfigPath}.`] : [],
+    });
+    await this.save(run, paseo);
+    return run;
+  }
+
+  /** Shows the team now picked in the planner's composer on its plan waiting for approval. */
+  async syncComposerTeam(agentId: string, paseo: PaseoApi): Promise<string | null> {
+    const planner = await plannerSnapshot(paseo, agentId);
+    const { root } = await this.repoOf(paseo, planner.workspaceId);
+    const waiting = () =>
+      this.store.all().find((entry) => entry.plannerAgentId === agentId && entry.status === "plan_ready" && entry.origin === "composer");
+    const run = waiting();
+    if (!run) return null;
+    const { settings } = await effectiveSettings(await this.readSettings(), root);
+    const roles = await composerRoles(paseo, settings, planner);
+    // An approval may have frozen the roles meanwhile; every card mount must not rewrite an unchanged run.
+    if (waiting() !== run || JSON.stringify(roles) === JSON.stringify(run.roles)) return run.id;
+    run.roles = roles;
+    await this.save(run, paseo);
+    return run.id;
+  }
+
+  /** Whether a composer planner already produced a plan, so it needs no reminder of its role. */
+  async hasPlanFrom(paseo: PaseoApi, agentId: string, workspaceId: string | null): Promise<boolean> {
+    // After a restart, a repository's history loads on first use.
+    if (workspaceId) await this.repoOf(paseo, workspaceId).catch(() => undefined);
+    return this.store.all().some((run) => run.plannerAgentId === agentId);
+  }
+
+  async cancel(runId: string, paseo: PaseoApi, workspaceId?: string): Promise<void> {
+    const run = await this.runOf(runId, paseo, workspaceId);
     const active = this.active.get(runId);
     if (!active) {
       if (run.status !== "plan_ready") throw new Error("Cette exécution n'est plus en cours.");
@@ -160,8 +235,8 @@ export class Engine {
   }
 
   /** Archives the workspaces a finished run left behind (failed tasks, integration); branches stay. */
-  async cleanup(runId: string, paseo: PaseoApi): Promise<number> {
-    const run = this.store.get(runId);
+  async cleanup(runId: string, paseo: PaseoApi, workspaceId?: string): Promise<number> {
+    const run = await this.runOf(runId, paseo, workspaceId);
     if (this.active.has(runId) || !TERMINAL_RUN_STATUSES.includes(run.status)) {
       throw new Error("Seule une exécution terminée peut être rangée.");
     }
@@ -187,6 +262,21 @@ export class Engine {
   /** Stops orchestrating; agents keep their history and the runs read as interrupted on next load. */
   dispose(): void {
     for (const { controller } of this.active.values()) controller.abort();
+  }
+
+  /** A run by id; after a restart its repository's history loads from the workspace the caller names. */
+  private async runOf(runId: string, paseo: PaseoApi, workspaceId: string | undefined): Promise<Run> {
+    if (workspaceId) await this.repoOf(paseo, workspaceId).catch(() => undefined);
+    return this.store.get(runId);
+  }
+
+  /** Checks the team the planner's composer holds right now, as a run started from the panel would be. */
+  private async prepareComposerTeam(run: Run, paseo: PaseoApi): Promise<void> {
+    await requireIdentity(run.repoDir);
+    const planner = await plannerSnapshot(paseo, requirePlanner(run));
+    const { settings } = await effectiveSettings(await this.readSettings(), run.repoDir);
+    const roles = await prepareRoles(paseo, await composerRoles(paseo, settings, planner), ["implementer", "reviewer"]);
+    run.roles = roles;
   }
 
   private launch(run: Run, paseo: PaseoApi, work: () => Promise<void>): void {
@@ -507,6 +597,103 @@ function archiveWorkspace(paseo: PaseoApi, workspaceId: string): Promise<boolean
       return false;
     },
   );
+}
+
+/** A composer planner as Neon needs it: where it works, the model it runs, the team it was given. */
+interface PlannerSnapshot {
+  id: string;
+  workspaceId: string;
+  provider: string;
+  model: string | null;
+  thinking: string | null;
+  mode: string | null;
+  team: ComposerTeam;
+}
+
+async function plannerSnapshot(paseo: PaseoApi, agentId: string): Promise<PlannerSnapshot> {
+  const agent = paseo.agents.ref(agentId);
+  await agent.refresh();
+  const snapshot = agent.current();
+  if (!snapshot) throw new Error("Neon ne trouve plus l'agent planificateur.");
+  if (!snapshot.workspaceId) throw new Error("Neon : le planificateur n'appartient à aucun espace de travail.");
+  const team = composerTeamOf(snapshot.metadata);
+  if (!team) throw new Error("Neon n'est pas activé sur cet agent.");
+  return {
+    id: snapshot.id,
+    workspaceId: snapshot.workspaceId,
+    provider: snapshot.provider,
+    model: snapshot.model,
+    thinking: snapshot.thinkingOptionId ?? null,
+    mode: snapshot.currentModeId,
+    team,
+  };
+}
+
+/** The planner as the composer configured it, and the team its Neon controls picked. */
+async function composerRoles(
+  paseo: PaseoApi,
+  settings: NeonSettings,
+  planner: PlannerSnapshot,
+): Promise<Record<Role, Profile>> {
+  // A role left on default follows the repository's team, or the plugin settings.
+  const team = selectRoles(settings, {
+    implementer: planner.team.implementer ?? undefined,
+    reviewer: planner.team.reviewer ?? undefined,
+  });
+  const model = planner.model ?? "default";
+  const listed = planner.model
+    ? (await new ProviderCatalog(paseo).models(planner.provider).catch(() => [])).find((entry) => entry.id === model)
+    : undefined;
+  const plannerProfile: Profile = {
+    id: "composer",
+    label: listed?.label ?? (planner.model ? model : planner.provider),
+    provider: planner.provider,
+    model,
+    thinking: planner.thinking ?? undefined,
+    readMode: planner.mode ?? undefined,
+  };
+  return { ...team, planner: plannerProfile };
+}
+
+/** A new run's shared fields; the base branch and the dirty-checkout note come from the repository. */
+async function newRun(
+  fields: Pick<
+    Run,
+    | "workspaceId"
+    | "repoDir"
+    | "gitDir"
+    | "request"
+    | "planOnly"
+    | "origin"
+    | "status"
+    | "roles"
+    | "plannerAgentId"
+    | "plan"
+    | "notes"
+  >,
+): Promise<Run> {
+  const dirty = await hasUncommittedChanges(fields.repoDir);
+  const now = new Date().toISOString();
+  return {
+    ...fields,
+    id: randomUUID(),
+    baseRef: await currentBranch(fields.repoDir),
+    integration: null,
+    tasks: fields.plan ? fields.plan.tasks.map(initialTask) : [],
+    error: null,
+    notes: [
+      ...fields.notes,
+      ...(dirty ? ["Les changements non commités de l'espace de travail ne sont pas inclus : Neon part du dernier commit."] : []),
+    ],
+    cleanedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function requirePlanner(run: Run): string {
+  if (!run.plannerAgentId) throw new Error("Le planificateur manque.");
+  return run.plannerAgentId;
 }
 
 function initialTask(task: PlanTask): TaskState {

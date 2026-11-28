@@ -6,8 +6,9 @@ import {
   SettingsSelect,
 } from "@getpaseo/plugin/client/ui";
 import { Text, View } from "react-native";
-import { neonSettings, ROLE_LABELS, ROLES, type NeonSettings, type Profile, type Role } from "../shared/settings";
+import { neonSettings, ROLES, type NeonSettings, type Profile, type Role, type RoleChoice } from "../shared/settings";
 import { ProfileForm } from "./profile-form";
+import { RoleFields } from "./role-fields";
 
 const ROLE_HINTS: Record<Role, string> = {
   planner: "Conçoit le plan, en lecture seule.",
@@ -31,7 +32,14 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
 
   const { values, revision } = settings;
   const save = (next: NeonSettings) => void settings.save(next, revision);
-  const profileOptions = values.profiles.map((profile) => ({ label: profile.label, value: profile.id }));
+  const assign = (role: Role, choice: RoleChoice) => {
+    const { [role]: _previous, ...thinking } = values.thinking;
+    save({
+      ...values,
+      roles: { ...values.roles, [role]: choice.profile },
+      thinking: choice.thinking ? { ...thinking, [role]: choice.thinking } : thinking,
+    });
+  };
   const assigned = new Set(Object.values(values.roles));
 
   return (
@@ -41,17 +49,17 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
       ) : null}
       <SettingsSection
         title="Rôles"
-        info="Chaque rôle pointe vers un profil. Le panneau Neon permet aussi de les changer pour une seule exécution."
+        info="Chaque rôle pointe vers un profil et un niveau de réflexion. Le composeur (bouton Neon) et le panneau Neon permettent aussi de les changer pour une seule exécution."
       >
         <SettingsCard>
           {ROLES.map((role) => (
-            <SettingsSelect
+            <RoleFields
               key={role}
-              label={ROLE_LABELS[role]}
+              role={role}
               hint={ROLE_HINTS[role]}
-              value={values.roles[role]}
-              options={profileOptions}
-              onValueChange={(profileId) => save({ ...values, roles: { ...values.roles, [role]: profileId } })}
+              profiles={values.profiles}
+              choice={{ profile: values.roles[role], thinking: values.thinking[role] ?? null }}
+              onChange={(choice) => assign(role, choice)}
             />
           ))}
         </SettingsCard>

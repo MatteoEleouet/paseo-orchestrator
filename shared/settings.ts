@@ -47,6 +47,9 @@ export const DEFAULT_PROFILES: Profile[] = [
   },
   { id: "sonnet", label: "Claude Sonnet 5.5", provider: "claude", model: "claude-sonnet-5-5" },
   { id: "opus", label: "Claude Opus 5.5", provider: "claude", model: "claude-opus-5-5" },
+  { id: "mistral-large", label: "Mistral Large 4 (Vibe)", provider: "mistral-vibe", model: "mistral-large-4-0" },
+  { id: "glm", label: "GLM 5.3 (Vibe)", provider: "mistral-vibe", model: "zai-glm-5-3" },
+  { id: "deepseek-vibe", label: "DeepSeek V4.1 Flash (Vibe)", provider: "mistral-vibe", model: "deepseek-v4-1-flash-1017" },
 ];
 
 export const RoleAssignmentSchema = z.object({
@@ -56,6 +59,34 @@ export const RoleAssignmentSchema = z.object({
 });
 export type RoleAssignment = z.infer<typeof RoleAssignmentSchema>;
 
+/** A reasoning level per role, replacing the one of the role's profile; absent keeps the profile's. */
+export const RoleThinkingSchema = z.object({ planner: z.string(), implementer: z.string(), reviewer: z.string() }).partial();
+export type RoleThinking = z.infer<typeof RoleThinkingSchema>;
+
+/** One role's choice for a run: a profile, and a reasoning level that replaces the profile's when set. */
+export const RoleChoiceSchema = z.object({ profile: z.string(), thinking: z.string().nullable().default(null) });
+export type RoleChoice = z.infer<typeof RoleChoiceSchema>;
+
+/**
+ * Agent metadata key the composer's Neon controls write. The agent it sits on becomes the planner:
+ * its own model and reasoning are the ones picked in the composer, the team below does the work.
+ */
+export const COMPOSER_TEAM_KEY = "neon.team";
+
+export const ComposerTeamSchema = z.object({
+  /** Null follows the team of the repository (`.agents/neon.json`) or of the plugin settings. */
+  implementer: RoleChoiceSchema.nullable().default(null),
+  reviewer: RoleChoiceSchema.nullable().default(null),
+  /** The composer's mode before Neon made it read-only, given back when Neon is turned off. */
+  previousMode: z.string().nullable().default(null),
+});
+export type ComposerTeam = z.infer<typeof ComposerTeamSchema>;
+
+/** The composer team an agent's metadata holds, or null for an agent Neon does not orchestrate. */
+export function composerTeamOf(metadata: Readonly<Record<string, unknown>> | null | undefined): ComposerTeam | null {
+  return ComposerTeamSchema.safeParse(metadata?.[COMPOSER_TEAM_KEY]).data ?? null;
+}
+
 const ParallelSchema = z.number().int().min(1).max(8);
 const FixRoundsSchema = z.number().int().min(0).max(5);
 const TimeoutsSchema = z.object({
@@ -64,13 +95,28 @@ const TimeoutsSchema = z.object({
   review: z.number().int().min(1).max(120).default(15),
 });
 
+/** Default profiles added after version 1, which settings saved earlier do not list yet. */
+const PROFILES_SINCE_V2 = ["mistral-large", "glm", "deepseek-vibe"];
+
+/** Brings settings saved by an older version up to date; a profile the user deleted stays deleted. */
+export function migrateSettings(values: unknown, fromVersion: number): unknown {
+  if (fromVersion >= 2 || typeof values !== "object" || values === null) return values;
+  const stored = values as { profiles?: unknown };
+  if (!Array.isArray(stored.profiles)) return values;
+  const ids = new Set(stored.profiles.map((profile: { id?: unknown }) => profile?.id));
+  const added = DEFAULT_PROFILES.filter((profile) => PROFILES_SINCE_V2.includes(profile.id) && !ids.has(profile.id));
+  return { ...stored, profiles: [...stored.profiles, ...added] };
+}
+
 export const neonSettings = defineSettings({
   id: "neon",
   scope: "host",
-  version: 1,
+  version: 2,
+  migrate: migrateSettings,
   schema: z.object({
     profiles: z.array(ProfileSchema).default(DEFAULT_PROFILES),
     roles: RoleAssignmentSchema.prefault({}),
+    thinking: RoleThinkingSchema.prefault({}),
     /** Tasks implemented at the same time, each in its own worktree. */
     parallel: ParallelSchema.default(3),
     /** Correction rounds a task gets after a review asks for changes. */
@@ -87,6 +133,7 @@ export const REPO_CONFIG_PATH = ".agents/neon.json";
 export const RepoConfigSchema = z.object({
   profiles: z.array(ProfileSchema).default([]),
   roles: RoleAssignmentSchema.partial().default({}),
+  thinking: RoleThinkingSchema.default({}),
   parallel: ParallelSchema.optional(),
   fixRounds: FixRoundsSchema.optional(),
   timeoutMinutes: TimeoutsSchema.partial().optional(),
@@ -99,6 +146,13 @@ export function withRepoConfig(host: NeonSettings, repo: RepoConfig): NeonSettin
   return {
     profiles: [...host.profiles.filter((profile) => !repoIds.has(profile.id)), ...repo.profiles],
     roles: { ...host.roles, ...repo.roles },
+    thinking: Object.fromEntries(
+      ROLES.flatMap((role) => {
+        // A host level was picked for the host's profile; a repository that swaps the profile drops it.
+        const level = repo.thinking[role] ?? (repo.roles[role] ? undefined : host.thinking[role]);
+        return level ? [[role, level]] : [];
+      }),
+    ),
     parallel: repo.parallel ?? host.parallel,
     fixRounds: repo.fixRounds ?? host.fixRounds,
     timeoutMinutes: { ...host.timeoutMinutes, ...repo.timeoutMinutes },

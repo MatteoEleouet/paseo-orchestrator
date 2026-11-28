@@ -3,7 +3,15 @@ import { describe, it } from "node:test";
 import { parsePlan } from "../shared/plan";
 import type { TaskState } from "../shared/run";
 import { pickMode, type ModeInfo } from "../shared/modes";
-import { DEFAULT_PROFILES, neonSettings, withRepoConfig, type NeonSettings, type Profile } from "../shared/settings";
+import {
+  composerTeamOf,
+  DEFAULT_PROFILES,
+  migrateSettings,
+  neonSettings,
+  withRepoConfig,
+  type NeonSettings,
+  type Profile,
+} from "../shared/settings";
 import { isBlocking, parseVerdict } from "../shared/verdict";
 import { agentConfig, type PaseoApi } from "./agents";
 import { reviewerPrompt } from "./prompts";
@@ -138,6 +146,7 @@ describe("withRepoConfig", () => {
     const merged = withRepoConfig(hostSettings(), {
       profiles: [neonLow, local],
       roles: { implementer: "local" },
+      thinking: {},
       parallel: 5,
       timeoutMinutes: { review: 7 },
     });
@@ -147,16 +156,74 @@ describe("withRepoConfig", () => {
     assert.equal(merged.parallel, 5);
     assert.deepEqual(merged.timeoutMinutes, { plan: 15, implement: 30, review: 7 });
   });
+
+  it("keeps a host reasoning level only for a role whose profile the repository leaves alone", () => {
+    const host = hostSettings({ thinking: { planner: "high", implementer: "max" } });
+    const merged = withRepoConfig(host, { profiles: [], roles: { implementer: "opus" }, thinking: { reviewer: "low" } });
+    assert.deepEqual(merged.thinking, { planner: "high", reviewer: "low" });
+  });
 });
 
 describe("selectRoles", () => {
   it("uses the configured profiles and this run's overrides", () => {
-    const roles = selectRoles(hostSettings(), { implementer: "opus" });
+    const roles = selectRoles(hostSettings(), { implementer: { profile: "opus", thinking: null } });
     assert.deepEqual([roles.planner.id, roles.implementer.id, roles.reviewer.id], ["neon", "opus", "hy4"]);
   });
 
+  it("applies the configured reasoning levels, and a run's choice whole", () => {
+    const settings = hostSettings({ thinking: { planner: "low", reviewer: "max" } });
+    const roles = selectRoles(settings, {
+      implementer: { profile: "opus", thinking: "high" },
+      reviewer: { profile: "sonnet", thinking: null },
+    });
+    assert.equal(roles.planner.thinking, "low");
+    assert.equal(roles.implementer.thinking, "high");
+    // A run choice without a level keeps the profile's own, not the level set for the configured profile.
+    assert.equal(roles.reviewer.thinking, undefined);
+  });
+
   it("refuses an unknown profile", () => {
-    assert.throws(() => selectRoles(hostSettings(), { planner: "absent" }), /n'existe pas/);
+    assert.throws(() => selectRoles(hostSettings(), { planner: { profile: "absent", thinking: null } }), /n'existe pas/);
+  });
+});
+
+describe("migrateSettings", () => {
+  it("adds the profiles introduced since version 1, and keeps what the user changed", () => {
+    const saved = { profiles: [{ id: "neon", label: "Mon Neon", provider: "antigravity", model: "gemini-4-neon" }], parallel: 2 };
+    const migrated = migrateSettings(saved, 1) as { profiles: { id: string; label: string }[]; parallel: number };
+    assert.deepEqual(
+      migrated.profiles.map((profile) => profile.id),
+      ["neon", "mistral-large", "glm", "deepseek-vibe"],
+    );
+    assert.equal(migrated.profiles[0].label, "Mon Neon");
+    assert.equal(migrated.parallel, 2);
+  });
+
+  it("leaves current and profile-less settings alone", () => {
+    const saved = { profiles: [] };
+    assert.equal(migrateSettings(saved, 2), saved);
+    assert.deepEqual(migrateSettings({ parallel: 4 }, 1), { parallel: 4 });
+  });
+});
+
+describe("composerTeamOf", () => {
+  it("reads the team the composer's Neon controls wrote, with defaults", () => {
+    const team = composerTeamOf({ "neon.team": { implementer: { profile: "glm" }, reviewer: { profile: "hy4", thinking: "max" } } });
+    assert.deepEqual(team, {
+      implementer: { profile: "glm", thinking: null },
+      reviewer: { profile: "hy4", thinking: "max" },
+      previousMode: null,
+    });
+  });
+
+  it("leaves a role nobody picked to the default team", () => {
+    assert.deepEqual(composerTeamOf({ "neon.team": {} }), { implementer: null, reviewer: null, previousMode: null });
+  });
+
+  it("ignores agents without a Neon team", () => {
+    assert.equal(composerTeamOf({}), null);
+    assert.equal(composerTeamOf({ "neon.team": "oui" }), null);
+    assert.equal(composerTeamOf(null), null);
   });
 });
 

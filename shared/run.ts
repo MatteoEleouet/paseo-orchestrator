@@ -1,7 +1,7 @@
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 import { PlanSchema } from "./plan";
-import { ProfileSchema } from "./settings";
+import { ProfileSchema, RoleChoiceSchema, RoleThinkingSchema, type Profile } from "./settings";
 import { VerdictSchema } from "./verdict";
 
 export const RunStatusSchema = z.enum([
@@ -12,6 +12,8 @@ export const RunStatusSchema = z.enum([
   "failed",
   "cancelled",
   "interrupted",
+  /** A plan the planner replaced with a newer one before anyone launched it. */
+  "superseded",
 ]);
 export type RunStatus = z.infer<typeof RunStatusSchema>;
 
@@ -57,6 +59,11 @@ export const RunSchema = z.object({
   gitDir: z.string(),
   request: z.string(),
   planOnly: z.boolean(),
+  /**
+   * `neon`: Neon created the planner (slash command, panel). `composer`: the planner is an agent the
+   * user started from the composer with Neon turned on; its plans become runs, it is never archived.
+   */
+  origin: z.enum(["neon", "composer"]).default("neon"),
   status: RunStatusSchema,
   /** Profiles frozen when the run started, so a plan approved later runs with the same roles. */
   roles: z.object({ planner: ProfileSchema, implementer: ProfileSchema, reviewer: ProfileSchema }),
@@ -74,7 +81,7 @@ export const RunSchema = z.object({
 });
 export type Run = z.infer<typeof RunSchema>;
 
-export const TERMINAL_RUN_STATUSES: readonly RunStatus[] = ["done", "failed", "cancelled", "interrupted"];
+export const TERMINAL_RUN_STATUSES: readonly RunStatus[] = ["done", "failed", "cancelled", "interrupted", "superseded"];
 
 /** A run waits on the user when a task waits on a permission or the plan waits for approval. */
 export function needsAttention(run: Run): boolean {
@@ -87,28 +94,34 @@ export const startRun = defineRpc({
     workspaceId: z.string(),
     request: z.string().trim().min(1),
     planOnly: z.boolean().default(false),
-    /** Profile ids that replace the configured roles for this run only. */
-    roles: z.object({ planner: z.string(), implementer: z.string(), reviewer: z.string() }).partial().default({}),
+    /** Profiles and reasoning levels that replace the configured roles for this run only. */
+    roles: z
+      .object({ planner: RoleChoiceSchema, implementer: RoleChoiceSchema, reviewer: RoleChoiceSchema })
+      .partial()
+      .default({}),
   }),
   output: z.object({ runId: z.string() }),
 });
 
+/** Names a run; its workspace lets the daemon load the repository's history after a restart. */
+const RunRefSchema = z.object({ runId: z.string(), workspaceId: z.string().optional() });
+
 export const approveRun = defineRpc({
   name: "neon.run.approve",
-  input: z.object({ runId: z.string() }),
+  input: RunRefSchema,
   output: z.object({ runId: z.string() }),
 });
 
 export const cancelRun = defineRpc({
   name: "neon.run.cancel",
-  input: z.object({ runId: z.string() }),
+  input: RunRefSchema,
   output: z.object({ runId: z.string() }),
 });
 
 /** Archives the workspaces a finished run left behind; its branches stay. */
 export const cleanupRun = defineRpc({
   name: "neon.run.cleanup",
-  input: z.object({ runId: z.string() }),
+  input: RunRefSchema,
   output: z.object({ runId: z.string(), archived: z.number().int() }),
 });
 
@@ -119,8 +132,19 @@ export const getTeam = defineRpc({
   output: z.object({
     profiles: z.array(ProfileSchema),
     roles: z.object({ planner: z.string(), implementer: z.string(), reviewer: z.string() }),
+    thinking: RoleThinkingSchema,
     repoConfigPath: z.string().nullable(),
   }),
+});
+
+/**
+ * Applies the team the composer's Neon controls now hold on a planner agent to its plan waiting for
+ * approval, so the card shows the team that will run.
+ */
+export const syncComposerTeam = defineRpc({
+  name: "neon.team.sync",
+  input: z.object({ agentId: z.string() }),
+  output: z.object({ runId: z.string().nullable() }),
 });
 
 /** Streams every run of the repository that owns the workspace, newest first. */
@@ -139,6 +163,10 @@ export const watchRecentRuns = defineSubscription({
 
 /** Compact run summary shown as a live card in the planner's timeline (kept well under 64 KiB). */
 export const RunCardSchema = z.object({
+  /** Absent on cards written before the card had actions. */
+  runId: z.string().optional(),
+  workspaceId: z.string().optional(),
+  origin: z.enum(["neon", "composer"]).optional(),
   request: z.string(),
   status: RunStatusSchema,
   roles: z.object({ planner: z.string(), implementer: z.string(), reviewer: z.string() }),
@@ -155,12 +183,24 @@ export const RUN_CARD_VERSION = 1;
 
 export function toRunCard(run: Run): RunCard {
   return {
+    runId: run.id,
+    workspaceId: run.workspaceId,
+    origin: run.origin,
     request: run.request.slice(0, 500),
     status: run.status,
-    roles: { planner: run.roles.planner.label, implementer: run.roles.implementer.label, reviewer: run.roles.reviewer.label },
+    roles: {
+      planner: roleLabel(run.roles.planner),
+      implementer: roleLabel(run.roles.implementer),
+      reviewer: roleLabel(run.roles.reviewer),
+    },
     goal: run.plan?.goal.slice(0, 1_000) ?? null,
     tasks: run.tasks.map(({ id, title, status, round, waitingPermission }) => ({ id, title, status, round, waitingPermission })),
     integrationBranch: run.integration?.branch ?? null,
     error: run.error?.slice(0, 2_000) ?? null,
   };
+}
+
+/** A role as people read it: the profile, and its reasoning level when one is set. */
+export function roleLabel(profile: Profile): string {
+  return profile.thinking ? `${profile.label} · ${profile.thinking}` : profile.label;
 }

@@ -1,6 +1,17 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { approveRun, cancelRun, cleanupRun, getTeam, startRun, watchRecentRuns, watchRuns, type Run } from "./shared/run";
+import {
+  approveRun,
+  cancelRun,
+  cleanupRun,
+  getTeam,
+  startRun,
+  syncComposerTeam,
+  watchRecentRuns,
+  watchRuns,
+  type Run,
+} from "./shared/run";
 import { neonSettings } from "./shared/settings";
+import { registerComposerPlanner } from "./server/composer";
 import { Engine } from "./server/engine";
 import { RunStore } from "./server/store";
 
@@ -8,17 +19,25 @@ export default function contribute(server: PluginServerContext) {
   const store = new RunStore();
   const engine = new Engine(server.registerSettings(neonSettings), store);
 
+  registerComposerPlanner(server, engine);
+
   server.handle(getTeam, ({ workspaceId }, { paseo }) => engine.team(paseo, workspaceId));
+  server.handle(syncComposerTeam, async ({ agentId }, { paseo }) => ({
+    runId: await engine.syncComposerTeam(agentId, paseo),
+  }));
   server.handle(startRun, async (input, { paseo }) => ({ runId: await engine.start(input, paseo) }));
-  server.handle(approveRun, async ({ runId }, { paseo }) => {
-    await engine.approve(runId, paseo);
+  server.handle(approveRun, async ({ runId, workspaceId }, { paseo }) => {
+    await engine.approve(runId, paseo, workspaceId);
     return { runId };
   });
-  server.handle(cancelRun, async ({ runId }, { paseo }) => {
-    await engine.cancel(runId, paseo);
+  server.handle(cancelRun, async ({ runId, workspaceId }, { paseo }) => {
+    await engine.cancel(runId, paseo, workspaceId);
     return { runId };
   });
-  server.handle(cleanupRun, async ({ runId }, { paseo }) => ({ runId, archived: await engine.cleanup(runId, paseo) }));
+  server.handle(cleanupRun, async ({ runId, workspaceId }, { paseo }) => ({
+    runId,
+    archived: await engine.cleanup(runId, paseo, workspaceId),
+  }));
 
   server.handle(watchRuns, async ({ workspaceId }, { paseo, push, signal }) => {
     const { gitDir } = await engine.repoOf(paseo, workspaceId);

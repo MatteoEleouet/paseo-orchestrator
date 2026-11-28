@@ -11,7 +11,7 @@ import {
   type NeonSettings,
   type Profile,
   type Role,
-  type RoleAssignment,
+  type RoleChoice,
 } from "../shared/settings";
 import type { PaseoApi } from "./agents";
 
@@ -44,14 +44,19 @@ export async function effectiveSettings(host: NeonSettings, repoDir: string): Pr
   return { settings: withRepoConfig(host, parsed.data), repoConfigPath: path };
 }
 
-/** Picks each role's profile, applying this run's overrides. */
-export function selectRoles(settings: NeonSettings, overrides: Partial<RoleAssignment>): Record<Role, Profile> {
+/**
+ * Picks each role's profile and reasoning level. A choice made for this run wins whole: its level,
+ * or the profile's own when it has none. Otherwise the settings' role and level apply.
+ */
+export function selectRoles(settings: NeonSettings, choices: Partial<Record<Role, RoleChoice>>): Record<Role, Profile> {
   const selected = {} as Record<Role, Profile>;
   for (const role of ROLES) {
-    const profileId = overrides[role] ?? settings.roles[role];
+    const choice = choices[role];
+    const profileId = choice?.profile ?? settings.roles[role];
     const profile = settings.profiles.find((candidate) => candidate.id === profileId);
     if (!profile) throw new Error(`${ROLE_LABELS[role]} : le profil « ${profileId} » n'existe pas.`);
-    selected[role] = profile;
+    const thinking = choice ? choice.thinking : settings.thinking[role];
+    selected[role] = thinking ? { ...profile, thinking } : profile;
   }
   return selected;
 }
@@ -61,11 +66,15 @@ export function selectRoles(settings: NeonSettings, overrides: Partial<RoleAssig
  * level offered) and freezes the mode each role uses, so a run never starts with a role that cannot
  * work or with a planner or reviewer that could edit files.
  */
-export async function prepareRoles(paseo: PaseoApi, roles: Record<Role, Profile>): Promise<Record<Role, Profile>> {
+export async function prepareRoles(
+  paseo: PaseoApi,
+  roles: Record<Role, Profile>,
+  only: readonly Role[] = ROLES,
+): Promise<Record<Role, Profile>> {
   const catalog = new ProviderCatalog(paseo);
   const available = await paseo.providers.listAvailable();
-  const prepared = {} as Record<Role, Profile>;
-  for (const role of ROLES) {
+  const prepared = { ...roles };
+  for (const role of only) {
     const profile = roles[role];
     const who = `${ROLE_LABELS[role]} (${profile.label})`;
     const availability = available.providers.find((entry) => entry.provider === profile.provider);
@@ -98,10 +107,17 @@ export async function prepareRoles(paseo: PaseoApi, roles: Record<Role, Profile>
   return prepared;
 }
 
+/** The read-only mode a provider offers, which an orchestrating agent must run in. */
+export async function readOnlyModeOf(paseo: PaseoApi, provider: string): Promise<string> {
+  const mode = pickMode((await paseo.providers.listModes(provider)).modes ?? [], "read");
+  if (!mode) throw new Error(`Neon : ${provider} n'a pas de mode lecture seule, il ne peut pas orchestrer. Choisis un autre modèle.`);
+  return mode;
+}
+
 type ModelEntry = NonNullable<Awaited<ReturnType<PaseoApi["providers"]["listModels"]>>["models"]>[number];
 
 /** Lists each provider's models and modes once, since two roles often share a provider. */
-class ProviderCatalog {
+export class ProviderCatalog {
   private readonly modelLists = new Map<string, Promise<ModelEntry[]>>();
   private readonly modeLists = new Map<string, Promise<ModeInfo[]>>();
 

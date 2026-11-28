@@ -28,10 +28,11 @@ export function RunView({
   const toast = useToast();
   const act = useMutation({
     mutationFn: async (action: Action) => {
-      if (action === "approve") await approve({ runId: run.id });
-      else if (action === "cancel") await cancel({ runId: run.id });
+      const ref = { runId: run.id, workspaceId: run.workspaceId };
+      if (action === "approve") await approve(ref);
+      else if (action === "cancel") await cancel(ref);
       else {
-        const { archived } = await cleanup({ runId: run.id });
+        const { archived } = await cleanup(ref);
         toast.show(`${archived} espace(s) de travail archivé(s), les branches restent.`, { variant: "success" });
       }
     },

@@ -4,7 +4,6 @@ import {
   SettingsCard,
   SettingsRow,
   SettingsSection,
-  SettingsSelect,
   SettingsSwitch,
   TextInput,
   useToast,
@@ -13,18 +12,27 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Text, View } from "react-native";
 import { getTeam, startRun } from "../shared/run";
-import { neonSettings, ROLE_LABELS, ROLES, type RoleAssignment } from "../shared/settings";
+import { neonSettings, ROLE_LABELS, type Profile, type Role, type RoleChoice } from "../shared/settings";
+import { profileOption, useAvailableProviders, useReadOnlyModes, useThinkingLevels } from "./catalog";
 import { Button } from "./kit";
+import { TeamEditor, type TeamRow } from "./team-editor";
 
-/** Starts a run; the role pickers replace the team's profiles for this run only. */
-export function NewRunForm({ theme, workspaceId }: { theme: PluginTheme; workspaceId: string }) {
+const ROLE_ICONS: Record<Role, string> = { planner: "Map", implementer: "Hammer", reviewer: "ScanSearch" };
+const ROLE_HINTS: Record<Role, string> = {
+  planner: "Conçoit le plan, en lecture seule",
+  implementer: "Code chaque tâche dans son worktree",
+  reviewer: "Relit chaque tâche, sans rien modifier",
+};
+
+/** Starts a run; the role pickers replace the team's profiles and reasoning levels for this run only. */
+export function NewRunForm({ theme, workspaceId, compact }: { theme: PluginTheme; workspaceId: string; compact: boolean }) {
   const settings = useSettings(neonSettings);
   const readTeam = useRpc(getTeam);
   const start = useRpc(startRun);
   const toast = useToast();
   const [request, setRequest] = useState("");
   const [planOnly, setPlanOnly] = useState(false);
-  const [overrides, setOverrides] = useState<Partial<RoleAssignment>>({});
+  const [choices, setChoices] = useState<Partial<Record<Role, RoleChoice>>>({});
   // The host settings revision keys the query, so a change in the settings screen refreshes the team.
   const revision = settings.status === "ready" ? settings.revision : null;
   const team = useQuery({
@@ -40,14 +48,29 @@ export function NewRunForm({ theme, workspaceId }: { theme: PluginTheme; workspa
     onError: (error) => toast.error(error instanceof Error ? error.message : String(error)),
   });
 
+  const profiles = team.data?.profiles ?? [];
+  const available = useAvailableProviders();
+  const readOnlyModes = useReadOnlyModes([...new Set(profiles.map((profile) => profile.provider))]);
+  const rowInput = (role: Role) => ({
+    profiles,
+    available,
+    readOnly: role === "implementer" ? null : readOnlyModes,
+    choice: choices[role] ?? (team.data ? { profile: team.data.roles[role], thinking: team.data.thinking[role] ?? null } : null),
+    onChange: (choice: RoleChoice) => setChoices((current) => ({ ...current, [role]: choice })),
+  });
+  const rows = [
+    useRoleRow("planner", rowInput("planner")),
+    useRoleRow("implementer", rowInput("implementer")),
+    useRoleRow("reviewer", rowInput("reviewer")),
+  ];
+
   if (team.isError) {
     return <Text style={{ color: theme.colors.statusDanger }}>{team.error.message}</Text>;
   }
   if (!team.data) {
     return <Text style={{ color: theme.colors.foregroundMuted }}>Chargement de l'équipe Neon…</Text>;
   }
-  const { profiles, roles, repoConfigPath } = team.data;
-  const profileOptions = profiles.map((profile) => ({ label: profile.label, value: profile.id }));
+  const { repoConfigPath } = team.data;
 
   return (
     <View style={{ gap: 12 }}>
@@ -74,24 +97,56 @@ export function NewRunForm({ theme, workspaceId }: { theme: PluginTheme; workspa
               }}
             />
           </SettingsRow>
-          {ROLES.map((role) => (
-            <SettingsSelect
-              key={role}
-              label={ROLE_LABELS[role]}
-              value={overrides[role] ?? roles[role]}
-              options={profileOptions}
-              onValueChange={(profileId) => setOverrides((current) => ({ ...current, [role]: profileId }))}
-            />
-          ))}
           <SettingsSwitch label="Valider le plan avant l'implémentation" value={planOnly} onValueChange={setPlanOnly} />
         </SettingsCard>
       </SettingsSection>
+      <TeamEditor rows={rows} theme={theme} compact={compact} />
       <Button
         theme={theme}
         label={launch.isPending ? "Démarrage…" : "Lancer Neon"}
         disabled={request.trim() === "" || launch.isPending}
-        onPress={() => launch.mutate({ workspaceId, request, planOnly, roles: overrides })}
+        onPress={() => launch.mutate({ workspaceId, request, planOnly, roles: choices })}
       />
     </View>
   );
+}
+
+/** One role of the run form: profiles cycle with ◂ ▸, the slider sets this run's reasoning level. */
+function useRoleRow(
+  role: Role,
+  {
+    profiles,
+    available,
+    readOnly,
+    choice,
+    onChange,
+  }: {
+    profiles: Profile[];
+    available: Set<string> | null;
+    /** For the planner and the reviewer: providers' read-only modes, since only those can fill the role. */
+    readOnly: Map<string, string | null> | null;
+    choice: RoleChoice | null;
+    onChange(choice: RoleChoice): void;
+  },
+): TeamRow {
+  const profile = profiles.find((candidate) => candidate.id === choice?.profile);
+  const levels = useThinkingLevels(profile?.provider, profile?.model);
+  const fits = (candidate: Profile) =>
+    (!available || available.has(candidate.provider)) && (!readOnly || Boolean(readOnly.get(candidate.provider)));
+  return {
+    key: role,
+    title: ROLE_LABELS[role],
+    hint: ROLE_HINTS[role],
+    icon: ROLE_ICONS[role],
+    options: profiles.filter(fits).map((candidate) => profileOption(candidate, available)),
+    current: profile ? profileOption(profile, available) : null,
+    // A level belongs to a model: a new profile starts from its own.
+    onSelect: (option) => onChange({ profile: option.id, thinking: null }),
+    levels,
+    level: choice?.thinking ?? profile?.thinking ?? null,
+    levelIsDefault: !choice?.thinking,
+    onLevel: (level) => {
+      if (choice) onChange({ profile: choice.profile, thinking: level });
+    },
+  };
 }

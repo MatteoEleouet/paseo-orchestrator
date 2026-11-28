@@ -1,22 +1,23 @@
 # Neon, plugin Paseo
 
-Un planificateur conçoit, des implémenteurs codent en parallèle, chacun dans son propre worktree git, et un relecteur neuf vérifie chaque tâche en lecture seule. Chaque rôle est interchangeable : Gemini 4 Neon, un modèle OpenCode gratuit, Claude Sonnet ou Opus, Codex…
+Un planificateur conçoit, des implémenteurs codent en parallèle, chacun dans son propre worktree git, et un relecteur neuf vérifie chaque tâche en lecture seule. Chaque rôle est interchangeable, avec son niveau de réflexion : Gemini 4 Neon, un modèle OpenCode gratuit, Claude Sonnet ou Opus, Codex, les modèles de Mistral Vibe…
 
 L'orchestration est du code qui tourne dans le daemon Paseo, pas un modèle à qui l'on demande de suivre des étapes : le plan est validé, les tâches partent selon leurs dépendances, la relecture et la fusion sont imposées.
 
 ## Ce que le plugin ajoute à Paseo
 
+- **Bouton « Neon » dans le composer** (nouvel espace de travail, nouvel agent) : le modèle et la réflexion choisis à côté deviennent le planificateur, passé en mode lecture seule. Deux sélecteurs choisissent l'implémenteur et le relecteur, deux autres leur réflexion. Tu écris ta demande et l'envoies normalement ; le planificateur peut te poser des questions, puis propose son plan, qui s'affiche dans une carte avec « Lancer l'implémentation ». Pour changer le plan, réponds-lui : son nouveau plan remplace l'ancien.
 - **`/neon <demande>`** dans le composer : tout le circuit. **`/neon-plan <demande>`** : le plan seul, à valider avant l'implémentation.
 - **Panneau « Neon »** (onglet d'espace de travail) : lancer une exécution en choisissant les rôles pour cette fois, suivre l'historique du dépôt, valider un plan, annuler, ouvrir la branche d'intégration, ranger les espaces de travail laissés par une exécution finie.
 - **Agents en direct** : chaque agent d'une exécution a sa pastille (? attend une permission, ! erreur, ● en cours, ✓ terminé) ; un appui l'ouvre.
 - **Entrée « Neon » dans la barre latérale**, avec un badge qui compte les exécutions qui t'attendent (plan à valider, permission demandée), et un écran des exécutions récentes de tous les dépôts.
 - **Carte de suivi en direct** sous le plan, dans la conversation du planificateur. Les implémenteurs et les relecteurs y apparaissent comme sous-agents.
-- **Réglages** (Réglages → Plugins → Neon) : profil de chaque rôle, profils (fournisseur, modèle, réflexion, modes), tâches en parallèle, tours de correction, délais.
+- **Réglages** (Réglages → Plugins → Neon) : profil et réflexion de chaque rôle, profils (fournisseur, modèle, réflexion, modes), tâches en parallèle, tours de correction, délais.
 - **Command Center** (Ctrl+K) : « Neon : exécutions », « Neon : rôles et profils ».
 
 ## Déroulé d'une exécution
 
-1. **Plan.** Le planificateur, en mode lecture seule, rend un plan JSON : objectif, décisions, tâches (fichiers, consignes, commande de vérification, dépendances), critères d'acceptation. Un plan illisible ou circulaire lui est renvoyé une fois pour correction.
+1. **Plan.** Le planificateur, en mode lecture seule, rend un plan : objectif, décisions, tâches (fichiers, consignes, commande de vérification, dépendances), critères d'acceptation. Lancé depuis le composer, il le remet avec l'outil `neon_proposer_plan`, validé par Paseo ; sinon en bloc JSON. Un plan illisible ou circulaire lui est renvoyé pour correction.
 2. **Intégration.** Neon crée la branche `neon/<demande>-<id>` à partir de la branche courante, dans son propre worktree.
 3. **Tâches en parallèle.** Chaque tâche prête part dans un worktree branché sur l'intégration, avec l'implémenteur choisi. Une tâche dont une dépendance échoue est bloquée.
 4. **Relecture.** Neon calcule lui-même le diff et le donne à un relecteur neuf, en mode lecture seule, qui rend un verdict JSON.
@@ -28,6 +29,8 @@ Une permission demandée par l'implémenteur n'arrête pas l'exécution : la tâ
 Une annulation arrête aussitôt les agents de l'exécution, y compris ceux en cours de création, et archive les espaces de travail des tâches annulées.
 
 ## Modes et vérifications au lancement
+
+Le niveau de réflexion se choisit par rôle : dans le composer, dans le panneau pour une exécution, ou dans les réglages. Sans choix, celui du profil s'applique.
 
 Neon lit les modes que chaque fournisseur déclare : le planificateur et le relecteur prennent le mode plan (lecture seule), l'implémenteur un mode auto relu (Codex auto-review, Claude auto, Antigravity auto), sinon le premier mode ni lecture seule ni dangereux (OpenCode build). Un profil peut imposer ses modes.
 
@@ -41,6 +44,7 @@ Un dépôt peut fixer sa propre équipe dans `.agents/neon.json`, à commiter. E
 {
   "profiles": [{ "id": "local", "label": "Modèle local", "provider": "opencode", "model": "lmstudio/qwen3.8-27b" }],
   "roles": { "implementer": "local", "reviewer": "sonnet" },
+  "thinking": { "reviewer": "high" },
   "parallel": 2,
   "fixRounds": 1,
   "timeoutMinutes": { "review": 10 }
@@ -57,6 +61,11 @@ Un dépôt peut fixer sa propre équipe dans `.agents/neon.json`, à commiter. E
 | Muse Spark 1.3 (OpenCode Go) | `opencode/opencode-go/muse-spark-1.3-contributor` | |
 | Claude Sonnet 5.5 | `claude/claude-sonnet-5-5` | |
 | Claude Opus 5.5 | `claude/claude-opus-5-5` | |
+| Mistral Large 4 (Vibe) | `mistral-vibe/mistral-large-4-0` | |
+| GLM 5.3 (Vibe) | `mistral-vibe/zai-glm-5-3` | |
+| DeepSeek V4.1 Flash (Vibe) | `mistral-vibe/deepseek-v4-1-flash-1017` | |
+
+Les profils Vibe demandent le fournisseur Mistral Vibe dans Paseo : installer la CLI (`uv tool install mistral-vibe`), enregistrer sa clé (`vibe --setup`), puis ajouter l'agent ACP « Mistral Vibe » (commande `vibe-acp`) dans les fournisseurs de Paseo.
 
 ## Installer
 
@@ -86,4 +95,4 @@ paseo plugin reload neon
 
 ## État
 
-Typage et tests de logique verts ; plugin installé et en marche sur Paseo 0.18.1 (Windows 11). Testé de bout en bout : tâches en parallèle, chaîne de dépendances, plan validé après coup, implémenteur Claude Sonnet, relecteur Claude, équipe de dépôt, annulation, rangement. Le rendu visuel de l'interface reste à vérifier dans l'application.
+Typage et tests de logique verts ; plugin installé et en marche sur Paseo 0.18.1 (Windows 11). Testé de bout en bout : tâches en parallèle, chaîne de dépendances, plan validé après coup, implémenteur Claude Sonnet, relecteur Claude, équipe de dépôt, annulation, rangement, planificateur lancé depuis le composer (Gemini 4 Neon, outil de plan, carte). Le rendu visuel de l'interface reste à vérifier dans l'application.

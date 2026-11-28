@@ -1,0 +1,82 @@
+import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
+import { jsonCandidates } from "../shared/json";
+import { parsePlan, PlanSchema } from "../shared/plan";
+import { composerTeamOf } from "../shared/settings";
+import { turnOutput } from "./agents";
+import type { Engine } from "./engine";
+import {
+  jsonCorrectionPrompt,
+  ORCHESTRATOR_INSTRUCTIONS,
+  ORCHESTRATOR_REMINDER,
+  planReceivedMessage,
+  PROPOSE_PLAN_DESCRIPTION,
+  PROPOSE_PLAN_TOOL,
+} from "./prompts";
+import { readOnlyModeOf } from "./roles";
+
+/** Set once Neon reminded a planner of its role, so it never repeats it. */
+const REMINDED_KEY = "neon.reminded";
+
+/** A reply that writes a plan in json, as opposed to showing some other json from the code. */
+const PLAN_JSON = /"tasks"\s*:/;
+
+/**
+ * Makes an agent started from the composer with Neon turned on the planner of a run: it keeps the
+ * model and reasoning picked in the composer, runs read-only with Neon's instructions, and hands its
+ * plan over with a tool. The plan becomes a run waiting for approval, shown as a card in the chat.
+ */
+export function registerComposerPlanner(server: PluginServerContext, engine: Engine): void {
+  // Planners whose last json plan was sent back for correction: one correction, then the user decides.
+  const corrected = new Set<string>();
+
+  const proposePlan = defineAgentTool({
+    name: PROPOSE_PLAN_TOOL,
+    title: "Proposer le plan à Neon",
+    description: PROPOSE_PLAN_DESCRIPTION,
+    input: PlanSchema,
+    async execute(plan, { agent, paseo }) {
+      const run = await engine.proposePlan(agent.id, plan, paseo);
+      return { text: planReceivedMessage(run.tasks.length) };
+    },
+  });
+
+  server.addHook("agent.create.before", async ({ request }, { paseo }) => {
+    if (!composerTeamOf(request.metadata)) return request;
+    const modeId = await readOnlyModeOf(paseo, request.config.provider);
+    const systemPrompt = [request.config.systemPrompt, ORCHESTRATOR_INSTRUCTIONS].filter(Boolean).join("\n\n");
+    return { ...request, config: { ...request.config, modeId, systemPrompt } };
+  });
+
+  server.addHook("agent.open.before", async ({ request }) => {
+    if (!composerTeamOf(request.metadata)) return undefined;
+    return { ...request, tools: [...request.tools, proposePlan] };
+  });
+
+  server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
+    if (outcome.kind !== "completed" || !composerTeamOf(agent.metadata)) return;
+    const handle = paseo.agents.ref(agent.id);
+    const output = await turnOutput(handle, turnId);
+    if (output.tools.some((name) => name.endsWith(PROPOSE_PLAN_TOOL))) {
+      corrected.delete(agent.id);
+      return;
+    }
+    // A provider without plugin tools answers with the plan as a json block instead.
+    if (jsonCandidates(output.text).length > 0 && PLAN_JSON.test(output.text)) {
+      const parsed = parsePlan(output.text);
+      if (parsed.ok) {
+        corrected.delete(agent.id);
+        await engine.proposePlan(agent.id, parsed.value, paseo);
+      } else if (!corrected.has(agent.id)) {
+        corrected.add(agent.id);
+        await handle.send(jsonCorrectionPrompt(parsed.error));
+      }
+      return;
+    }
+    // Some providers drop system instructions: one reminder, the first time a turn ends without a plan.
+    // A turn that ends on a question waits for the user, as the instructions ask.
+    if (output.text.trim().endsWith("?")) return;
+    if (agent.metadata[REMINDED_KEY] === true || (await engine.hasPlanFrom(paseo, agent.id, agent.workspaceId))) return;
+    await handle.setMetadata({ [REMINDED_KEY]: true });
+    await handle.send(ORCHESTRATOR_REMINDER);
+  });
+}

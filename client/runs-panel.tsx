@@ -27,7 +27,7 @@ export function RunsPanel({ theme, layout, workspaceId, navigation }: PluginWork
           chaque tâche. Change les rôles dans les réglages du plugin ou pour une seule exécution ci-dessous.
         </Text>
       </View>
-      <NewRunForm theme={theme} workspaceId={workspaceId} />
+      <NewRunForm theme={theme} workspaceId={workspaceId} compact={layout.compact} />
       <SettingsSection title="Exécutions">
         <View style={{ gap: 12 }}>
           {subscription.status === "error" ? (
