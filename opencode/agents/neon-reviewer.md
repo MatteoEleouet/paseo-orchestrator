@@ -1,7 +1,7 @@
 ---
 description: Reviews the uncommitted changes of the repository against the Neon plan in .neon/plan.md, in a fresh context. Read-only. Used by the neon-orchestrator skill after implementation.
 mode: subagent
-model: opencode/deepseek-v4.1-flash-free
+model: opencode/hy4-flash-free
 permission:
   "*": deny
   read:

@@ -5,7 +5,7 @@ Gemini 4 Neon conçoit, un modèle OpenCode gratuit implémente, une seconde ins
 ```
 /neon <demande>
   1. Plan          Gemini 4 Neon, Antigravity CLI (agy) en mode plan, lecture seule  ->  .neon/plan.md
-  2. Code          DeepSeek v4.1 Flash gratuit (opencode/deepseek-v4.1-flash-free), agent build d'OpenCode
+  2. Code          Hy4 Flash gratuit (opencode/hy4-flash-free), agent build d'OpenCode
   3. Relecture     sous-agent neon-reviewer : même modèle, contexte neuf, lecture seule
   4. Corrections   deux tours au plus, puis rapport
 ```
@@ -49,10 +49,10 @@ La demande et le plan restent dans `.neon/` à la racine du dépôt. Le script a
 | Rôle | Où | Défaut |
 |---|---|---|
 | Plan | variable `NEON_PLAN_MODEL`, ou `--model` du script | `gemini-4-neon-high` |
-| Implémentation | `model:` dans `opencode/commands/neon.md` et `neon-plan.md` | `opencode/deepseek-v4.1-flash-free` |
-| Relecture | `model:` dans `opencode/agents/neon-reviewer.md` | `opencode/deepseek-v4.1-flash-free` |
+| Implémentation | `model:` dans `opencode/commands/neon.md` et `neon-plan.md` | `opencode/hy4-flash-free` |
+| Relecture | `model:` dans `opencode/agents/neon-reviewer.md` | `opencode/hy4-flash-free` |
 
-Par exemple `opencode/hy4-flash-free` ; `opencode models` liste tous les modèles. Relance `node install.mjs` après une modification.
+Par exemple `opencode-go/muse-spark-1.3-contributor` ou `opencode/deepseek-v4.1-flash-free` quand il est disponible ; `opencode models` liste tous les modèles. Relance `node install.mjs` après une modification.
 
 `NEON_PLAN_TIMEOUT` (15 minutes par défaut) borne le temps laissé à Neon. Garde-le sous 19 minutes : OpenCode coupe la commande du plan à 20 minutes.
 
