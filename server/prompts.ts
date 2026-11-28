@@ -1,0 +1,114 @@
+import type { Plan, PlanTask } from "../shared/plan";
+import type { Verdict } from "../shared/verdict";
+
+/** Diffs above this size are cut so the reviewer's context stays usable. */
+const MAX_DIFF_CHARS = 120_000;
+
+const PLAN_SHAPE = `{
+  "goal": "objectif en une ou deux phrases",
+  "decisions": ["choix structurant et sa raison"],
+  "tasks": [
+    {
+      "id": "identifiant-court",
+      "title": "titre de la tâche",
+      "files": ["chemin/relatif/au/depot"],
+      "instructions": "consignes précises et autonomes",
+      "verify": "commande qui prouve que la tâche marche",
+      "dependsOn": ["id d'une tâche à finir avant"]
+    }
+  ],
+  "acceptance": ["ce que le relecteur doit pouvoir constater"],
+  "outOfScope": ["ce qu'il ne faut pas toucher"]
+}`;
+
+const VERDICT_SHAPE = `{
+  "verdict": "OK" ou "A_CORRIGER",
+  "findings": [
+    { "severity": "bloquant" ou "mineur", "location": "chemin:ligne", "problem": "le problème", "fix": "la correction attendue" }
+  ]
+}`;
+
+export function plannerPrompt(request: string): string {
+  return `Tu es l'architecte. D'autres agents, souvent moins puissants, vont implémenter ton plan en parallèle, chacun dans son propre worktree git et sans voir cette conversation ; un relecteur neuf vérifiera ensuite chaque tâche. Ton plan est la seule chose qu'ils auront : il doit être précis et se suffire à lui-même.
+
+Demande :
+"""
+${request}
+"""
+
+Lis le code nécessaire. Ne modifie aucun fichier. Respecte les règles du dépôt (AGENTS.md, CLAUDE.md, GEMINI.md s'ils existent).
+Découpe en petites tâches. Deux tâches sans lien de dépendance ne doivent jamais modifier les mêmes fichiers, car elles tournent en même temps. Pour chaque tâche, donne les fichiers exacts, des consignes autonomes et une commande de vérification. Chemins relatifs à la racine du dépôt.
+
+Réponds uniquement par un bloc de code json de cette forme :
+${PLAN_SHAPE}`;
+}
+
+export function jsonCorrectionPrompt(error: string): string {
+  return `Ta réponse n'est pas exploitable : ${error}. Renvoie uniquement le bloc de code json corrigé, sans autre texte.`;
+}
+
+export function implementerPrompt(plan: Plan, task: PlanTask): string {
+  return `Tu implémentes une tâche d'un plan conçu par un architecte. Tu travailles seul dans ton propre worktree git, sans voir les autres tâches.
+
+Objectif global : ${plan.goal}
+${bulletSection("Décisions de l'architecte", plan.decisions)}
+Ta tâche (${task.id}) : ${task.title}
+Fichiers autorisés : ${task.files.join(", ")}. Ne modifie aucun autre fichier.
+
+Consignes :
+${task.instructions}
+
+Vérification : lance \`${task.verify}\` et corrige jusqu'à ce qu'elle passe.
+${bulletSection("Hors périmètre", plan.outOfScope)}
+Ne commit pas : Neon s'en charge après la relecture. Termine par un résumé court : fichiers changés et résultat de la vérification.`;
+}
+
+export function reviewerPrompt(plan: Plan, task: PlanTask, stat: string, diff: string): string {
+  const shownDiff =
+    diff.length > MAX_DIFF_CHARS ? `${diff.slice(0, MAX_DIFF_CHARS)}\n[… diff coupé à ${MAX_DIFF_CHARS} caractères]` : diff;
+  return `Tu es le relecteur. Tu n'as pas écrit ce code et tu ne vois pas la conversation qui l'a produit : juge uniquement les changements ci-dessous par rapport à la tâche. Tu peux lire d'autres fichiers du dépôt pour le contexte, mais ne modifie rien.
+
+Tâche (${task.id}) : ${task.title}
+Fichiers autorisés : ${task.files.join(", ")}
+Consignes données à l'implémenteur :
+${task.instructions}
+Vérification prévue : ${task.verify}
+${bulletSection("Critères d'acceptation du plan", plan.acceptance)}
+Changements :
+${stat}
+
+\`\`\`diff
+${shownDiff}
+\`\`\`
+
+Vérifie que la tâche est entièrement faite, qu'il n'y a pas de bug (cas limites, erreurs, encodage), que rien ne sort des fichiers autorisés et que les tests testent vraiment le comportement. Seul un constat bloquant justifie A_CORRIGER ; n'invente pas de constat.
+
+Réponds uniquement par un bloc de code json de cette forme :
+${VERDICT_SHAPE}`;
+}
+
+export function fixPrompt(verdict: Verdict): string {
+  const findings = verdict.findings
+    .map((finding) => `- [${finding.severity}] ${finding.location} : ${finding.problem} Correction attendue : ${finding.fix}`)
+    .join("\n");
+  return `Le relecteur demande des corrections :
+${findings}
+
+Corrige les constats bloquants, relance la vérification, ne commit pas, puis résume en une ligne ce que tu as changé.`;
+}
+
+export const NO_CHANGES_VERDICT: Verdict = {
+  verdict: "A_CORRIGER",
+  findings: [
+    {
+      severity: "bloquant",
+      location: "",
+      problem: "Aucun fichier n'a été modifié.",
+      fix: "Implémente la tâche dans les fichiers autorisés.",
+    },
+  ],
+};
+
+function bulletSection(title: string, items: string[]): string {
+  return items.length === 0 ? "" : `\n${title} :\n${items.map((item) => `- ${item}`).join("\n")}\n`;
+}

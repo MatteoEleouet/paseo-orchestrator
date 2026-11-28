@@ -1,0 +1,142 @@
+import { type PluginSurfaceProps, useSettings } from "@getpaseo/plugin/client";
+import {
+  SettingsAction,
+  SettingsCard,
+  SettingsSection,
+  SettingsSelect,
+} from "@getpaseo/plugin/client/ui";
+import { Text, View } from "react-native";
+import { neonSettings, ROLE_LABELS, ROLES, type NeonSettings, type Profile, type Role } from "../shared/settings";
+import { ProfileForm } from "./profile-form";
+
+const ROLE_HINTS: Record<Role, string> = {
+  planner: "Conçoit le plan, en lecture seule.",
+  implementer: "Écrit le code, une tâche par worktree.",
+  reviewer: "Relit chaque tâche avec un contexte neuf, en lecture seule.",
+};
+
+export function SettingsScreen({ theme }: PluginSurfaceProps) {
+  const settings = useSettings(neonSettings);
+  if (settings.status === "loading") return <Text style={{ color: theme.colors.foregroundMuted }}>Chargement…</Text>;
+  if (settings.status === "error") return <Text style={{ color: theme.colors.statusDanger }}>{settings.error}</Text>;
+  if (settings.status === "invalid") {
+    return (
+      <SettingsSection title="Réglages illisibles">
+        <SettingsCard>
+          <SettingsAction label={settings.error} actionLabel="Réinitialiser" onPress={() => void settings.reset()} />
+        </SettingsCard>
+      </SettingsSection>
+    );
+  }
+
+  const { values, revision } = settings;
+  const save = (next: NeonSettings) => void settings.save(next, revision);
+  const profileOptions = values.profiles.map((profile) => ({ label: profile.label, value: profile.id }));
+  const assigned = new Set(Object.values(values.roles));
+
+  return (
+    <View style={{ gap: 24 }}>
+      <SettingsSection
+        title="Rôles"
+        info="Chaque rôle pointe vers un profil. Le panneau Neon permet aussi de les changer pour une seule exécution."
+      >
+        <SettingsCard>
+          {ROLES.map((role) => (
+            <SettingsSelect
+              key={role}
+              label={ROLE_LABELS[role]}
+              hint={ROLE_HINTS[role]}
+              value={values.roles[role]}
+              options={profileOptions}
+              onValueChange={(profileId) => save({ ...values, roles: { ...values.roles, [role]: profileId } })}
+            />
+          ))}
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title="Exécution">
+        <SettingsCard>
+          <NumberSelect
+            label="Tâches en parallèle"
+            value={values.parallel}
+            choices={[1, 2, 3, 4, 5, 6, 7, 8]}
+            onChange={(parallel) => save({ ...values, parallel })}
+          />
+          <NumberSelect
+            label="Tours de correction"
+            value={values.fixRounds}
+            choices={[0, 1, 2, 3, 4, 5]}
+            onChange={(fixRounds) => save({ ...values, fixRounds })}
+          />
+          <NumberSelect
+            label="Délai du plan"
+            unit="min"
+            value={values.timeoutMinutes.plan}
+            choices={[5, 10, 15, 20, 30, 45, 60]}
+            onChange={(plan) => save({ ...values, timeoutMinutes: { ...values.timeoutMinutes, plan } })}
+          />
+          <NumberSelect
+            label="Délai d'une implémentation"
+            unit="min"
+            value={values.timeoutMinutes.implement}
+            choices={[10, 15, 20, 30, 45, 60, 90, 120]}
+            onChange={(implement) => save({ ...values, timeoutMinutes: { ...values.timeoutMinutes, implement } })}
+          />
+          <NumberSelect
+            label="Délai d'une relecture"
+            unit="min"
+            value={values.timeoutMinutes.review}
+            choices={[5, 10, 15, 20, 30]}
+            onChange={(review) => save({ ...values, timeoutMinutes: { ...values.timeoutMinutes, review } })}
+          />
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title="Profils" info="Un profil utilisé par un rôle ne peut pas être supprimé.">
+        <SettingsCard>
+          {values.profiles.map((profile) => (
+            <SettingsAction
+              key={profile.id}
+              label={profile.label}
+              hint={describe(profile)}
+              actionLabel="Supprimer"
+              disabled={assigned.has(profile.id)}
+              onPress={() => save({ ...values, profiles: values.profiles.filter((entry) => entry.id !== profile.id) })}
+            />
+          ))}
+        </SettingsCard>
+      </SettingsSection>
+
+      <ProfileForm
+        existingIds={new Set(values.profiles.map((profile) => profile.id))}
+        onAdd={(profile) => save({ ...values, profiles: [...values.profiles, profile] })}
+      />
+    </View>
+  );
+}
+
+function NumberSelect({
+  label,
+  value,
+  choices,
+  unit,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  choices: number[];
+  unit?: string;
+  onChange(value: number): void;
+}) {
+  const options = [...new Set([...choices, value])]
+    .sort((a, b) => a - b)
+    .map((choice) => ({ label: unit ? `${choice} ${unit}` : String(choice), value: String(choice) }));
+  return <SettingsSelect label={label} value={String(value)} options={options} onValueChange={(next) => onChange(Number(next))} />;
+}
+
+function describe(profile: Profile): string {
+  const details = [profile.thinking && `réflexion ${profile.thinking}`, profile.readMode && `lecture ${profile.readMode}`]
+    .filter(Boolean)
+    .join(", ");
+  return `${profile.provider} · ${profile.model}${details ? ` (${details})` : ""}`;
+}
