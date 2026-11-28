@@ -7,8 +7,10 @@ L'orchestration est du code qui tourne dans le daemon Paseo, pas un modèle à q
 ## Ce que le plugin ajoute à Paseo
 
 - **`/neon <demande>`** dans le composer : tout le circuit. **`/neon-plan <demande>`** : le plan seul, à valider avant l'implémentation.
-- **Panneau « Neon »** (onglet d'espace de travail) : lancer une exécution en choisissant les rôles pour cette fois, suivre l'historique du dépôt, valider un plan, annuler.
-- **Carte de suivi en direct** dans la conversation du planificateur. Les implémenteurs et les relecteurs y apparaissent comme sous-agents.
+- **Panneau « Neon »** (onglet d'espace de travail) : lancer une exécution en choisissant les rôles pour cette fois, suivre l'historique du dépôt, valider un plan, annuler, ouvrir la branche d'intégration, ranger les espaces de travail laissés par une exécution finie.
+- **Agents en direct** : chaque agent d'une exécution a sa pastille (? attend une permission, ! erreur, ● en cours, ✓ terminé) ; un appui l'ouvre.
+- **Entrée « Neon » dans la barre latérale**, avec un badge qui compte les exécutions qui t'attendent (plan à valider, permission demandée), et un écran des exécutions récentes de tous les dépôts.
+- **Carte de suivi en direct** sous le plan, dans la conversation du planificateur. Les implémenteurs et les relecteurs y apparaissent comme sous-agents.
 - **Réglages** (Réglages → Plugins → Neon) : profil de chaque rôle, profils (fournisseur, modèle, réflexion, modes), tâches en parallèle, tours de correction, délais.
 - **Command Center** (Ctrl+K) : « Neon : exécutions », « Neon : rôles et profils ».
 
@@ -21,7 +23,29 @@ L'orchestration est du code qui tourne dans le daemon Paseo, pas un modèle à q
 5. **Corrections.** Les constats bloquants repartent chez le même implémenteur, au plus N tours, puis nouvelle relecture neuve.
 6. **Fusion.** La tâche validée est commitée dans sa branche et fusionnée, une à la fois, dans l'intégration. Un conflit fait échouer la tâche proprement.
 
-Une permission demandée par un agent n'arrête pas l'exécution : la tâche affiche « Attend une permission dans Paseo » jusqu'à ta réponse.
+Une permission demandée par l'implémenteur n'arrête pas l'exécution : la tâche affiche « Attend une permission dans Paseo » jusqu'à ta réponse. Le planificateur et le relecteur, eux, ne modifient jamais rien : Neon refuse leurs demandes de permission.
+
+Une annulation arrête aussitôt les agents de l'exécution, y compris ceux en cours de création, et archive les espaces de travail des tâches annulées.
+
+## Modes et vérifications au lancement
+
+Neon lit les modes que chaque fournisseur déclare : le planificateur et le relecteur prennent le mode plan (lecture seule), l'implémenteur un mode auto relu (Codex auto-review, Claude auto, Antigravity auto), sinon le premier mode ni lecture seule ni dangereux (OpenCode build). Un profil peut imposer ses modes.
+
+Au lancement, chaque rôle est vérifié : fournisseur disponible, modèle proposé, niveau de réflexion existant pour ce modèle, mode lecture seule pour le planificateur et le relecteur, identité git configurée. Une exécution ne démarre pas avec un rôle qui ne peut pas tourner.
+
+## Équipe par dépôt
+
+Un dépôt peut fixer sa propre équipe dans `.agents/neon.json`, à commiter. Elle passe devant les réglages du plugin : un profil du même id remplace celui des réglages.
+
+```json
+{
+  "profiles": [{ "id": "local", "label": "Modèle local", "provider": "opencode", "model": "lmstudio/qwen3.8-27b" }],
+  "roles": { "implementer": "local", "reviewer": "sonnet" },
+  "parallel": 2,
+  "fixRounds": 1,
+  "timeoutMinutes": { "review": 10 }
+}
+```
 
 ## Profils par défaut
 
@@ -62,4 +86,4 @@ paseo plugin reload neon
 
 ## État
 
-Typage et tests de logique verts ; plugin installé et en marche. La validation de bout en bout dans Paseo est en cours. Un fournisseur sans mode lecture seule connu (Codex par exemple) demande pour l'instant « Mode lecture seule » dans son profil pour servir de planificateur ou de relecteur.
+Typage et tests de logique verts ; plugin installé et en marche sur Paseo 0.18.1 (Windows 11). Testé de bout en bout : tâches en parallèle, chaîne de dépendances, plan validé après coup, implémenteur Claude Sonnet, relecteur Claude, équipe de dépôt, annulation, rangement. Le rendu visuel de l'interface reste à vérifier dans l'application.

@@ -21,6 +21,10 @@ const PLAN_SHAPE = `{
   "outOfScope": ["ce qu'il ne faut pas toucher"]
 }`;
 
+/** Plan modes push some providers to write a plan file and ask to leave plan mode; Neon only needs the answer. */
+const READ_ONLY_ANSWER =
+  "N'écris aucun fichier, pas même un fichier de plan, et ne demande pas à quitter le mode plan : donne ta réponse directement dans ce message.";
+
 const VERDICT_SHAPE = `{
   "verdict": "OK" ou "A_CORRIGER",
   "findings": [
@@ -38,6 +42,8 @@ ${request}
 
 Lis le code nécessaire. Ne modifie aucun fichier. Respecte les règles du dépôt (AGENTS.md, CLAUDE.md, GEMINI.md s'ils existent).
 Découpe en petites tâches. Deux tâches sans lien de dépendance ne doivent jamais modifier les mêmes fichiers, car elles tournent en même temps. Pour chaque tâche, donne les fichiers exacts, des consignes autonomes et une commande de vérification. Chemins relatifs à la racine du dépôt.
+
+${READ_ONLY_ANSWER}
 
 Réponds uniquement par un bloc de code json de cette forme :
 ${PLAN_SHAPE}`;
@@ -83,6 +89,8 @@ ${diff}
 ${fence}
 
 Vérifie que la tâche est entièrement faite, qu'il n'y a pas de bug (cas limites, erreurs, encodage), que rien ne sort des fichiers autorisés et que les tests testent vraiment le comportement. Seul un constat bloquant justifie A_CORRIGER ; n'invente pas de constat.
+
+${READ_ONLY_ANSWER}
 
 Réponds uniquement par un bloc de code json de cette forme :
 ${VERDICT_SHAPE}`;

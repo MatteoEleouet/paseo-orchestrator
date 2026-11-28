@@ -37,6 +37,7 @@ export const TaskStateSchema = z.object({
   /** Correction rounds already sent to the implementer. */
   round: z.number().int(),
   waitingPermission: z.boolean(),
+  /** The task's live worktree workspace: null before it exists and once Neon archived it. */
   workspaceId: z.string().nullable(),
   branch: z.string().nullable(),
   implementerAgentId: z.string().nullable(),

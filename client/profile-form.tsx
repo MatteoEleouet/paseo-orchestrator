@@ -12,6 +12,7 @@ import { useRef, useState } from "react";
 import type { Profile } from "../shared/settings";
 
 const DEFAULT_OPTION = { label: "Par défaut", value: "" };
+const AUTO_MODE_OPTION = { label: "Choisi par Neon", value: "" };
 
 /** Builds a profile from what the host's providers actually offer: models, reasoning levels, modes. */
 export function ProfileForm({ existingIds, onAdd }: { existingIds: ReadonlySet<string>; onAdd(profile: Profile): void }) {
@@ -39,7 +40,7 @@ export function ProfileForm({ existingIds, onAdd }: { existingIds: ReadonlySet<s
     queryFn: async () => (await paseo.providers.listModes(provider)).modes ?? [],
   });
   const selectedModel = models.data?.find((entry) => entry.id === model);
-  const modeOptions = [DEFAULT_OPTION, ...(modes.data ?? []).map((mode) => ({ label: mode.label, value: mode.id }))];
+  const modeOptions = [AUTO_MODE_OPTION, ...(modes.data ?? []).map((mode) => ({ label: mode.label, value: mode.id }))];
 
   function chooseProvider(next: string) {
     setProvider(next);
@@ -68,7 +69,7 @@ export function ProfileForm({ existingIds, onAdd }: { existingIds: ReadonlySet<s
   return (
     <SettingsSection
       title="Ajouter un profil"
-      info="Pour un fournisseur que Neon ne connaît pas encore, choisis le mode lecture seule : le planificateur et le relecteur en ont besoin."
+      info="Laisse les modes sur « Choisi par Neon » : il prend le mode plan pour le planificateur et le relecteur, et un mode auto relu pour l'implémenteur."
     >
       <SettingsCard>
         <SettingsSelect

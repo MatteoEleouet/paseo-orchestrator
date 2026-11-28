@@ -16,4 +16,6 @@ Each role points to a profile: a provider, a model, an optional reasoning level 
 - Run history is stored under the repository's common git directory in `neon/runs`. Nothing is written to a working tree.
 - Requests, code the agents read and task diffs are sent to the providers of the selected profiles. Agents consume provider usage.
 - Task and merge commits use the local git identity.
-- Limits: a provider without a known read-only mode needs one set in its profile to plan or review.
+- Modes come from each provider's declared modes: planning mode for the planner and the reviewer, a reviewed auto mode for the implementer. Permission requests from read-only roles are refused.
+- A repository can commit its own team in `.agents/neon.json`.
+- Limits: a provider without a planning or read-only mode cannot plan or review.

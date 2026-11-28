@@ -150,8 +150,12 @@ export class Engine {
       await this.save(run, paseo);
       return;
     }
+    const wasPlanning = run.status === "planning";
     active.controller.abort();
-    const agents = [...active.workers, ...(run.status === "planning" && active.planner ? [active.planner] : [])];
+    // Shown at once: an agent still being created cannot be interrupted, the run finishes stopping behind.
+    run.status = "cancelled";
+    await this.save(run, paseo);
+    const agents = [...active.workers, ...(wasPlanning && active.planner ? [active.planner] : [])];
     await Promise.all(agents.map((agent) => agent.archive().catch(() => undefined)));
   }
 
@@ -161,13 +165,14 @@ export class Engine {
     if (this.active.has(runId) || !TERMINAL_RUN_STATUSES.includes(run.status)) {
       throw new Error("Seule une exécution terminée peut être rangée.");
     }
-    const archived = await archiveWorkspaces(paseo, [
-      ...run.tasks.map((task) => task.workspaceId),
-      run.integration?.workspaceId ?? null,
+    if (run.cleanedAt) throw new Error("Cette exécution est déjà rangée.");
+    const results = await Promise.all([
+      ...run.tasks.map((task) => this.archiveTaskWorkspace(run, task, paseo)),
+      run.integration ? archiveWorkspace(paseo, run.integration.workspaceId) : Promise.resolve(false),
     ]);
     run.cleanedAt = new Date().toISOString();
     await this.save(run, paseo);
-    return archived;
+    return results.filter(Boolean).length;
   }
 
   /** Active runs and runs finished in the last day, across every repository loaded so far. */
@@ -276,9 +281,8 @@ export class Engine {
     if (signal.aborted) {
       for (const task of run.tasks) if (task.status === "pending") task.status = "cancelled";
       run.status = "cancelled";
-      await archiveWorkspaces(
-        paseo,
-        run.tasks.filter((task) => task.status === "cancelled").map((task) => task.workspaceId),
+      await Promise.all(
+        run.tasks.filter((task) => task.status === "cancelled").map((task) => this.archiveTaskWorkspace(run, task, paseo)),
       );
     } else {
       const unfinished = run.tasks.filter((task) => task.status !== "done").length;
@@ -344,7 +348,8 @@ export class Engine {
     );
     task.status = "done";
     await this.save(run, paseo);
-    await archiveWorkspaces(paseo, [workspace.id]);
+    // Archiving takes a few seconds; the next task should not wait for it to get this slot.
+    void this.archiveTaskWorkspace(run, task, paseo);
   }
 
   /** Asks a fresh read-only reviewer for a verdict on everything the task changed. */
@@ -429,6 +434,17 @@ export class Engine {
     return second.value;
   }
 
+  /** Archives a task's worktree workspace (its branch stays) and forgets it once Paseo confirms. */
+  private async archiveTaskWorkspace(run: Run, task: TaskState, paseo: PaseoApi): Promise<boolean> {
+    if (task.workspaceId === null) return false;
+    const archived = await archiveWorkspace(paseo, task.workspaceId);
+    if (archived) {
+      task.workspaceId = null;
+      await this.persist(run);
+    }
+    return archived;
+  }
+
   /** Merges one task at a time into the integration branch. */
   private serialMerge(runId: string, merge: () => Promise<void>): Promise<void> {
     const next = (this.mergeQueues.get(runId) ?? Promise.resolve()).catch(() => undefined).then(merge);
@@ -482,22 +498,15 @@ export class Engine {
   }
 }
 
-/** Archives workspaces (an archived worktree is removed, its branch stays) and counts the successes. */
-async function archiveWorkspaces(paseo: PaseoApi, workspaceIds: (string | null)[]): Promise<number> {
-  const results = await Promise.all(
-    workspaceIds
-      .filter((id): id is string => id !== null)
-      .map((id) =>
-        paseo.workspaces.archive(id).then(
-          (result) => result.error === null,
-          (error: unknown) => {
-            console.error(`Neon: archiving ${id} failed`, errorMessage(error));
-            return false;
-          },
-        ),
-      ),
+/** Archives a workspace; an archived worktree is removed and its branch stays. */
+function archiveWorkspace(paseo: PaseoApi, workspaceId: string): Promise<boolean> {
+  return paseo.workspaces.archive(workspaceId).then(
+    (result) => result.error === null,
+    (error: unknown) => {
+      console.error(`Neon: archiving ${workspaceId} failed`, errorMessage(error));
+      return false;
+    },
   );
-  return results.filter(Boolean).length;
 }
 
 function initialTask(task: PlanTask): TaskState {
