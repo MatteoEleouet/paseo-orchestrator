@@ -63,8 +63,8 @@ Un dépôt peut fixer sa propre équipe dans `.agents/neon.json`, à commiter. E
 Paseo 0.18.1 ou plus, plugins activés (Réglages → Plugins). Puis :
 
 ```sh
-git clone https://github.com/MatteoEleouet/neon-orchestrator
-paseo plugin install /chemin/absolu/vers/neon-orchestrator
+git clone https://github.com/MatteoEleouet/paseo-orchestrator
+paseo plugin install /chemin/absolu/vers/paseo-orchestrator
 ```
 
 ## Développer
