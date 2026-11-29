@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - **Retry.** A run that failed, was interrupted or was cancelled retries its unfinished tasks from its card or the panel. Merged tasks stay; the others start over from the integration branch on new branches, each implementer told why the last attempt failed. A composer run retries with the team its composer holds now. After a cleanup, the integration worktree is recreated on its branch.
 - **Conflicts resolved, not failed.** When a task merged first changed the same lines, the task is replayed on the latest integration branch, its implementer resolves the conflict and a new reviewer checks it again, at most twice.
