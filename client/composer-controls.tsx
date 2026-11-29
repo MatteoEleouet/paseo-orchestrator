@@ -10,7 +10,15 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
 import { errorMessage } from "../shared/format";
-import { isDangerousMode, isReadOnlyMode, pickMode } from "../shared/provider";
+import {
+  FULL_ACCESS,
+  fullAccessMode,
+  isDangerousMode,
+  isReadOnlyMode,
+  modeForNewModel,
+  pickMode,
+  type ModeInfo,
+} from "../shared/provider";
 import {
   COMPOSER_TEAM_KEY,
   composerTeamOf,
@@ -201,7 +209,8 @@ function useTeamRow(
     ...row,
     options: [fallback, ...row.options],
     current: choice ? row.current : fallback,
-    onSelect: (option) => update(option.id === TEAM_DEFAULT_ID ? null : { profile: option.id, thinking: null, mode: null }),
+    onSelect: (option) =>
+      update(option.id === TEAM_DEFAULT_ID ? null : { profile: option.id, thinking: null, mode: modeForNewModel(choice?.mode) }),
     levels: choice ? row.levels : [],
     levelNote: choice ? undefined : t("team.defaultEffort"),
   };
@@ -239,7 +248,9 @@ function CompactProfileSelect({ role, layout }: { role: TeamRole; layout: Plugin
         label: t("team.compactOption", { role: t(`roleShort.${role}`), model: option.label }),
         description: option.group ? `${option.group} · ${option.detail}` : option.detail,
       }))}
-      onValueChange={({ value }) => update(value === TEAM_DEFAULT_ID ? null : { profile: value, thinking: null, mode: null })}
+      onValueChange={({ value }) =>
+        update(value === TEAM_DEFAULT_ID ? null : { profile: value, thinking: null, mode: modeForNewModel(choice?.mode) })
+      }
     />
   );
 }
@@ -272,6 +283,7 @@ function CompactModeSelect({ role, layout }: { role: TeamRole; layout: PluginCom
   if (!team || !choice || !layout.compact || acting.length === 0) return null;
   const access = ROLE_ACCESS[role];
   const auto = (access === "write" ? profile?.writeMode : profile?.readMode) ?? pickMode(modes.data ?? [], access);
+  const full = fullAccessMode(modes.data ?? []);
   const dangerNote = role === "reviewer" ? t("editor.reviewerModeDangerous") : t("editor.modeDangerous");
   const note = role === "reviewer" ? t("editor.reviewerModeNote") : undefined;
   return (
@@ -281,6 +293,11 @@ function CompactModeSelect({ role, layout }: { role: TeamRole; layout: PluginCom
       value={choice.mode ?? ""}
       options={[
         { value: "", label: auto ? t("editor.modeAutoWith", { mode: auto }) : t("editor.modeAuto") },
+        {
+          value: FULL_ACCESS,
+          label: full ? t("editor.modeFullWith", { mode: labelOf(acting, full) }) : t("editor.modeFull"),
+          description: t("editor.modeFullNote"),
+        },
         ...acting.map((mode) => ({
           value: mode.id,
           label: mode.label,
@@ -291,6 +308,9 @@ function CompactModeSelect({ role, layout }: { role: TeamRole; layout: PluginCom
     />
   );
 }
+
+/** A mode as its provider names it. */
+const labelOf = (modes: readonly ModeInfo[], id: string) => modes.find((mode) => mode.id === id)?.label ?? id;
 
 export const CompactImplementerMode = ({ layout }: PluginComposerItemProps) => <CompactModeSelect role="implementer" layout={layout} />;
 export const CompactReviewerMode = ({ layout }: PluginComposerItemProps) => <CompactModeSelect role="reviewer" layout={layout} />;

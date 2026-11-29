@@ -4,6 +4,9 @@ import {
   cancelRun,
   cleanupRun,
   getTeam,
+  mergeRun,
+  openPullRequest,
+  retryRun,
   startRun,
   syncComposerTeam,
   watchRecentRuns,
@@ -37,6 +40,21 @@ export default function contribute(server: PluginServerContext) {
   server.handle(cancelRun, ({ runId, workspaceId, locale }, { paseo }) =>
     inLocale(locale, async () => {
       await engine.cancel(runId, paseo, workspaceId);
+      return { runId };
+    }),
+  );
+  server.handle(retryRun, ({ runId, workspaceId, locale }, { paseo }) =>
+    inLocale(locale, async () => {
+      await engine.retry(runId, paseo, workspaceId);
+      return { runId };
+    }),
+  );
+  server.handle(openPullRequest, ({ runId, workspaceId, locale }, { paseo }) =>
+    inLocale(locale, async () => ({ runId, url: await engine.openPullRequest(runId, paseo, workspaceId) })),
+  );
+  server.handle(mergeRun, ({ runId, workspaceId, locale }, { paseo }) =>
+    inLocale(locale, async () => {
+      await engine.mergeIntoBase(runId, paseo, workspaceId);
       return { runId };
     }),
   );

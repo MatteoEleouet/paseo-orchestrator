@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, readdir, readFile, readlink, stat } from "node:fs/promises";
+import { lstat, readdir, readFile, readlink, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { execCommand } from "@getpaseo/plugin/server";
 import { errorMessage } from "../shared/format";
@@ -43,6 +43,11 @@ export async function requireIdentity(dir: string): Promise<void> {
 
 export async function hasUncommittedChanges(dir: string): Promise<boolean> {
   return (await git(dir, ["status", "--porcelain"])) !== "";
+}
+
+/** Changes to tracked files, which an aborted merge might not give back. */
+export async function hasTrackedChanges(dir: string): Promise<boolean> {
+  return (await git(dir, ["status", "--porcelain", "--untracked-files=no"])) !== "";
 }
 
 /** Stages every change, new files included, and returns the staged stat and diff. */
@@ -128,16 +133,71 @@ export async function commitReviewed(dir: string, message: string): Promise<void
   await git(dir, ["commit", "-m", message], WRITE_TIMEOUT_MS);
 }
 
-/** Merges `branch` into the branch checked out in `dir`, leaving `dir` clean when the merge fails. */
-export async function mergeBranch(dir: string, branch: string, message: string): Promise<void> {
+/**
+ * Merges `branch` into the branch checked out in `dir`. Returns the files in conflict, none when it merged.
+ * A merge that does not go through leaves `dir` as it was.
+ */
+export async function mergeBranch(dir: string, branch: string, message: string): Promise<string[]> {
   try {
     await git(dir, ["merge", "--no-ff", "-m", message, branch], WRITE_TIMEOUT_MS);
+    return [];
   } catch (error) {
-    const conflicts = await git(dir, ["diff", "--name-only", "--diff-filter=U"]).catch(() => "");
+    const conflicts = await unmergedFiles(dir).catch(() => []);
     await git(dir, ["merge", "--abort"]).catch(() => undefined);
-    const files = conflicts ? conflicts.split(/\r?\n/) : [];
-    throw new UserError((t) =>
-      files.length > 0 ? t.mergeConflict(branch, files) : t.mergeFailed(branch, errorMessage(error)),
-    );
+    if (conflicts.length > 0) return conflicts;
+    throw new UserError((t) => t.mergeFailed(branch, errorMessage(error)));
   }
+}
+
+/**
+ * Replays a task's committed work on top of `onto`, which other tasks moved since the task branched off.
+ * The task's branch then points at `onto`, with the task's changes staged and uncommitted, as before its
+ * review. Returns the files left with conflict markers. On any other failure the branch is put back.
+ */
+export async function replayOnto(dir: string, onto: string): Promise<string[]> {
+  const [head, forkPoint, patch] = await Promise.all([
+    git(dir, ["rev-parse", "HEAD"]),
+    git(dir, ["merge-base", "HEAD", onto]),
+    git(dir, ["rev-parse", "--path-format=absolute", "--git-path", "orchestrator-replay.patch"]),
+  ]);
+  try {
+    // Everything since the fork point, in case the implementer committed on its own.
+    await git(dir, ["diff", "--binary", `--output=${patch}`, forkPoint, head]);
+    await git(dir, ["reset", "--hard", onto], WRITE_TIMEOUT_MS);
+    try {
+      await git(dir, ["apply", "--3way", patch], WRITE_TIMEOUT_MS);
+      return [];
+    } catch (error) {
+      const conflicts = await unmergedFiles(dir);
+      if (conflicts.length === 0) throw error;
+      return conflicts;
+    }
+  } catch (error) {
+    await git(dir, ["reset", "--hard", head]).catch(() => undefined);
+    throw error;
+  } finally {
+    await rm(patch, { force: true });
+  }
+}
+
+async function unmergedFiles(dir: string): Promise<string[]> {
+  const files = await git(dir, ["diff", "--name-only", "--diff-filter=U"]);
+  return files ? files.split(/\r?\n/) : [];
+}
+
+/** Files whose changes add a conflict marker line: a conflict left unresolved. */
+export function filesWithConflictMarkers(diff: string): string[] {
+  const files = new Set<string>();
+  let file = "";
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("+++ ")) file = line.slice(4).replace(/^b\//, "").trimEnd();
+    else if (/^\+(<{7}|>{7})(\s|$)/.test(line)) files.add(file);
+  }
+  return [...files];
+}
+
+/** Pushes `branch` to the remote that `base` tracks, origin when it tracks none. */
+export async function pushBranch(dir: string, branch: string, base: string): Promise<void> {
+  const remote = (await git(dir, ["config", `branch.${base}.remote`]).catch(() => "")) || "origin";
+  await git(dir, ["push", "--set-upstream", remote, branch], WRITE_TIMEOUT_MS);
 }

@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { formatIssues } from "../shared/format";
-import { findModel, pickMode, type ModeInfo } from "../shared/provider";
+import { findModel, FULL_ACCESS, fullAccessMode, pickMode, type ModeInfo } from "../shared/provider";
 import {
   composerTeamOf,
   parseModelRef,
@@ -104,7 +104,8 @@ export async function prepareRoles(
 
     const modes = await catalog.modes(profile.provider);
     const access = ROLE_ACCESS[role];
-    const mode = (access === "read" ? profile.readMode : profile.writeMode) ?? pickMode(modes, access);
+    const chosen = access === "read" ? profile.readMode : profile.writeMode;
+    const mode = chosen === FULL_ACCESS ? fullAccessMode(modes) : (chosen ?? pickMode(modes, access));
     if (mode && modes.length > 0 && !modes.some((entry) => entry.id === mode)) {
       throw new UserError((t) => t.modeNotOffered(who(t), profile.provider, mode));
     }

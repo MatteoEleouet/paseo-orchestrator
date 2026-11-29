@@ -1,8 +1,9 @@
 import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
+import { errorMessage } from "../shared/format";
 import { jsonCandidates } from "../shared/json";
 import { parsePlan, PlanSchema } from "../shared/plan";
 import { composerTeamOf } from "../shared/settings";
-import { turnOutput } from "./agents";
+import { turnOutput, WORKER_KEY } from "./agents";
 import type { Engine } from "./engine";
 import {
   jsonCorrectionPrompt,
@@ -48,6 +49,21 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     const modeId = await inLocale(team.locale, () => readOnlyModeOf(paseo, request.config.provider));
     const systemPrompt = [request.config.systemPrompt, ORCHESTRATOR_INSTRUCTIONS].filter(Boolean).join("\n\n");
     return { ...request, config: { ...request.config, modeId, systemPrompt } };
+  });
+
+  // The team picked for the conversation implements the plan. An agent the planner starts on its own, as
+  // some providers do through Paseo's tools, would work outside the plan and its review: it is stopped.
+  server.addHook("agent.create.after", async ({ agent }, { paseo }) => {
+    if (!agent.parentAgentId || agent.metadata[WORKER_KEY] !== undefined) return;
+    try {
+      const parent = paseo.agents.ref(agent.parentAgentId);
+      await parent.refresh();
+      if (!composerTeamOf(parent.current()?.metadata)) return;
+      await paseo.agents.ref(agent.id).archive();
+      console.warn(`Orchestrator: stopped agent ${agent.id}, started by planner ${agent.parentAgentId} outside the plan`);
+    } catch (error) {
+      console.error(`Orchestrator: checking agent ${agent.id} started by a planner failed`, errorMessage(error));
+    }
   });
 
   server.addHook("agent.open.before", async ({ request }) => {

@@ -96,6 +96,8 @@ describe("RunStore history", () => {
     reviewerAgentIds: [],
     verdict: null,
     error: null,
+    attempt: 1,
+    previousAttempt: null,
   });
   const run = (id: string, status: Run["status"], tasks: TaskState[], gitDir = "unused"): Run => ({
     id,
@@ -116,6 +118,8 @@ describe("RunStore history", () => {
     error: null,
     notes: [],
     cleanedAt: null,
+    pullRequestUrl: null,
+    mergedAt: null,
     createdAt: `2026-01-0${id.length}T00:00:00.000Z`,
     updatedAt: "2026-01-01T00:00:00.000Z",
   });

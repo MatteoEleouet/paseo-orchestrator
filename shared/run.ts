@@ -3,7 +3,7 @@ import { z } from "zod";
 import { LocaleSchema } from "./locale";
 import { PlanSchema } from "./plan";
 import { PerRoleSchema, ProfileSchema, RoleChoiceSchema, RoleProfileSchema, type Profile } from "./settings";
-import { VerdictSchema } from "./verdict";
+import { FindingSchema, VerdictSchema } from "./verdict";
 
 export const RunStatusSchema = z.enum([
   "planning",
@@ -23,6 +23,8 @@ export const TaskStatusSchema = z.enum([
   "implementing",
   "reviewing",
   "fixing",
+  /** Other tasks merged first and changed the same lines: the implementer reconciles its work with theirs. */
+  "resolving",
   "merging",
   "done",
   "failed",
@@ -48,6 +50,10 @@ export const TaskStateSchema = z.object({
   reviewerAgentIds: z.array(z.string()).default([]),
   verdict: VerdictSchema.nullable(),
   error: z.string().nullable(),
+  /** 1 for the first try; a retry starts a new attempt on a new branch. */
+  attempt: z.number().int().default(1),
+  /** Why the last attempt did not succeed, told to the next implementer. */
+  previousAttempt: z.object({ error: z.string().nullable(), findings: z.array(FindingSchema) }).nullable().default(null),
 });
 export type TaskState = z.infer<typeof TaskStateSchema>;
 
@@ -79,6 +85,10 @@ export const RunSchema = z.object({
   notes: z.array(z.string()),
   /** When "Ranger" archived the run's leftover workspaces. */
   cleanedAt: z.string().nullable().default(null),
+  /** The pull request opened for the integration branch. */
+  pullRequestUrl: z.string().nullable().default(null),
+  /** When the integration branch was merged into the branch the run started from. */
+  mergedAt: z.string().nullable().default(null),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -99,6 +109,21 @@ export function stopUnfinishedTasks(run: Run): void {
     task.waitingPermission = false;
     if (!TERMINAL_TASK_STATUSES.includes(task.status)) task.status = "cancelled";
   }
+}
+
+/**
+ * A stopped run whose implementation began can try its unfinished tasks again. A plan cancelled before
+ * it started has nothing to retry: it is approved, not retried.
+ */
+export function canRetry(run: Pick<RunCard, "status" | "tasks" | "integrationBranch">): boolean {
+  if (run.tasks.length === 0 || run.tasks.every((task) => task.status === "done")) return false;
+  if (run.status === "failed" || run.status === "interrupted") return true;
+  return run.status === "cancelled" && run.integrationBranch !== null;
+}
+
+/** A run whose tasks all merged can ship: a pull request, or a merge into the branch it started from. */
+export function canShip(run: Pick<RunCard, "status" | "integrationBranch">): boolean {
+  return run.status === "done" && run.integrationBranch !== null;
 }
 
 /** A run waits on the user when a task waits on a permission or the plan waits for approval. */
@@ -133,6 +158,27 @@ export const approveRun = defineRpc({
 
 export const cancelRun = defineRpc({
   name: "orchestrator.run.cancel",
+  input: RunRefSchema,
+  output: z.object({ runId: z.string() }),
+});
+
+/** Starts the unfinished tasks of a stopped run again, each on a new branch from the integration branch. */
+export const retryRun = defineRpc({
+  name: "orchestrator.run.retry",
+  input: RunRefSchema,
+  output: z.object({ runId: z.string() }),
+});
+
+/** Pushes the integration branch and opens a pull request into the branch the run started from. */
+export const openPullRequest = defineRpc({
+  name: "orchestrator.run.pull_request",
+  input: RunRefSchema,
+  output: z.object({ runId: z.string(), url: z.string() }),
+});
+
+/** Merges the integration branch into the branch the run started from, in the run's checkout. */
+export const mergeRun = defineRpc({
+  name: "orchestrator.run.merge",
   input: RunRefSchema,
   output: z.object({ runId: z.string() }),
 });
@@ -195,6 +241,10 @@ export const RunCardSchema = z.object({
     z.object({ id: z.string(), title: z.string(), status: TaskStatusSchema, round: z.number(), waitingPermission: z.boolean() }),
   ),
   integrationBranch: z.string().nullable(),
+  /** Absent on cards written before runs could ship. */
+  baseRef: z.string().optional(),
+  pullRequestUrl: z.string().nullable().optional(),
+  mergedAt: z.string().nullable().optional(),
   error: z.string().nullable(),
 });
 export type RunCard = z.infer<typeof RunCardSchema>;
@@ -216,6 +266,9 @@ export function toRunCard(run: Run): RunCard {
     goal: run.plan?.goal.slice(0, 1_000) ?? null,
     tasks: run.tasks.map(({ id, title, status, round, waitingPermission }) => ({ id, title, status, round, waitingPermission })),
     integrationBranch: run.integration?.branch ?? null,
+    baseRef: run.baseRef,
+    pullRequestUrl: run.pullRequestUrl,
+    mergedAt: run.mergedAt,
     error: run.error?.slice(0, 2_000) ?? null,
   };
 }

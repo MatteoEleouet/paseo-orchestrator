@@ -48,6 +48,22 @@ export function pickMode(modes: readonly ModeInfo[], access: Access): string | u
   return undefined;
 }
 
+/**
+ * A role's mode that follows its model: the mode of the role's provider that asks the least. A mode id
+ * belongs to one provider; this choice holds when the role moves to another model.
+ */
+export const FULL_ACCESS = "@full";
+
+/** The mode giving the agent the most freedom: one that approves everything, otherwise the writing mode. */
+export function fullAccessMode(modes: readonly ModeInfo[]): string | undefined {
+  return modes.find(isDangerousMode)?.id ?? pickMode(modes, "write");
+}
+
+/** The mode a role keeps when it moves to another model: only full access means the same on every provider. */
+export function modeForNewModel(mode: string | null | undefined): string | null {
+  return mode === FULL_ACCESS ? FULL_ACCESS : null;
+}
+
 /** A model as its provider lists it, found by its id or one of its aliases. */
 export function findModel<Model extends { id: string; aliases?: readonly string[] }>(
   models: readonly Model[],

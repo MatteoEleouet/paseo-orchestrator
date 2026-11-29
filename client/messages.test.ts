@@ -21,7 +21,7 @@ describe("translations", () => {
     for (const locale of ["en", "fr"]) {
       const runtime = runtimeIn(locale);
       for (const key of new Set(keysOf(en))) {
-        const rendered = runtime.t(text, key as never, { ...values, branch: "b", label: "l", state: "s", round: 1, merged: 1 } as never);
+        const rendered = runtime.t(text, key as never, { ...values, branch: "b", base: "b", label: "l", state: "s", round: 1, merged: 1 } as never);
         assert.ok(rendered !== "" && !rendered.includes("{{"), `${locale} ${key}: ${rendered}`);
       }
     }
