@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -60,6 +60,13 @@ describe("restoreReviewedState", () => {
     const hooked = await taskUnderReview();
     await writeFile(join(hooked.dir, ".git", "hooks", "pre-commit"), "#!/bin/sh\necho injected >> app.txt && git add app.txt\n");
     await assert.rejects(restoreReviewedState(hooked.dir, hooked.shown), /configuration or hooks/);
+
+    // A hook whose content did not change but which became runnable.
+    const enabled = await taskUnderReview();
+    await writeFile(join(enabled.dir, ".git", "hooks", "post-merge"), "#!/bin/sh\n", { mode: 0o644 });
+    const before = await reviewedState(enabled.dir);
+    await chmod(join(enabled.dir, ".git", "hooks", "post-merge"), 0o755);
+    if (process.platform !== "win32") await assert.rejects(restoreReviewedState(enabled.dir, before), /configuration or hooks/);
 
     const configured = await taskUnderReview();
     git(configured.dir, "config", "filter.sneak.clean", "sed s/two/evil/");

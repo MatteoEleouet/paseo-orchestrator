@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
+import { lstat, readdir, readFile, readlink, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { execCommand } from "@getpaseo/plugin/server";
 import { errorMessage } from "../shared/format";
@@ -84,9 +84,22 @@ async function gitSetup(dir: string): Promise<string> {
     git(dir, ["rev-parse", "--path-format=absolute", "--git-path", "hooks"]),
   ]);
   const hash = createHash("sha256").update(config);
-  const hooks = await readdir(hooksDir, { withFileTypes: true }).catch(() => []);
-  for (const hook of hooks.filter((entry) => entry.isFile()).sort((a, b) => a.name.localeCompare(b.name))) {
-    hash.update(`\0${hook.name}\0`).update(await readFile(join(hooksDir, hook.name)));
+  let names: string[];
+  try {
+    names = (await readdir(hooksDir)).sort();
+  } catch (error) {
+    // No hooks folder means no hooks; any other failure must not read as "unchanged".
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    names = [];
+  }
+  // Every entry counts, whatever its kind: a hook can be a link, or a file made executable.
+  for (const name of names) {
+    const path = join(hooksDir, name);
+    const entry = await lstat(path);
+    hash.update(`\0${name}\0${entry.mode}\0`);
+    if (entry.isSymbolicLink()) hash.update(await readlink(path));
+    const target = await stat(path).catch(() => null);
+    if (target?.isFile()) hash.update(`\0${target.mode}\0`).update(await readFile(path));
   }
   return hash.digest("hex");
 }
