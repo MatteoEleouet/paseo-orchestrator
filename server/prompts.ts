@@ -1,5 +1,8 @@
 import type { Plan, PlanTask } from "../shared/plan";
-import type { Verdict } from "../shared/verdict";
+import type { TaskState } from "../shared/run";
+import type { Finding, Verdict } from "../shared/verdict";
+
+type PreviousAttempt = NonNullable<TaskState["previousAttempt"]>;
 
 /** Above this size a diff is refused rather than cut: a partial review must not approve a task. */
 export const MAX_DIFF_CHARS = 120_000;
@@ -95,7 +98,7 @@ export function jsonCorrectionPrompt(error: string): string {
   return `Your answer cannot be used: ${error}. Send back only the corrected json code block, with no other text.`;
 }
 
-export function implementerPrompt(plan: Plan, task: PlanTask): string {
+export function implementerPrompt(plan: Plan, task: PlanTask, previous: PreviousAttempt | null = null): string {
   return `You implement one task of a plan designed by an architect. You work alone in your own git worktree, without seeing the other tasks.
 
 Overall goal: ${plan.goal}
@@ -107,8 +110,22 @@ Instructions:
 ${task.instructions}
 
 Verification: run \`${task.verify}\` and fix until it passes.
-${bulletSection("Out of scope", plan.outOfScope)}
+${bulletSection("Out of scope", plan.outOfScope)}${previous ? previousAttemptSection(previous) : ""}
 Do not commit: the orchestrator does it after the review. Finish with a short summary, in the language of the instructions: files changed and the verification result.`;
+}
+
+/** Why the last attempt at a retried task did not succeed. Its code is not in the new worktree. */
+function previousAttemptSection({ error, findings }: PreviousAttempt): string {
+  const reason = error ? `: ${error}` : ".";
+  return `\nAn earlier attempt at this task did not succeed${reason} Its changes are not in your worktree: start from the code as it is.
+${bulletSection("Its last review asked for", findings.map(describeFinding))}`;
+}
+
+/** Sent when other tasks merged first and touched the same lines as this one. */
+export function conflictPrompt(branch: string, files: string[]): string {
+  return `While you worked, other tasks were merged into ${branch} and changed the same lines as you. Your changes were replayed on top of the latest ${branch}; these files now hold conflict markers: ${files.join(", ")}. In each conflict, the side marked "ours" is the latest ${branch} and the side marked "theirs" is your change.
+
+Resolve every conflict so that your task and the other changes both work: keep the intent of each side and remove every marker. Run the verification again, do not commit, then summarise in one line what you resolved.`;
 }
 
 export function reviewerPrompt(plan: Plan, task: PlanTask, stat: string, diff: string): string {
@@ -139,9 +156,7 @@ ${VERDICT_SHAPE}`;
 }
 
 export function fixPrompt(verdict: Verdict): string {
-  const findings = verdict.findings
-    .map((finding) => `- [${finding.severity}] ${finding.location}: ${finding.problem} Expected fix: ${finding.fix}`)
-    .join("\n");
+  const findings = verdict.findings.map((finding) => `- ${describeFinding(finding)}`).join("\n");
   return `The reviewer asks for fixes:
 ${findings}
 
@@ -159,6 +174,30 @@ export const NO_CHANGES_VERDICT: Verdict = {
     },
   ],
 };
+
+/** Sent when tasks merged first changed the same files in a way conflict markers cannot show. */
+export function redoPrompt(branch: string, files: string[]): string {
+  return `While you worked, other tasks were merged into ${branch} and changed ${files.join(", ")} in a way your changes could not be replayed on, for example a binary file or a file one side deleted. Your worktree now holds the latest ${branch}, without your changes.
+
+Implement your task again on top of it, as you did before, adapting to what the other tasks changed. Run the verification again, do not commit, then summarise in one line what you changed.`;
+}
+
+/** Sent back to the implementer instead of a review while conflict markers remain. */
+export function conflictMarkersVerdict(files: string[]): Verdict {
+  return {
+    verdict: "CHANGES_REQUESTED",
+    findings: files.map((file) => ({
+      severity: "blocking",
+      location: file,
+      problem: "Conflict markers remain.",
+      fix: "Resolve the conflict and remove every marker line.",
+    })),
+  };
+}
+
+function describeFinding(finding: Finding): string {
+  return `[${finding.severity}] ${finding.location}: ${finding.problem} Expected fix: ${finding.fix}`;
+}
 
 function longestBacktickRun(text: string): number {
   return Math.max(0, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));

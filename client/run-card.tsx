@@ -7,6 +7,7 @@ import { errorMessage } from "../shared/format";
 import { approveRun, cancelRun, isActive, syncComposerTeam, type RunCard } from "../shared/run";
 import { COMPOSER_TEAM_KEY } from "../shared/settings";
 import { useText } from "./i18n";
+import { FollowUpActions } from "./follow-up-actions";
 import { Button, RoleChips, StatusDot } from "./kit";
 import { statusColor, taskStatusLabel } from "./presentation";
 
@@ -81,6 +82,7 @@ export function RunCardView({ agentId, item, theme, layout }: PluginTimelineItem
       ))}
       {card.integrationBranch ? <Text style={styles.muted}>{t("run.branch", { branch: card.integrationBranch })}</Text> : null}
       {card.error ? <Text style={styles.error}>{card.error}</Text> : null}
+      <FollowUpActions card={card} theme={theme} />
       {card.runId && (waiting || cancellable) ? (
         <View style={styles.row}>
           {waiting ? (

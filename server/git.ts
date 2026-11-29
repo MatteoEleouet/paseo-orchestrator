@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, readdir, readFile, readlink, stat } from "node:fs/promises";
+import { lstat, readdir, readFile, readlink, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { execCommand } from "@getpaseo/plugin/server";
 import { errorMessage } from "../shared/format";
@@ -11,7 +11,8 @@ const READ_TIMEOUT_MS = 2 * 60_000;
 const WRITE_TIMEOUT_MS = 5 * 60_000;
 
 async function git(cwd: string, args: string[], timeout = READ_TIMEOUT_MS): Promise<string> {
-  const { stdout } = await execCommand("git", args, { cwd, maxBuffer: MAX_BUFFER, timeout });
+  // Paths as they are, not quoted with octal escapes, so a non-ASCII file name reads back as a path.
+  const { stdout } = await execCommand("git", ["-c", "core.quotePath=false", ...args], { cwd, maxBuffer: MAX_BUFFER, timeout });
   return stdout.trim();
 }
 
@@ -45,12 +46,31 @@ export async function hasUncommittedChanges(dir: string): Promise<boolean> {
   return (await git(dir, ["status", "--porcelain"])) !== "";
 }
 
-/** Stages every change, new files included, and returns the staged stat and diff. */
-export async function stagedChanges(dir: string): Promise<{ stat: string; diff: string }> {
+/** Changes to tracked files, which an aborted merge might not give back. */
+export async function hasTrackedChanges(dir: string): Promise<boolean> {
+  return (await git(dir, ["status", "--porcelain", "--untracked-files=no"])) !== "";
+}
+
+/**
+ * A plain patch whatever the user's git configuration: no external diff or textconv, no colour, the
+ * usual a/ b/ prefixes. `git apply` and the conflict check read it.
+ */
+const PLAIN_DIFF = ["--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"];
+
+/** The commit a task's work starts from: everything after it, committed or not, is the task's. */
+export function headOf(dir: string): Promise<string> {
+  return git(dir, ["rev-parse", "HEAD"]);
+}
+
+/**
+ * Stages every change, new files included, and returns the stat and diff of everything since `base`:
+ * staged work and any commit an implementer made on its own, so none of it reaches the merge unreviewed.
+ */
+export async function stagedChanges(dir: string, base = "HEAD"): Promise<{ stat: string; diff: string }> {
   await git(dir, ["add", "-A"]);
   const [stat, diff] = await Promise.all([
-    git(dir, ["diff", "--cached", "--stat"]),
-    git(dir, ["diff", "--cached"]),
+    git(dir, ["diff", "--cached", "--stat", ...PLAIN_DIFF, base]),
+    git(dir, ["diff", "--cached", ...PLAIN_DIFF, base]),
   ]);
   return { stat, diff };
 }
@@ -128,16 +148,108 @@ export async function commitReviewed(dir: string, message: string): Promise<void
   await git(dir, ["commit", "-m", message], WRITE_TIMEOUT_MS);
 }
 
-/** Merges `branch` into the branch checked out in `dir`, leaving `dir` clean when the merge fails. */
-export async function mergeBranch(dir: string, branch: string, message: string): Promise<void> {
+/**
+ * Merges `branch` into the branch checked out in `dir`. Returns the files in conflict, none when it merged.
+ * A merge that does not go through leaves `dir` as it was.
+ */
+export async function mergeBranch(dir: string, branch: string, message: string): Promise<string[]> {
   try {
     await git(dir, ["merge", "--no-ff", "-m", message, branch], WRITE_TIMEOUT_MS);
+    return [];
   } catch (error) {
-    const conflicts = await git(dir, ["diff", "--name-only", "--diff-filter=U"]).catch(() => "");
+    const conflicts = await unmergedFiles(dir).catch(() => []);
     await git(dir, ["merge", "--abort"]).catch(() => undefined);
-    const files = conflicts ? conflicts.split(/\r?\n/) : [];
-    throw new UserError((t) =>
-      files.length > 0 ? t.mergeConflict(branch, files) : t.mergeFailed(branch, errorMessage(error)),
-    );
+    if (conflicts.length > 0) return conflicts;
+    throw new UserError((t) => t.mergeFailed(branch, errorMessage(error)));
   }
+}
+
+/**
+ * What replaying a task left to do: conflict markers to resolve in `conflicts` (none when it applied
+ * cleanly), or, when markers cannot show a conflict, the task to `redo` on the new base.
+ */
+export type Replay = { redo: false; conflicts: string[] } | { redo: true; files: string[] };
+
+/**
+ * Replays a task's committed work on top of `onto`, which other tasks moved since the task branched off.
+ * The task's branch then points at `onto`, with the task's changes staged and uncommitted, as before its
+ * review. A conflict markers cannot show (a binary file, a file one side deleted) cannot be resolved in
+ * place: the worktree is then left on `onto` alone, for the task to be redone on it. On any other
+ * failure the branch is put back as it was.
+ */
+export async function replayOnto(dir: string, onto: string): Promise<Replay> {
+  const [head, forkPoint, patch] = await Promise.all([
+    git(dir, ["rev-parse", "HEAD"]),
+    git(dir, ["merge-base", "HEAD", onto]),
+    git(dir, ["rev-parse", "--path-format=absolute", "--git-path", "orchestrator-replay.patch"]),
+  ]);
+  try {
+    // Everything since the fork point, in case the implementer committed on its own.
+    await git(dir, ["diff", "--binary", ...PLAIN_DIFF, `--output=${patch}`, forkPoint, head]);
+    await git(dir, ["reset", "--hard", onto], WRITE_TIMEOUT_MS);
+    let conflicts: string[] = [];
+    try {
+      await git(dir, ["apply", "--3way", patch], WRITE_TIMEOUT_MS);
+    } catch {
+      conflicts = await unmergedFiles(dir);
+      // Nothing was merged at all: a file the task changed is gone on the other side.
+      const unmarked = conflicts.length === 0 ? await changedFiles(dir, forkPoint, head) : await filesWithoutMarkers(dir, conflicts);
+      if (unmarked.length > 0) {
+        await git(dir, ["reset", "--hard", onto], WRITE_TIMEOUT_MS);
+        return { redo: true, files: unmarked };
+      }
+    }
+    return { redo: false, conflicts };
+  } catch (error) {
+    await git(dir, ["reset", "--hard", head]).catch(() => undefined);
+    throw error;
+  } finally {
+    await rm(patch, { force: true });
+  }
+}
+
+function changedFiles(dir: string, from: string, to: string): Promise<string[]> {
+  return git(dir, ["diff", "--name-only", "--no-renames", from, to]).then((files) => (files ? files.split(/\r?\n/) : []));
+}
+
+/** Conflicted files with no marker to resolve: binary, or deleted on one side. */
+async function filesWithoutMarkers(dir: string, files: string[]): Promise<string[]> {
+  const marked = await Promise.all(
+    files.map((file) => readFile(join(dir, file), "utf8").then((content) => /^<{7,}(\s|$)/m.test(content), () => false)),
+  );
+  return files.filter((_, index) => !marked[index]);
+}
+
+async function unmergedFiles(dir: string): Promise<string[]> {
+  const files = await git(dir, ["diff", "--name-only", "--diff-filter=U"]);
+  return files ? files.split(/\r?\n/) : [];
+}
+
+/**
+ * Files whose changes add a conflict marker line: a conflict left unresolved. Markers are seven characters
+ * or more, as a `conflict-marker-size` attribute may make them.
+ */
+export function filesWithConflictMarkers(diff: string): string[] {
+  const files = new Set<string>();
+  let file = "";
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("+++ ")) file = line.slice(4).replace(/^b\//, "").trimEnd();
+    else if (/^\+(<{7,}|>{7,})(\s|$)/.test(line)) files.add(file);
+  }
+  return [...files];
+}
+
+/**
+ * Stops a task whose implementer moved its worktree to another branch: what it reviewed would not be what
+ * merges, since the orchestrator commits on the checked-out branch and merges the task's own.
+ */
+export async function requireBranch(dir: string, branch: string): Promise<void> {
+  const current = await git(dir, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  if (current !== branch) throw new UserError((t) => t.implementerLeftBranch(branch, current));
+}
+
+/** Pushes `branch` to the remote that `base` tracks, origin when it tracks none. */
+export async function pushBranch(dir: string, branch: string, base: string): Promise<void> {
+  const remote = (await git(dir, ["config", `branch.${base}.remote`]).catch(() => "")) || "origin";
+  await git(dir, ["push", "--set-upstream", remote, branch], WRITE_TIMEOUT_MS);
 }

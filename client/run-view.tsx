@@ -12,10 +12,12 @@ import {
   isActive,
   roleLabel,
   TERMINAL_RUN_STATUSES,
+  toRunCard,
   type Run,
   type TaskState,
 } from "../shared/run";
 import { AgentPill, type Navigation } from "./agent-pill";
+import { FollowUpActions } from "./follow-up-actions";
 import { useText, type Translate } from "./i18n";
 import { Button, RoleChips, StatusDot } from "./kit";
 import { statusColor, taskStatusLabel } from "./presentation";
@@ -111,6 +113,7 @@ export function RunView({
         </Text>
       ) : null}
       {run.error ? <Text style={styles.danger}>{run.error}</Text> : null}
+      <FollowUpActions card={toRunCard(run)} theme={theme} />
       <View style={styles.wrap}>
         {run.status === "plan_ready" ? (
           <Button

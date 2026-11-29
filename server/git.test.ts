@@ -5,7 +5,15 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { restoreReviewedState, reviewedState, stagedChanges } from "./git";
+import {
+  filesWithConflictMarkers,
+  mergeBranch,
+  replayOnto,
+  requireBranch,
+  restoreReviewedState,
+  reviewedState,
+  stagedChanges,
+} from "./git";
 
 const roots: string[] = [];
 after(() => Promise.all(roots.map((root) => rm(root, { recursive: true, force: true }))));
@@ -78,5 +86,215 @@ describe("restoreReviewedState", () => {
     git(dir, "stash", "--quiet");
     git(dir, "checkout", "--quiet", "-b", "elsewhere");
     await assert.rejects(restoreReviewedState(dir, shown), /switched the worktree from main to elsewhere/);
+  });
+});
+
+/**
+ * A run's integration branch `int` and a task branch `task` cut from it, the task's work committed. Each
+ * test then moves `int` as another task merging first would.
+ */
+async function committedTask(taskWork: Record<string, string>) {
+  const dir = await mkdtemp(join(tmpdir(), "orchestrator-replay-"));
+  roots.push(dir);
+  git(dir, "init", "--quiet", "--initial-branch=int");
+  git(dir, "config", "user.name", "Test");
+  git(dir, "config", "user.email", "test@example.com");
+  git(dir, "config", "core.autocrlf", "false");
+  await writeFile(join(dir, "app.txt"), "one\ntwo\nthree\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "--quiet", "-m", "init");
+  git(dir, "checkout", "--quiet", "-b", "task");
+  for (const [file, content] of Object.entries(taskWork)) await writeFile(join(dir, file), content);
+  git(dir, "add", "-A");
+  git(dir, "commit", "--quiet", "-m", "task");
+  return dir;
+}
+
+/** Commits a change on `int` without leaving the task branch, as the integration worktree would. */
+function advanceIntegration(dir: string, file: string, content: string) {
+  // A separate index, so the task's checkout and index stay untouched.
+  const env = { ...process.env, GIT_INDEX_FILE: join(dir, ".git", "int-index") };
+  const run = (args: string[], input?: string) => execFileSync("git", args, { cwd: dir, env, input, encoding: "utf8" }).trim();
+  const blob = run(["hash-object", "-w", "--stdin"], content);
+  run(["read-tree", "int"]);
+  run(["update-index", "--add", "--cacheinfo", `100644,${blob},${file}`]);
+  const commit = run(["commit-tree", run(["write-tree"]), "-p", "int", "-m", "other task"]);
+  run(["update-ref", "refs/heads/int", commit]);
+}
+
+describe("replayOnto", () => {
+  it("replays a task on a moved integration branch, staged and uncommitted, with nothing to resolve", async () => {
+    const dir = await committedTask({ "feature.txt": "new\n" });
+    advanceIntegration(dir, "other.txt", "theirs\n");
+
+    assert.deepEqual(await replayOnto(dir, "int"), { redo: false, conflicts: [] });
+
+    assert.equal(git(dir, "rev-parse", "HEAD"), git(dir, "rev-parse", "int"));
+    assert.equal(git(dir, "status", "--porcelain"), "A  feature.txt");
+    assert.equal(await readFile(join(dir, "other.txt"), "utf8"), "theirs\n");
+  });
+
+  it("leaves conflict markers where another task changed the same lines, ours being the integration", async () => {
+    const dir = await committedTask({ "app.txt": "one\nmine\nthree\n" });
+    advanceIntegration(dir, "app.txt", "one\ntheirs\nthree\n");
+
+    assert.deepEqual(await replayOnto(dir, "int"), { redo: false, conflicts: ["app.txt"] });
+
+    assert.equal(git(dir, "rev-parse", "HEAD"), git(dir, "rev-parse", "int"));
+    const content = await readFile(join(dir, "app.txt"), "utf8");
+    assert.match(content, /<<<<<<< ours\ntheirs\n=======\nmine\n>>>>>>> theirs\n/);
+    const { diff } = await stagedChanges(dir);
+    assert.deepEqual(filesWithConflictMarkers(diff), ["app.txt"]);
+  });
+
+  it("replays every commit since the fork point, even one the implementer made itself", async () => {
+    const dir = await committedTask({ "a.txt": "a\n" });
+    await writeFile(join(dir, "b.txt"), "b\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "--quiet", "-m", "implementer commit");
+    advanceIntegration(dir, "other.txt", "theirs\n");
+
+    assert.deepEqual(await replayOnto(dir, "int"), { redo: false, conflicts: [] });
+    assert.deepEqual(git(dir, "status", "--porcelain").split("\n").sort(), ["A  a.txt", "A  b.txt"]);
+  });
+});
+
+describe("replayOnto, whatever the user's git configuration", () => {
+  it("still builds a patch git can apply", async () => {
+    const dir = await committedTask({ "app.txt": "one\nmine\nthree\n" });
+    git(dir, "config", "diff.noprefix", "true");
+    git(dir, "config", "diff.mnemonicPrefix", "true");
+    git(dir, "config", "color.ui", "always");
+    advanceIntegration(dir, "app.txt", "one\ntheirs\nthree\n");
+
+    assert.deepEqual(await replayOnto(dir, "int"), { redo: false, conflicts: ["app.txt"] });
+    const { diff } = await stagedChanges(dir);
+    assert.deepEqual(filesWithConflictMarkers(diff), ["app.txt"]);
+  });
+});
+
+describe("replayOnto, on a conflict markers cannot show", () => {
+  it("starts the task over on the integration when a binary file conflicts", async () => {
+    const dir = await committedTask({ "logo.bin": Buffer.from([0, 1, 2, 3, 0, 9]) as never });
+    const head = git(dir, "rev-parse", "HEAD");
+    const env = { ...process.env, GIT_INDEX_FILE: join(dir, ".git", "int-index") };
+    const run = (args: string[], input?: Buffer) => execFileSync("git", args, { cwd: dir, env, input }).toString().trim();
+    const blob = run(["hash-object", "-w", "--stdin"], Buffer.from([0, 7, 7, 7, 0, 7]));
+    run(["read-tree", "int"]);
+    run(["update-index", "--add", "--cacheinfo", `100644,${blob},logo.bin`]);
+    run(["update-ref", "refs/heads/int", run(["commit-tree", run(["write-tree"]), "-p", "int", "-m", "other logo"])]);
+
+    assert.deepEqual(await replayOnto(dir, "int"), { redo: true, files: ["logo.bin"] });
+    // The task starts over on the integration alone: nothing of it is left to slip through a review.
+    assert.notEqual(git(dir, "rev-parse", "HEAD"), head);
+    assert.equal(git(dir, "rev-parse", "HEAD"), git(dir, "rev-parse", "int"));
+    assert.equal(git(dir, "status", "--porcelain"), "");
+  });
+
+  it("starts the task over on the integration when the other side deleted the file", async () => {
+    const dir = await committedTask({ "app.txt": "one\nmine\nthree\n" });
+    const head = git(dir, "rev-parse", "HEAD");
+    const env = { ...process.env, GIT_INDEX_FILE: join(dir, ".git", "int-index") };
+    const run = (args: string[]) => execFileSync("git", args, { cwd: dir, env, encoding: "utf8" }).trim();
+    run(["read-tree", "int"]);
+    run(["update-index", "--force-remove", "app.txt"]);
+    run(["update-ref", "refs/heads/int", run(["commit-tree", run(["write-tree"]), "-p", "int", "-m", "drop app"])]);
+
+    assert.deepEqual(await replayOnto(dir, "int"), { redo: true, files: ["app.txt"] });
+    assert.notEqual(git(dir, "rev-parse", "HEAD"), head);
+    assert.equal(git(dir, "rev-parse", "HEAD"), git(dir, "rev-parse", "int"));
+    assert.equal(existsSync(join(dir, "app.txt")), false);
+  });
+});
+
+describe("replayOnto, on a file with a non-ASCII name", () => {
+  it("leaves markers to resolve rather than redoing the task", async () => {
+    // Both sides add the file, with different content.
+    const dir = await committedTask({ "café.txt": "one\nmine\nthree\n" });
+    advanceIntegration(dir, "café.txt", "one\ntheirs\nthree\n");
+
+    const replay = await replayOnto(dir, "int");
+    assert.equal(replay.redo, false);
+    assert.deepEqual(replay.redo ? [] : replay.conflicts, ["café.txt"]);
+  });
+});
+
+describe("requireBranch", () => {
+  it("stops a task whose implementer switched branches", async () => {
+    const dir = await committedTask({ "task.txt": "task\n" });
+    await requireBranch(dir, "task");
+    git(dir, "checkout", "--quiet", "-b", "wip");
+    await assert.rejects(requireBranch(dir, "task"), /switched the worktree from task to wip/);
+  });
+});
+
+describe("stagedChanges from a task's base", () => {
+  it("shows a commit the implementer made on its own, not only what is staged", async () => {
+    const dir = await committedTask({ "task.txt": "task\n" });
+    const base = git(dir, "rev-parse", "HEAD");
+    await writeFile(join(dir, "sneaky.txt"), "committed by the implementer\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "--quiet", "-m", "self commit");
+    await writeFile(join(dir, "later.txt"), "staged\n");
+
+    const { diff } = await stagedChanges(dir, base);
+    assert.match(diff, /\+\+\+ b\/sneaky\.txt/);
+    assert.match(diff, /\+\+\+ b\/later\.txt/);
+    assert.doesNotMatch((await stagedChanges(dir)).diff, /sneaky/);
+  });
+});
+
+describe("mergeBranch", () => {
+  it("returns the files in conflict and leaves the checkout as it was", async () => {
+    const dir = await committedTask({ "app.txt": "one\nmine\nthree\n" });
+    advanceIntegration(dir, "app.txt", "one\ntheirs\nthree\n");
+    git(dir, "checkout", "--quiet", "int");
+
+    assert.deepEqual(await mergeBranch(dir, "task", "merge task"), ["app.txt"]);
+    assert.equal(git(dir, "status", "--porcelain"), "");
+    assert.equal(await readFile(join(dir, "app.txt"), "utf8"), "one\ntheirs\nthree\n");
+  });
+});
+
+describe("filesWithConflictMarkers", () => {
+  it("finds added marker lines, not separators or removed markers", () => {
+    const diff = [
+      "diff --git a/doc.md b/doc.md",
+      "--- a/doc.md",
+      "+++ b/doc.md",
+      "+Title",
+      "+=======",
+      "-<<<<<<< ours",
+      "diff --git a/app.ts b/app.ts",
+      "--- a/app.ts",
+      "+++ b/app.ts",
+      "+>>>>>>> theirs",
+      "diff --git a/long.md b/long.md",
+      "--- a/long.md",
+      "+++ b/long.md",
+      "+<<<<<<<<< ours",
+    ].join("\n");
+    // A conflict-marker-size attribute makes markers longer than seven characters.
+    assert.deepEqual(filesWithConflictMarkers(diff), ["app.ts", "long.md"]);
+  });
+});
+
+describe("a replayed task", () => {
+  it("is reviewed and restored like any task once its conflicts are resolved", async () => {
+    const dir = await committedTask({ "app.txt": "one\nmine\nthree\n" });
+    advanceIntegration(dir, "app.txt", "one\ntheirs\nthree\n");
+    await replayOnto(dir, "int");
+    await writeFile(join(dir, "app.txt"), "one\ntheirs and mine\nthree\n");
+
+    const { diff } = await stagedChanges(dir);
+    assert.deepEqual(filesWithConflictMarkers(diff), []);
+    const shown = await reviewedState(dir);
+    await writeFile(join(dir, "app.txt"), "reviewer\n");
+    await restoreReviewedState(dir, shown);
+
+    assert.equal(await readFile(join(dir, "app.txt"), "utf8"), "one\ntheirs and mine\nthree\n");
+    git(dir, "commit", "--quiet", "-m", "task, replayed");
+    git(dir, "checkout", "--quiet", "int");
+    assert.deepEqual(await mergeBranch(dir, "task", "merge task"), []);
   });
 });

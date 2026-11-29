@@ -13,6 +13,12 @@ export type TurnOutcome = { ok: true; text: string } | { ok: false; error: Messa
 
 const PERMISSION_POLL_MS = 3_000;
 
+/**
+ * Metadata key on the implementers and reviewers the orchestrator creates, holding their run id. It tells
+ * them apart from agents a planner would start on its own, which the orchestrator stops.
+ */
+export const WORKER_KEY = "orchestrator.worker";
+
 export interface AgentConfig {
   /** `provider/model`, as Paseo names a model. */
   provider: string;

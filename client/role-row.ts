@@ -1,6 +1,6 @@
 import { usePaseo } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
-import { isDangerousMode, isReadOnlyMode, pickMode } from "../shared/provider";
+import { fullAccessMode, isDangerousMode, isReadOnlyMode, modeForNewModel, modeLabel, pickMode } from "../shared/provider";
 import { resolveProfile, ROLE_ACCESS, type Profile, type Role, type RoleChoice } from "../shared/settings";
 import { hostQueries, useThinkingLevels, type ModelCatalog } from "./catalog";
 import { useText } from "./i18n";
@@ -27,7 +27,8 @@ export function useRoleRow(role: Role, { profiles, catalog, choice, onChange }: 
   // reviewer to run checks such as the tests: what it changes is undone before the merge.
   const pickable = role !== "planner";
   const modes = useQuery({ ...hostQueries.modes(paseo, profile?.provider ?? ""), enabled: pickable && Boolean(profile) });
-  const acting = (modes.data ?? []).filter((mode) => !isReadOnlyMode(mode));
+  const all = modes.data ?? [];
+  const acting = all.filter((mode) => !isReadOnlyMode(mode));
   return {
     key: role,
     title: t(`role.${role}`),
@@ -37,8 +38,9 @@ export function useRoleRow(role: Role, { profiles, catalog, choice, onChange }: 
     options: catalog.options(access),
     menuNote: catalog.note(access),
     current: choice ? catalog.describeRef(choice.profile) : null,
-    // A level and a mode belong to a model and its provider: a new model starts from its own.
-    onSelect: (option) => onChange({ profile: option.id, thinking: null, mode: null }),
+    // A level and a mode belong to a model and its provider: a new model starts from its own, unless the
+    // role has full access, which holds on any provider.
+    onSelect: (option) => onChange({ profile: option.id, thinking: null, mode: modeForNewModel(choice?.mode) }),
     levels,
     level: choice?.thinking ?? profile?.thinking ?? null,
     levelIsDefault: !choice?.thinking,
@@ -48,7 +50,8 @@ export function useRoleRow(role: Role, { profiles, catalog, choice, onChange }: 
         ? acting.map((mode) => ({ id: mode.id, label: mode.label, dangerous: isDangerousMode(mode) }))
         : undefined,
     mode: choice?.mode ?? null,
-    autoMode: (access === "write" ? profile?.writeMode : profile?.readMode) ?? pickMode(modes.data ?? [], access),
+    autoMode: modeLabel(all, (access === "write" ? profile?.writeMode : profile?.readMode) ?? pickMode(all, access)),
+    fullMode: modeLabel(all, fullAccessMode(all)),
     modeNote: role === "reviewer" ? t("editor.reviewerModeNote") : undefined,
     modeDangerNote: role === "reviewer" ? t("editor.reviewerModeDangerous") : t("editor.modeDangerous"),
     onMode: (mode) => (choice ? onChange({ ...choice, mode }) : undefined),

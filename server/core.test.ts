@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parsePlan } from "../shared/plan";
-import { RunSchema, type TaskState } from "../shared/run";
-import { isDangerousMode, pickMode, type ModeInfo } from "../shared/provider";
+import { canRetry, canShip, RunSchema, type RunStatus, type TaskState, type TaskStatus } from "../shared/run";
+import { FULL_ACCESS, fullAccessMode, isDangerousMode, modeForNewModel, pickMode, type ModeInfo } from "../shared/provider";
 import {
   composerTeamOf,
   DEFAULT_PROFILES,
@@ -19,7 +19,8 @@ import { isBlocking, parseVerdict } from "../shared/verdict";
 import { agentConfig, type PaseoApi } from "./agents";
 import { reviewerPrompt } from "./prompts";
 import { prepareRoles, selectRoles } from "./roles";
-import { blockedTasks, readyTasks } from "./schedule";
+import { pullRequestBody } from "./engine";
+import { blockedTasks, readyTasks, retryTasks } from "./schedule";
 import { messageIn } from "./text";
 
 const task = (id: string, dependsOn: string[] = []) => ({
@@ -88,6 +89,8 @@ describe("scheduling", () => {
     reviewerAgentIds: [],
     verdict: null,
     error: null,
+    attempt: 1,
+    previousAttempt: null,
   });
 
   it("starts tasks only once their dependencies merged", () => {
@@ -98,6 +101,116 @@ describe("scheduling", () => {
   it("blocks tasks behind a failure", () => {
     const tasks = [state("a", "failed"), state("b", "pending", ["a"]), state("c", "pending")];
     assert.deepEqual(blockedTasks(tasks).map((t) => t.id), ["b"]);
+  });
+
+  it("retries every unfinished task, telling the ones that ran why they failed", () => {
+    const merged = { ...state("a", "done"), implementerAgentId: "impl-a" };
+    const failed: TaskState = {
+      ...state("b", "failed"),
+      implementerAgentId: "impl-b",
+      reviewerAgentIds: ["rev-b"],
+      round: 2,
+      branch: "orchestrator/x--2",
+      workspaceId: "wks-b",
+      error: "Des constats bloquants restent.",
+      verdict: {
+        verdict: "CHANGES_REQUESTED",
+        findings: [
+          { severity: "blocking", location: "b.py:3", problem: "crash", fix: "guard" },
+          { severity: "minor", location: "b.py:9", problem: "name", fix: "rename" },
+        ],
+      },
+    };
+    const blocked = state("c", "blocked", ["b"]);
+
+    const retried = retryTasks([merged, failed, blocked]);
+
+    assert.deepEqual(retried.map((t) => t.id), ["b", "c"]);
+    assert.equal(merged.status, "done");
+    assert.deepEqual(failed.previousAttempt, {
+      error: "Des constats bloquants restent.",
+      findings: [{ severity: "blocking", location: "b.py:3", problem: "crash", fix: "guard" }],
+    });
+    assert.equal(failed.attempt, 2);
+    assert.equal(failed.status, "pending");
+    assert.equal(failed.round, 0);
+    assert.equal(failed.implementerAgentId, null);
+    assert.deepEqual(failed.reviewerAgentIds, []);
+    assert.equal(failed.verdict, null);
+    assert.equal(failed.error, null);
+    assert.equal(failed.workspaceId, "wks-b", "the engine archives the old workspace");
+    // A task that never started has no attempt to report, and still gets a new branch number.
+    assert.equal(blocked.previousAttempt, null);
+    assert.equal(blocked.attempt, 2);
+    assert.equal(blocked.status, "pending");
+  });
+});
+
+describe("canRetry and canShip", () => {
+  const card = (status: RunStatus, taskStatuses: TaskStatus[], integrationBranch: string | null = "orchestrator/x") => ({
+    status,
+    integrationBranch,
+    tasks: taskStatuses.map((taskStatus, index) => ({ id: `${index}`, title: "t", status: taskStatus, round: 0, waitingPermission: false })),
+  });
+
+  it("retries a stopped run whose implementation began and left a task unfinished", () => {
+    assert.ok(canRetry(card("failed", ["done", "failed"])));
+    assert.ok(canRetry(card("interrupted", ["done", "cancelled"])));
+    assert.ok(canRetry(card("cancelled", ["done", "cancelled"])));
+    // It failed before the integration branch existed: the tasks can still start.
+    assert.ok(canRetry(card("failed", ["pending"], null)));
+  });
+
+  it("does not retry a run with nothing left, still going, or cancelled before it started", () => {
+    assert.ok(!canRetry(card("failed", ["done", "done"])));
+    assert.ok(!canRetry(card("failed", [])));
+    assert.ok(!canRetry(card("running", ["failed"])));
+    assert.ok(!canRetry(card("cancelled", ["pending"], null)));
+    assert.ok(!canRetry(card("superseded", ["pending"], null)));
+  });
+
+  it("ships only a finished run with an integration branch", () => {
+    assert.ok(canShip(card("done", ["done"])));
+    assert.ok(!canShip(card("failed", ["done", "failed"])));
+    assert.ok(!canShip(card("done", [], null)));
+  });
+});
+
+describe("pullRequestBody", () => {
+  const run = (locale: "en" | "fr") =>
+    RunSchema.parse({
+      id: "r",
+      workspaceId: "w",
+      repoDir: "repo",
+      gitDir: "git",
+      request: "add a greeting",
+      planOnly: false,
+      locale,
+      status: "done",
+      roles: { planner: DEFAULT_PROFILES[0], implementer: DEFAULT_PROFILES[0], reviewer: DEFAULT_PROFILES[1] },
+      plannerAgentId: null,
+      plan: {
+        goal: "Greet the user.",
+        decisions: [],
+        tasks: [task("a")],
+        acceptance: ["The greeting shows."],
+        outOfScope: [],
+      },
+      baseRef: "main",
+      integration: null,
+      tasks: [],
+      error: null,
+      notes: [],
+      createdAt: "2026-11-29T00:00:00.000Z",
+      updatedAt: "2026-11-29T00:00:00.000Z",
+    });
+
+  it("tells the plan in the run's language and leaves out empty sections", () => {
+    assert.equal(
+      pullRequestBody(run("en")),
+      "Greet the user.\n\n## Tasks\n\n- Tâche a (`a.py`)\n\n## Acceptance criteria\n\n- The greeting shows.",
+    );
+    assert.match(pullRequestBody(run("fr")), /## Tâches[\s\S]*## Critères d'acceptation/);
   });
 });
 
@@ -154,6 +267,16 @@ describe("pickMode", () => {
 
   it("finds no read-only mode where the provider has none", () => {
     assert.equal(pickMode([{ id: "build", label: "Build" }], "read"), undefined);
+  });
+
+  it("gives full access as each provider names it, and the writing mode where none approves everything", () => {
+    assert.equal(fullAccessMode(MODES.claude), "bypassPermissions");
+    assert.equal(fullAccessMode(MODES.antigravity), "full-access");
+    assert.equal(fullAccessMode(MODES.opencode), "build");
+    assert.equal(fullAccessMode([{ id: "ask", label: "Ask" }, { id: "auto-approve", label: "Auto approve" }]), "auto-approve");
+    // Full access is the one choice that means the same on another model.
+    assert.equal(modeForNewModel(FULL_ACCESS), FULL_ACCESS);
+    assert.equal(modeForNewModel("bypassPermissions"), null);
   });
 });
 
@@ -354,6 +477,18 @@ describe("prepareRoles", () => {
     });
     assert.equal(agentConfig(roles.implementer, "implementer").modeId, "auto");
     assert.equal(agentConfig(roles.reviewer, "reviewer").modeId, "plan");
+  });
+
+  it("resolves full access to each role's provider mode, the reviewer's included", async () => {
+    const roles = await prepareRoles(
+      paseo,
+      team({
+        implementer: { ...profile("sonnet"), writeMode: FULL_ACCESS },
+        reviewer: { ...profile("hy4"), readMode: FULL_ACCESS },
+      }),
+    );
+    assert.equal(agentConfig(roles.implementer, "implementer").modeId, "bypassPermissions");
+    assert.equal(agentConfig(roles.reviewer, "reviewer").modeId, "build");
   });
 
   it("labels a role on a host model with the model's name", async () => {

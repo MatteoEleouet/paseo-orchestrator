@@ -6,13 +6,14 @@ A [Paseo](https://paseo.sh) plugin that turns one request into a reviewed change
 
 Each role runs the model you pick, with its own reasoning level: Claude Opus or Sonnet, Gemini, Codex, any OpenCode model, Mistral Vibe… The orchestration is plugin code in the Paseo daemon, not a model asked to follow steps: the plan is validated, tasks start in dependency order, review and merge are enforced.
 
-![The Team dialog: each role's model, effort and mode](docs/media/team-dialog.png)
+![The Team dialog: each role's model, effort and mode](assets/team-dialog.png)
 
 ## Features
 
 - **Orchestrate from the composer.** Turn on **Orchestrate** next to the model picker: the model and reasoning you picked become the planner, switched to read-only. **Team** opens the three roles: for each, a searchable menu of every model registered in Paseo, an effort slider, and for the implementer its mode.
 - **Plans you approve.** The planner may ask questions first, then proposes a plan shown as a card in the chat. **Start implementation** runs it; replying to the planner produces a new plan that replaces the waiting one.
 - **Parallel tasks, fresh review.** Ready tasks run at the same time in their own worktrees. Each finished task gets a new read-only reviewer that sees only the diff and the task; blocking findings go back to the implementer for a bounded number of fix rounds.
+- **Retry and ship.** A run that stopped retries its unfinished tasks in one press. A finished run opens a pull request or merges into the branch it started from, from its card.
 - **Live tracking.** A live card in the planner's conversation, an Orchestrator panel with the repository's run history, and a sidebar entry whose badge counts the runs waiting for you.
 - **Teams at three levels.** A default team in the plugin settings, a team committed in the repository (`.agents/orchestrator.json`), and a team picked for one run.
 - **English and French.** The interface follows Paseo's language. Prompts are in English; agents write in the language of your request.
@@ -40,15 +41,24 @@ New to it? Follow the [getting started guide](docs/getting-started.md).
 3. **Parallel tasks.** Each ready task runs in a worktree branched from the integration branch. A task whose dependency fails is blocked.
 4. **Review.** The orchestrator computes the diff itself and gives it to a new reviewer in a read-only mode, which returns a JSON verdict.
 5. **Fixes.** Blocking findings go back to the same implementer, at most N rounds, each followed by a new review.
-6. **Merge.** An approved task is committed on its branch and merged into the integration branch, one at a time. A conflict fails the task cleanly.
+6. **Merge.** An approved task is committed on its branch and merged into the integration branch, one at a time. When a task merged first changed the same lines, the task is replayed on the latest integration branch: its implementer resolves the conflict and a new reviewer checks it again. After two replays the task fails.
 
-The integration branch is yours to review and merge. **Clean up workspaces** archives the worktrees a finished run left behind; branches stay.
+When the run is done, its card and the panel offer:
+
+![A finished run's card, with its pull request and merge actions](assets/run-actions.png)
+
+- **Open a pull request**: pushes the integration branch to the remote your branch tracks (origin otherwise) and opens a pull request into it with the GitHub CLI (`gh`, installed and signed in).
+- **Merge into `<branch>`**: merges the integration branch into the branch the run started from, in your checkout. The checkout must still be on that branch, with no uncommitted change to tracked files.
+
+A run that failed, was interrupted or was cancelled offers **Retry unfinished tasks**: merged tasks stay, the others start over from the integration branch on new branches, each implementer told why the last attempt failed. A run started from the composer retries with the team the composer holds now, so you can swap a model that failed first.
+
+**Clean up workspaces** archives the worktrees a finished run left behind; branches stay.
 
 ## Roles, models and modes
 
 - A role points to any model registered in Paseo, written `provider/model` as Paseo does (`claude/claude-opus-5-5`, `opencode/opencode/hy4-flash-free`), or to a named profile from the settings.
-- The planner always runs in its provider's read-only mode: it works in your checkout, not in a worktree. In the composer, the mode picker belongs to the planner, which is why it stays on Plan. It does not launch agents itself: the team you picked runs once you approve the plan.
-- The implementer runs in a reviewed auto mode by default (Claude auto, Codex auto-review, Antigravity auto, Mistral Vibe smart-approve, OpenCode build). You can pick another of its provider's modes, including full access: the implementer then runs commands without asking for permission.
+- The planner always runs in its provider's read-only mode: it works in your checkout, not in a worktree. In the composer, the mode picker belongs to the planner, which is why it stays on Plan. It does not launch agents itself: the team you picked runs once you approve the plan, and an agent the planner starts on its own is stopped at once.
+- The implementer runs in a reviewed auto mode by default (Claude auto, Codex auto-review, Antigravity auto, Mistral Vibe smart-approve, OpenCode build). You can pick **Full access**, which follows the model (Claude bypass, Codex and Antigravity full access, Mistral Vibe auto-approve, OpenCode build) and is kept when you change model, or any other mode of its provider. In full access the implementer runs commands without asking for permission.
 - The reviewer runs read-only by default. You can give it a mode that runs commands, full access included, for instance so it runs the tests: whatever it edits, stages or commits in the task's worktree is undone before the commit, and a reviewer that switches branches or changes git's configuration or hooks stops the task.
 - Full access is not a sandbox: an implementer or reviewer in full access can do anything you can on this machine. The guarantees above keep the merge to reviewed work; they do not contain the agent.
 - Before a run starts, every role is checked: provider available, model offered, reasoning level and mode existing for that model, read-only mode for the planner and the reviewer, git identity set.
@@ -62,12 +72,14 @@ A repository can commit its own team in `.agents/orchestrator.json`. It wins ove
   "profiles": [{ "id": "local", "label": "Local model", "provider": "opencode", "model": "lmstudio/qwen3.8-27b" }],
   "roles": { "implementer": "local", "reviewer": "claude/claude-sonnet-5-5" },
   "thinking": { "reviewer": "high" },
-  "modes": { "implementer": "build", "reviewer": "auto" },
+  "modes": { "implementer": "@full", "reviewer": "auto" },
   "parallel": 2,
   "fixRounds": 1,
   "timeoutMinutes": { "review": 10 }
 }
 ```
+
+A mode is one of the role's provider modes, or `@full` for full access on whichever provider the role runs.
 
 ## Data
 

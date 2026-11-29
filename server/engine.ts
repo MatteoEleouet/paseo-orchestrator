@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import type { PluginSettings } from "@getpaseo/plugin/server";
 import { errorMessage, stripAccents } from "../shared/format";
 import type { ParseResult } from "../shared/json";
 import { findGraphError, parsePlan, type Plan, type PlanTask } from "../shared/plan";
 import {
+  canRetry,
+  canShip,
   RUN_CARD_KIND,
   RUN_CARD_VERSION,
   stopUnfinishedTasks,
@@ -21,17 +24,25 @@ import {
   agentConfig,
   finishTurn,
   firstUserMessage,
+  WORKER_KEY,
   type AgentHandle,
   type PaseoApi,
   type TurnOptions,
   type WorkspaceHandle,
 } from "./agents";
+import { openGitHubPullRequest, requireGitHubCli } from "./forge";
 import {
   commitReviewed,
   commonDir,
   currentBranch,
+  filesWithConflictMarkers,
+  hasTrackedChanges,
   hasUncommittedChanges,
+  headOf,
   mergeBranch,
+  pushBranch,
+  replayOnto,
+  requireBranch,
   repoRoot,
   requireIdentity,
   restoreReviewedState,
@@ -39,17 +50,27 @@ import {
   stagedChanges,
 } from "./git";
 import {
+  conflictMarkersVerdict,
+  conflictPrompt,
   fixPrompt,
   implementerPrompt,
   jsonCorrectionPrompt,
   MAX_DIFF_CHARS,
   NO_CHANGES_VERDICT,
   plannerPrompt,
+  redoPrompt,
   reviewerPrompt,
 } from "./prompts";
 import { KeyedQueue } from "./queue";
-import { composerRoles, effectiveSettings, plannerSnapshot, prepareRoles, selectRoles } from "./roles";
-import { blockedTasks, readyTasks } from "./schedule";
+import {
+  composerRoles,
+  effectiveSettings,
+  plannerSnapshot,
+  prepareRoles,
+  selectRoles,
+  type PlannerSnapshot,
+} from "./roles";
+import { blockedTasks, readyTasks, retryTasks } from "./schedule";
 import type { RunStore } from "./store";
 import { messageIn, SERVER_TEXT, UserError, type Message, type ServerText } from "./text";
 
@@ -77,10 +98,16 @@ const IGNORE_PERMISSION = async () => undefined;
 /** The recent runs screen lists at most this many, newest first. */
 const RECENT_RUNS_LIMIT = 20;
 
+/** Times a task is replayed on a moved integration branch before its conflict fails it. */
+const MAX_REPLAYS = 2;
+
 export class Engine {
   private readonly active = new Map<string, ActiveRun>();
-  /** One merge at a time per run into its integration branch. */
-  private readonly merges = new KeyedQueue();
+  /**
+   * One change at a time per run: merging a task into its integration branch, retrying, cleaning up,
+   * opening its pull request, merging it. A cleanup cannot archive the worktree a retry just kept.
+   */
+  private readonly serial = new KeyedQueue();
   /** One plan at a time per composer planner, so two quick proposals cannot both stay launchable. */
   private readonly proposals = new KeyedQueue();
 
@@ -137,7 +164,10 @@ export class Engine {
     // Flipped before any await, so a second tap or another device cannot start the run twice.
     run.status = "running";
     try {
-      if (run.origin === "composer") await this.prepareComposerTeam(run, paseo);
+      await requireIdentity(run.repoDir);
+      if (run.origin === "composer") {
+        await this.prepareComposerTeam(run, paseo, await plannerSnapshot(paseo, requirePlanner(run)));
+      }
     } catch (error) {
       run.status = "plan_ready";
       throw error;
@@ -238,10 +268,89 @@ export class Engine {
     await Promise.all(agents.map(archiveAgent));
   }
 
+  /**
+   * Starts the unfinished tasks of a stopped run again: merged tasks stay, the others restart from the
+   * integration branch on a new branch, told why their last attempt failed. A composer run takes the team
+   * its planner's composer holds now, so a model that failed can be swapped first.
+   */
+  async retry(runId: string, paseo: PaseoApi, workspaceId?: string): Promise<void> {
+    const run = await this.runOf(runId, paseo, workspaceId);
+    await this.serial.run(run.id, () => this.startRetry(run, paseo));
+  }
+
+  private async startRetry(run: Run, paseo: PaseoApi): Promise<void> {
+    if (this.active.has(run.id)) throw new UserError((t) => t.runStillActive());
+    if (!canRetry(toRunCard(run))) throw new UserError((t) => t.nothingToRetry());
+    const previous = run.status;
+    // Flipped before any await, so a second tap cannot start the run twice.
+    run.status = "running";
+    try {
+      await requireIdentity(run.repoDir);
+      // A planner that left orchestration since keeps its run on the team it ran with.
+      const planner = run.origin === "composer" ? await plannerSnapshot(paseo, requirePlanner(run)).catch(() => null) : null;
+      if (planner) await this.prepareComposerTeam(run, paseo, planner);
+    } catch (error) {
+      run.status = previous;
+      throw error;
+    }
+    run.error = null;
+    run.cleanedAt = null;
+    const retried = retryTasks(run.tasks);
+    this.launch(run, paseo, async () => {
+      await this.save(run, paseo);
+      await Promise.all(retried.map((task) => this.archiveTaskWorkspace(run, task, paseo)));
+      const { settings } = await effectiveSettings(await this.readSettings(), run.repoDir);
+      await this.execute(run, paseo, limitsOf(settings));
+    });
+  }
+
+  /** Pushes the integration branch and opens a pull request into the branch the run started from. */
+  async openPullRequest(runId: string, paseo: PaseoApi, workspaceId?: string): Promise<string> {
+    const run = await this.runOf(runId, paseo, workspaceId);
+    const integration = shippable(run);
+    return this.serial.run(run.id, async () => {
+      if (run.pullRequestUrl) return run.pullRequestUrl;
+      await requireGitHubCli(run.repoDir);
+      await pushBranch(run.repoDir, integration.branch, run.baseRef);
+      run.pullRequestUrl = await openGitHubPullRequest(run.repoDir, {
+        base: run.baseRef,
+        head: integration.branch,
+        title: shorten(run.plan?.goal ?? run.request, 72),
+        body: pullRequestBody(run),
+      });
+      await this.save(run, paseo);
+      return run.pullRequestUrl;
+    });
+  }
+
+  /**
+   * Merges the integration branch into the branch the run started from, in the run's checkout. The
+   * checkout must still be on that branch with no tracked change, since an aborted merge might lose them.
+   */
+  async mergeIntoBase(runId: string, paseo: PaseoApi, workspaceId?: string): Promise<void> {
+    const run = await this.runOf(runId, paseo, workspaceId);
+    const integration = shippable(run);
+    await this.serial.run(run.id, async () => {
+      if (run.mergedAt) throw new UserError((t) => t.alreadyMerged(run.baseRef));
+      const branch = await currentBranch(run.repoDir);
+      if (branch !== run.baseRef) throw new UserError((t) => t.checkoutMoved(run.baseRef, branch));
+      if (await hasTrackedChanges(run.repoDir)) throw new UserError((t) => t.checkoutDirty(run.baseRef));
+      const message = `Merge ${integration.branch} (orchestrator: ${shorten(run.request, 60)})`;
+      const conflicts = await mergeBranch(run.repoDir, integration.branch, message);
+      if (conflicts.length > 0) throw new UserError((t) => t.mergeConflict(integration.branch, conflicts));
+      run.mergedAt = new Date().toISOString();
+      await this.save(run, paseo);
+    });
+  }
+
   /** Archives the workspaces a finished run left behind (failed tasks, integration); branches stay. */
   async cleanup(runId: string, paseo: PaseoApi, workspaceId?: string): Promise<number> {
     const run = await this.runOf(runId, paseo, workspaceId);
-    if (this.active.has(runId) || !TERMINAL_RUN_STATUSES.includes(run.status)) {
+    return this.serial.run(run.id, () => this.archiveLeftovers(run, paseo));
+  }
+
+  private async archiveLeftovers(run: Run, paseo: PaseoApi): Promise<number> {
+    if (this.active.has(run.id) || !TERMINAL_RUN_STATUSES.includes(run.status)) {
       throw new UserError((t) => t.onlyFinishedCleanup());
     }
     if (run.cleanedAt) throw new UserError((t) => t.alreadyCleaned());
@@ -275,12 +384,9 @@ export class Engine {
   }
 
   /** Checks the team the planner's composer holds right now, as a run started from the panel would be. */
-  private async prepareComposerTeam(run: Run, paseo: PaseoApi): Promise<void> {
-    await requireIdentity(run.repoDir);
-    const planner = await plannerSnapshot(paseo, requirePlanner(run));
+  private async prepareComposerTeam(run: Run, paseo: PaseoApi, planner: PlannerSnapshot): Promise<void> {
     const { settings } = await effectiveSettings(await this.readSettings(), run.repoDir);
-    const roles = await prepareRoles(paseo, await composerRoles(paseo, settings, planner), ["implementer", "reviewer"]);
-    run.roles = roles;
+    run.roles = await prepareRoles(paseo, await composerRoles(paseo, settings, planner), ["implementer", "reviewer"]);
   }
 
   private launch(run: Run, paseo: PaseoApi, work: () => Promise<void>): void {
@@ -329,13 +435,7 @@ export class Engine {
   }
 
   private async execute(run: Run, paseo: PaseoApi, limits: Limits): Promise<void> {
-    const branch = `orchestrator/${slugify(run.request)}-${run.id.slice(0, 6)}`;
-    const integration = await paseo.workspaces.create({
-      source: { kind: "worktree", cwd: run.repoDir, action: "branch-off", refName: run.baseRef, branchName: branch },
-      title: textOf(run).integrationTitle(shorten(run.request, 40)),
-    });
-    run.integration = { workspaceId: integration.id, branch, directory: await directoryOf(integration) };
-    await this.save(run, paseo);
+    await this.ensureIntegration(run, paseo);
     this.checkpoint(run);
 
     const signal = this.signalOf(run);
@@ -382,22 +482,55 @@ export class Engine {
     await this.save(run, paseo);
   }
 
+  /**
+   * The worktree tasks merge into. A retried run keeps its branch, and gets a new worktree on it when a
+   * cleanup archived the old one.
+   */
+  private async ensureIntegration(run: Run, paseo: PaseoApi): Promise<void> {
+    const existing = run.integration;
+    if (existing) {
+      const workspace = await paseo.workspaces.ref(existing.workspaceId).refresh().catch(() => null);
+      if (workspace && !workspace.archivingAt && existsSync(existing.directory)) return;
+    }
+    const wanted = existing?.branch ?? `orchestrator/${slugify(run.request)}-${run.id.slice(0, 6)}`;
+    const worktreeSlug = worktreeSlugOf(run);
+    const integration = await paseo.workspaces.create({
+      source: existing
+        ? { kind: "worktree", cwd: run.repoDir, action: "checkout", refName: wanted, worktreeSlug }
+        : { kind: "worktree", cwd: run.repoDir, action: "branch-off", refName: run.baseRef, branchName: wanted, worktreeSlug },
+      title: textOf(run).integrationTitle(shorten(run.request, 40)),
+    });
+    const directory = await directoryOf(integration);
+    run.integration = { workspaceId: integration.id, branch: await currentBranch(directory), directory };
+    await this.save(run, paseo);
+  }
+
   private async runTask(run: Run, task: TaskState, index: number, paseo: PaseoApi, limits: Limits): Promise<void> {
     const plan = requirePlan(run);
     const planTask = plan.tasks[index];
     const integration = run.integration;
     if (!integration) throw new UserError((t) => t.integrationMissing());
-    const branch = `${integration.branch}--${index + 1}`;
-
+    // A retry works on a new branch: the failed attempt's branch stays as it was, for reading.
+    const part = `${index + 1}${task.attempt > 1 ? `-${task.attempt}` : ""}`;
     const workspace = await paseo.workspaces.create({
-      source: { kind: "worktree", cwd: run.repoDir, action: "branch-off", refName: integration.branch, branchName: branch },
+      source: {
+        kind: "worktree",
+        cwd: run.repoDir,
+        action: "branch-off",
+        refName: integration.branch,
+        branchName: `${integration.branch}--${part}`,
+        worktreeSlug: worktreeSlugOf(run, part),
+      },
       title: textOf(run).taskTitle(shorten(task.title, 50)),
     });
     task.workspaceId = workspace.id;
-    task.branch = branch;
     await this.save(run, paseo);
     this.checkpoint(run);
     const directory = await directoryOf(workspace);
+    // Paseo may rename a branch whose name is taken: the merge must take the branch the task works on.
+    const branch = await currentBranch(directory);
+    task.branch = branch;
+    await this.save(run, paseo);
 
     const turn = {
       access: ROLE_ACCESS.implementer,
@@ -407,42 +540,71 @@ export class Engine {
         await this.save(run, paseo);
       },
     };
+    // Everything after this commit is the task's work, commits the implementer makes on its own included.
+    // Read before the implementer starts, which its creation does.
+    let base = await headOf(directory);
+    let replayed: string[] = [];
     const implementer = await this.createWorker(run, workspace, "implementer", {
       title: textOf(run).implementationTitle(task.id),
-      prompt: implementerPrompt(plan, planTask),
+      prompt: implementerPrompt(plan, planTask, task.previousAttempt),
     });
     task.implementerAgentId = implementer.id;
     await this.save(run, paseo);
     await this.turn(run, implementer, (ms) => implementer.waitForFinish(ms), turn, (t) => t.implementation());
 
-    for (;;) {
-      this.checkpoint(run);
-      task.status = "reviewing";
-      await this.save(run, paseo);
-      const verdict = await this.review(run, task, planTask, workspace, directory, limits);
-      task.verdict = verdict;
-      if (!isBlocking(verdict)) break;
-      if (task.round >= limits.fixRounds) throw new UserError((t) => t.findingsRemain());
-      task.round += 1;
-      task.status = "fixing";
-      await this.save(run, paseo);
-      await this.turn(run, implementer, (ms) => implementer.run(fixPrompt(verdict), { timeoutMs: ms }), turn, (t) => t.fix());
-    }
+    for (let replays = 0; ; replays += 1) {
+      for (;;) {
+        this.checkpoint(run);
+        task.status = "reviewing";
+        await this.save(run, paseo);
+        // The review must judge the branch that merges.
+        await requireBranch(directory, branch);
+        const verdict = await this.review(run, task, planTask, workspace, directory, limits, { base, replayed });
+        task.verdict = verdict;
+        if (!isBlocking(verdict)) break;
+        if (task.round >= limits.fixRounds) throw new UserError((t) => t.findingsRemain());
+        task.round += 1;
+        task.status = "fixing";
+        await this.save(run, paseo);
+        await this.turn(run, implementer, (ms) => implementer.run(fixPrompt(verdict), { timeoutMs: ms }), turn, (t) => t.fix());
+      }
 
-    this.checkpoint(run);
-    task.status = "merging";
-    await this.save(run, paseo);
-    await commitReviewed(directory, `orchestrator: ${task.title}`);
-    await this.merges.run(run.id, () =>
-      mergeBranch(integration.directory, branch, `Merge ${branch} (orchestrator: ${task.title})`),
-    );
+      this.checkpoint(run);
+      task.status = "merging";
+      await this.save(run, paseo);
+      await requireBranch(directory, branch);
+      await commitReviewed(directory, `orchestrator: ${task.title}`);
+      const conflicts = await this.serial.run(run.id, () =>
+        mergeBranch(integration.directory, branch, `Merge ${branch} (orchestrator: ${task.title})`),
+      );
+      if (conflicts.length === 0) break;
+      if (replays >= MAX_REPLAYS) throw new UserError((t) => t.mergeConflict(integration.branch, conflicts));
+      // Another task merged first and changed the same lines: the implementer reconciles, then a fresh review.
+      task.status = "resolving";
+      await this.save(run, paseo);
+      const replay = await replayOnto(directory, integration.branch);
+      base = await headOf(directory);
+      // The replayed task is new work to review: it gets its own fix rounds.
+      task.round = 0;
+      replayed = replay.redo ? [] : replay.conflicts;
+      const prompt = replay.redo
+        ? redoPrompt(integration.branch, replay.files)
+        : replay.conflicts.length > 0
+          ? conflictPrompt(integration.branch, replay.conflicts)
+          : null;
+      if (!prompt) continue;
+      await this.turn(run, implementer, (ms) => implementer.run(prompt, { timeoutMs: ms }), turn, (t) => t.conflictResolution());
+    }
     task.status = "done";
     await this.save(run, paseo);
     // Archiving takes a few seconds; the next task should not wait for it to get this slot.
     void this.archiveTaskWorkspace(run, task, paseo);
   }
 
-  /** Asks a fresh read-only reviewer for a verdict on everything the task changed. */
+  /**
+   * Asks a fresh reviewer for a verdict on everything the task changed since `base`. While a file a replay
+   * left in conflict still holds markers, the implementer gets it back without a review.
+   */
   private async review(
     run: Run,
     task: TaskState,
@@ -450,15 +612,19 @@ export class Engine {
     workspace: WorkspaceHandle,
     directory: string,
     limits: Limits,
+    scope: { base: string; replayed: string[] },
   ): Promise<Verdict> {
-    const { stat, diff } = await stagedChanges(directory);
+    const { stat, diff } = await stagedChanges(directory, scope.base);
     if (diff === "") return NO_CHANGES_VERDICT;
+    // Elsewhere, a line that looks like a marker may be the task's content, such as docs about git.
+    const marked = filesWithConflictMarkers(diff).filter((file) => scope.replayed.includes(file));
+    if (marked.length > 0) return conflictMarkersVerdict(marked);
     if (diff.length > MAX_DIFF_CHARS) {
       throw new UserError((t) => t.diffTooLarge(MAX_DIFF_CHARS));
     }
     const shown = await reviewedState(directory);
     const reviewer = await this.createWorker(run, workspace, "reviewer", {
-      title: textOf(run).reviewTitle(task.id, task.round + 1),
+      title: textOf(run).reviewTitle(task.id, task.reviewerAgentIds.length + 1),
       prompt: reviewerPrompt(requirePlan(run), planTask, stat, diff),
     });
     task.reviewerAgentIds.push(reviewer.id);
@@ -482,6 +648,7 @@ export class Engine {
       config: agentConfig(run.roles[role], role),
       parent: run.plannerAgentId ?? undefined,
       labels: labels(run, role),
+      metadata: { [WORKER_KEY]: run.id },
       ...options,
     });
     const active = this.activeOf(run);
@@ -636,9 +803,36 @@ async function newRun(
       ...(dirty ? [SERVER_TEXT[fields.locale].noteDirty()] : []),
     ],
     cleanedAt: null,
+    pullRequestUrl: null,
+    mergedAt: null,
     createdAt: now,
     updatedAt: now,
   };
+}
+
+/** The integration branch of a run that can ship. */
+function shippable(run: Run): NonNullable<Run["integration"]> {
+  if (!canShip(toRunCard(run)) || !run.integration) throw new UserError((t) => t.notShippable());
+  return run.integration;
+}
+
+/** The pull request's description, in the run's language: the plan's goal, decisions, tasks and acceptance. */
+export function pullRequestBody(run: Run): string {
+  const plan = run.plan;
+  if (!plan) return run.request;
+  const text = textOf(run);
+  const section = (title: string, items: string[]) =>
+    items.length === 0 ? [] : [`## ${title}`, "", ...items.map((item) => `- ${item}`), ""];
+  const tasks = plan.tasks.map((task) => `${task.title} (${task.files.map((file) => `\`${file}\``).join(", ")})`);
+  return [
+    plan.goal,
+    "",
+    ...section(text.pullRequestDecisions(), plan.decisions),
+    ...section(text.pullRequestTasks(), tasks),
+    ...section(text.pullRequestAcceptance(), plan.acceptance),
+  ]
+    .join("\n")
+    .trim();
 }
 
 function requirePlanner(run: Run): string {
@@ -661,6 +855,8 @@ function initialTask(task: PlanTask): TaskState {
     reviewerAgentIds: [],
     verdict: null,
     error: null,
+    attempt: 1,
+    previousAttempt: null,
   };
 }
 
@@ -700,6 +896,14 @@ function minutes(value: number): number {
 function shorten(text: string, max: number): string {
   const line = text.replace(/\s+/g, " ").trim();
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+/**
+ * The folder name of a run's worktree. Paseo otherwise derives it from the branch, cut short: the branches
+ * of a long request then share one folder, and parallel tasks collide on it.
+ */
+function worktreeSlugOf(run: Run, task?: string): string {
+  return `orchestrator-${run.id.slice(0, 8)}${task ? `-${task}` : ""}`;
 }
 
 function slugify(text: string): string {
