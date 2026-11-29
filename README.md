@@ -1,6 +1,6 @@
 # Orchestrator for Paseo
 
-[Français](README.fr.md)
+[Français](README.fr.md) · [![CI](https://github.com/MatteoEleouet/paseo-orchestrator/actions/workflows/ci.yml/badge.svg)](https://github.com/MatteoEleouet/paseo-orchestrator/actions/workflows/ci.yml)
 
 A [Paseo](https://paseo.sh) plugin that turns one request into a reviewed change: a **planner** designs the plan, **implementers** code its tasks in parallel, each in its own git worktree, and a **fresh reviewer** checks every task before it is merged into an integration branch.
 

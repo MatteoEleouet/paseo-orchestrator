@@ -19,6 +19,8 @@ npm test
 paseo plugin reload orchestrator
 ```
 
+The CI runs the type check and the tests on Linux and Windows for every pull request.
+
 ## Layout
 
 | Path | Runs in | Holds |
