@@ -65,7 +65,7 @@ Une exécution en échec, interrompue ou annulée propose **Relancer les tâches
 
 ## Équipe du dépôt
 
-Un dépôt peut commiter sa propre équipe dans `.agents/orchestrator.json`. Elle passe devant les réglages du plugin ; un profil du même id remplace celui des réglages.
+Un dépôt peut commiter sa propre équipe dans `.agents/orchestrator.json`. Elle passe devant les réglages du plugin ; un profil du même id remplace celui des réglages. Elle peut fixer le mode de l'implémenteur et du relecteur, accès complet compris : dans un dépôt que tu as cloné, lis-la avant une exécution ; les notes de l'exécution indiquent quand une équipe du dépôt a servi.
 
 ```json
 {

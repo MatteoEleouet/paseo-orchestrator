@@ -8,7 +8,7 @@ The orchestration is plugin code in the daemon. The planner returns a plan that 
 
 ## Setup
 
-Turn on Orchestrate in the composer: the model and reasoning picked there plan, in the provider's read-only mode. The Team button sets each role's model (any model registered in Paseo, or a named profile), effort and, for the implementer and the reviewer, their mode, full access included. A default team lives under Settings, Plugins, Orchestrator; a repository can commit its own in `.agents/orchestrator.json`. Requires a git repository with a checked-out branch and a git identity, and a provider with a read-only mode (Claude, Antigravity, OpenCode) for the planner and the reviewer.
+Turn on Orchestrate in the composer: the model and reasoning picked there plan, in the provider's read-only mode. The Team button sets each role's model (any model registered in Paseo, or a named profile), effort and, for the implementer and the reviewer, their mode, full access included. A default team lives under Settings, Plugins, Orchestrator; a repository can commit its own in `.agents/orchestrator.json`, which wins over the settings and can set the implementer's and the reviewer's mode, full access included. In a repository you cloned, read that file before a run. Requires a git repository with a checked-out branch and a git identity, and a provider with a read-only mode (Claude, Antigravity, OpenCode) for the planner and the reviewer.
 
 ## Capabilities and data
 

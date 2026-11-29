@@ -8,7 +8,7 @@ L'orchestration est du code du plugin dans le daemon. Le planificateur rend un p
 
 ## Mise en route
 
-Active Orchestrer dans le composer : le modèle et la réflexion choisis planifient, dans le mode lecture seule du fournisseur. Le bouton Équipe règle le modèle de chaque rôle (tout modèle de Paseo, ou un profil nommé), son effort et, pour l'implémenteur et le relecteur, leur mode, accès complet compris. L'équipe par défaut se règle dans Réglages, Plugins, Orchestrateur ; un dépôt peut commiter la sienne dans `.agents/orchestrator.json`. Il faut un dépôt git sur une branche avec une identité git, et un fournisseur avec un mode lecture seule (Claude, Antigravity, OpenCode) pour le planificateur et le relecteur.
+Active Orchestrer dans le composer : le modèle et la réflexion choisis planifient, dans le mode lecture seule du fournisseur. Le bouton Équipe règle le modèle de chaque rôle (tout modèle de Paseo, ou un profil nommé), son effort et, pour l'implémenteur et le relecteur, leur mode, accès complet compris. L'équipe par défaut se règle dans Réglages, Plugins, Orchestrateur ; un dépôt peut commiter la sienne dans `.agents/orchestrator.json`, qui passe devant les réglages et peut fixer le mode de l'implémenteur et du relecteur, accès complet compris. Dans un dépôt que tu as cloné, lis ce fichier avant une exécution. Il faut un dépôt git sur une branche avec une identité git, et un fournisseur avec un mode lecture seule (Claude, Antigravity, OpenCode) pour le planificateur et le relecteur.
 
 ## Capacités et données
 

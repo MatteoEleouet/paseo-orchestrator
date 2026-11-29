@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+
+- The overview and the README say that a repository's `.agents/orchestrator.json` can give the implementer and the reviewer full access, so read it in a repository you cloned (registry review advice).
+
 ## 0.2.1
 
 - **Open a pull request** is offered only when the repository has a remote to push to: the one the base branch tracks, otherwise origin, otherwise its only remote.
