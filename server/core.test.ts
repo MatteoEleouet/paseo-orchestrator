@@ -9,6 +9,7 @@ import {
   migrateSettings,
   orchestratorSettings,
   parseModelRef,
+  RepoConfigSchema,
   resolveProfile,
   withRepoConfig,
   type OrchestratorSettings,
@@ -161,6 +162,13 @@ describe("withRepoConfig", () => {
     assert.deepEqual(merged.roles, { planner: "neon", implementer: "local", reviewer: "hy4" });
     assert.equal(merged.parallel, 5);
     assert.deepEqual(merged.timeoutMinutes, { plan: 15, implement: 30, review: 7 });
+  });
+
+  it("leaves the roles a team file does not name to the host", () => {
+    const host = hostSettings({ roles: { planner: "opus", implementer: "deepseek-flash", reviewer: "sonnet" }, modes: { implementer: "full-access" } });
+    const merged = withRepoConfig(host, RepoConfigSchema.parse({ roles: { reviewer: "hy4" } }));
+    assert.deepEqual(merged.roles, { planner: "opus", implementer: "deepseek-flash", reviewer: "hy4" });
+    assert.deepEqual(merged.modes, { implementer: "full-access" });
   });
 
   it("keeps a host reasoning level or mode only for a role whose profile the repository leaves alone", () => {

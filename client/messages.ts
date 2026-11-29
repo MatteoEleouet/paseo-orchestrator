@@ -31,6 +31,10 @@ export const en = {
     read: "Read-only",
     write: "Writes code",
   },
+  severity: {
+    blocking: "blocking",
+    minor: "minor",
+  },
   editor: {
     chooseModel: "Choose the model: {{role}}",
     noModel: "No model",
@@ -230,6 +234,10 @@ export const fr: Strings<typeof en> = {
   access: {
     read: "Lecture seule",
     write: "Écrit le code",
+  },
+  severity: {
+    blocking: "bloquant",
+    minor: "mineur",
   },
   editor: {
     chooseModel: "Choisir le modèle : {{role}}",

@@ -166,7 +166,8 @@ export const REPO_CONFIG_PATH = ".agents/orchestrator.json";
 /** A repository's team: every field is optional and wins over the host settings. */
 export const RepoConfigSchema = z.object({
   profiles: z.array(ProfileSchema).default([]),
-  roles: RoleAssignmentSchema.partial().default({}),
+  // Its own shape, without the host's defaults: zod would fill every role a file leaves out.
+  roles: PerRoleSchema.default({}),
   thinking: PerRoleSchema.default({}),
   modes: PerRoleSchema.default({}),
   parallel: ParallelSchema.optional(),

@@ -68,7 +68,8 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
       const parsed = parsePlan(output.text);
       if (parsed.ok) {
         corrected.delete(agent.id);
-        await engine.proposePlan(agent.id, parsed.value, paseo);
+        const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
+        await inLocale(locale, () => engine.proposePlan(agent.id, parsed.value, paseo));
       } else if (!corrected.has(agent.id)) {
         corrected.add(agent.id);
         await handle.send(jsonCorrectionPrompt(parsed.error));

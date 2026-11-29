@@ -172,7 +172,7 @@ function TaskRow({ task, theme, navigation }: { task: TaskState; theme: PluginTh
       ) : null}
       {findings.map((finding, index) => (
         <Text key={index} style={{ color: theme.colors.statusWarning, fontSize: 12, marginLeft: 16 }}>
-          [{finding.severity}] {finding.location} {finding.problem}
+          [{t(`severity.${finding.severity}`)}] {finding.location} {finding.problem}
         </Text>
       ))}
       {task.error ? (

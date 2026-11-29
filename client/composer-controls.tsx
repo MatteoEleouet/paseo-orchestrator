@@ -32,6 +32,7 @@ import {
   type ModelCatalog,
   type ModelOption,
 } from "./catalog";
+import type { Locale } from "../shared/locale";
 import { useText, type Translate } from "./i18n";
 import { Button } from "./kit";
 import { ROLE_ICONS, useRoleRow } from "./role-row";
@@ -48,8 +49,9 @@ function teamDefault(t: Translate): ModelOption {
   return { id: TEAM_DEFAULT_ID, label: t("team.default"), detail: t("team.defaultDetail", { path: REPO_CONFIG_PATH }) };
 }
 
-function saveTeam(composer: PluginComposer, team: ComposerTeam | null): Promise<void> {
-  return composer.setMetadata({ [COMPOSER_TEAM_KEY]: team as MetadataValue });
+/** Saves the team with the app's language of the moment, which the run then speaks. */
+function saveTeam(composer: PluginComposer, team: ComposerTeam | null, locale: Locale): Promise<void> {
+  return composer.setMetadata({ [COMPOSER_TEAM_KEY]: (team ? { ...team, locale } : null) as MetadataValue });
 }
 
 /**
@@ -84,7 +86,7 @@ export function OrchestrateToggle() {
       disabled={settings.status !== "ready"}
       onValueChange={async ({ value }) => {
         if (!value) {
-          await saveTeam(composer, null);
+          await saveTeam(composer, null, locale);
           if (!team?.previousMode) return;
           await composer
             .setMode(team.previousMode)
@@ -96,7 +98,7 @@ export function OrchestrateToggle() {
         const mode = pickMode((await paseo.providers.listModes(provider)).modes ?? [], "read");
         if (!mode) throw new Error(t("team.noReadOnlyMode", { provider }));
         // Both roles start on the default team, which a repository's team file can set.
-        await saveTeam(composer, { implementer: null, reviewer: null, previousMode: composer.agent.mode, locale });
+        await saveTeam(composer, { implementer: null, reviewer: null, previousMode: composer.agent.mode, locale }, locale);
         await composer.setMode(mode);
       }}
     />
@@ -136,13 +138,14 @@ function ComposerTeamEditor({
   team: ComposerTeam;
   theme: PluginComposerItemProps["theme"];
 }) {
-  const { t } = useText();
+  const { t, locale } = useText();
   const settings = useSettings(orchestratorSettings);
   const profiles = settings.status === "ready" ? settings.values.profiles : [];
   const catalog = useModelCatalog(profiles);
+  const save = (next: ComposerTeam) => saveTeam(composer, next, locale);
   const planner = usePlannerRow(composer, profiles, catalog, t);
-  const implementer = useTeamRow("implementer", composer, team, profiles, catalog, t);
-  const reviewer = useTeamRow("reviewer", composer, team, profiles, catalog, t);
+  const implementer = useTeamRow("implementer", team, save, profiles, catalog, t);
+  const reviewer = useTeamRow("reviewer", team, save, profiles, catalog, t);
   return <TeamEditor rows={[planner, implementer, reviewer]} theme={theme} compact={false} />;
 }
 
@@ -184,14 +187,14 @@ function usePlannerRow(composer: PluginComposer, profiles: Profile[], catalog: M
 /** The implementer or the reviewer: any model of the host, or the default team. */
 function useTeamRow(
   role: TeamRole,
-  composer: PluginComposer,
   team: ComposerTeam,
+  save: (team: ComposerTeam) => Promise<void>,
   profiles: Profile[],
   catalog: ModelCatalog,
   t: Translate,
 ): TeamRow {
   const choice = team[role];
-  const update = (next: RoleChoice | null) => saveTeam(composer, { ...team, [role]: next });
+  const update = (next: RoleChoice | null) => save({ ...team, [role]: next });
   const row = useRoleRow(role, { profiles, catalog, choice, onChange: update });
   const fallback = teamDefault(t);
   return {
@@ -206,12 +209,13 @@ function useTeamRow(
 
 function useCompactRole(role: TeamRole) {
   const composer = useComposer();
+  const { locale } = useText();
   const settings = useSettings(orchestratorSettings);
   const team = composerTeamOf(composer.agent.metadata);
   const profiles = settings.status === "ready" ? settings.values.profiles : [];
   const choice = team?.[role] ?? null;
   const profile = choice ? resolveProfile(profiles, choice.profile) : undefined;
-  const update = (next: RoleChoice | null) => (team ? saveTeam(composer, { ...team, [role]: next }) : Promise.resolve());
+  const update = (next: RoleChoice | null) => (team ? saveTeam(composer, { ...team, [role]: next }, locale) : Promise.resolve());
   return { team, profiles, choice, profile, update };
 }
 
