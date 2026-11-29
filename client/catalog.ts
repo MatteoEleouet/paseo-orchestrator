@@ -11,11 +11,11 @@ export interface ThinkingLevel {
   label: string;
 }
 
-/** A provider's models on this host, cached across Neon's screens. */
+/** A provider's models on this host, cached across the plugin's screens. */
 export function useModels(provider: string | null | undefined) {
   const paseo = usePaseo();
   return useQuery({
-    queryKey: ["neon", "models", provider],
+    queryKey: ["orchestrator", "models", provider],
     enabled: Boolean(provider),
     staleTime: CATALOG_STALE_MS,
     queryFn: async () => (await paseo.providers.listModels(provider ?? "")).models ?? [],
@@ -37,15 +37,35 @@ export function thinkingChoices(levels: ThinkingLevel[], profileLevel: string | 
   ];
 }
 
-/** Providers that can run an agent on this host now. */
-export function useAvailableProviders(): Set<string> | null {
+/** The providers of this host: which can run an agent now, and the name each goes by. */
+export interface Providers {
+  /** Null until the host answered. */
+  available: Set<string> | null;
+  labels: ReadonlyMap<string, string>;
+}
+
+export function useProviders(): Providers {
   const paseo = usePaseo();
-  const providers = useQuery({
-    queryKey: ["neon", "providers"],
+  const available = useQuery({
+    queryKey: ["orchestrator", "providers"],
     staleTime: CATALOG_STALE_MS,
     queryFn: async () => (await paseo.providers.listAvailable()).providers.filter((entry) => entry.available),
   });
-  return providers.data ? new Set(providers.data.map((entry) => entry.provider)) : null;
+  const labels = useQuery({
+    queryKey: ["orchestrator", "provider-labels"],
+    staleTime: CATALOG_STALE_MS,
+    queryFn: async () =>
+      new Map((await paseo.providers.snapshot()).entries.flatMap((entry) => (entry.label ? [[entry.provider, entry.label] as const] : []))),
+  });
+  return {
+    available: available.data ? new Set(available.data.map((entry) => entry.provider)) : null,
+    labels: labels.data ?? new Map(),
+  };
+}
+
+/** Whether this host can run the provider; true until the host answered. */
+export function canRun(providers: Providers, provider: string): boolean {
+  return !providers.available || providers.available.has(provider);
 }
 
 /** Each provider's read-only mode, which a planner must run in; null for a provider without one. */
@@ -53,7 +73,7 @@ export function useReadOnlyModes(providers: readonly string[]): Map<string, stri
   const paseo = usePaseo();
   const results = useQueries({
     queries: providers.map((provider) => ({
-      queryKey: ["neon", "read-mode", provider],
+      queryKey: ["orchestrator", "read-mode", provider],
       staleTime: CATALOG_STALE_MS,
       queryFn: async () => pickMode((await paseo.providers.listModes(provider)).modes ?? [], "read") ?? null,
     })),
@@ -66,12 +86,14 @@ export function useReadOnlyModes(providers: readonly string[]): Map<string, stri
   );
 }
 
-/** A profile as the team editor shows it. */
-export function profileOption(profile: Profile, available: Set<string> | null): ModelOption {
-  const runnable = !available || available.has(profile.provider);
+/** A profile as the team editor shows it: listed under its provider's name. */
+export function profileOption(profile: Profile, providers: Providers): ModelOption {
+  const runnable = canRun(providers, profile.provider);
   return {
     id: profile.id,
     label: profile.label,
-    detail: runnable ? `${profile.provider} · ${profile.model}` : `${profile.provider} indisponible sur cet hôte`,
+    detail: runnable ? profile.model : `${profile.model} · indisponible sur cet hôte`,
+    group: providers.labels.get(profile.provider) ?? profile.provider,
+    disabled: !runnable,
   };
 }

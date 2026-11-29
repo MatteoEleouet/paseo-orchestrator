@@ -57,7 +57,7 @@ export function RunCardView({ agentId, item, theme, layout }: PluginTimelineItem
     <View style={styles.card}>
       <View style={styles.header}>
         <Icon name="Workflow" size={16} color={theme.colors.accent} />
-        <Text style={styles.title}>Neon</Text>
+        <Text style={styles.title}>Orchestrateur</Text>
         <Text style={styles.status}>{RUN_STATUS_LABELS[card.status]}</Text>
       </View>
       <Text style={styles.request} numberOfLines={3}>

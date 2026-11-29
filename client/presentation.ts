@@ -2,7 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import type { RunStatus, TaskStatus } from "../shared/run";
 
 export const RUN_STATUS_LABELS: Record<RunStatus, string> = {
-  planning: "Neon conçoit le plan",
+  planning: "Le planificateur conçoit le plan",
   plan_ready: "Plan prêt, à valider",
   running: "En cours",
   done: "Terminé",

@@ -14,15 +14,15 @@ import {
 } from "./prompts";
 import { readOnlyModeOf } from "./roles";
 
-/** Set once Neon reminded a planner of its role, so it never repeats it. */
-const REMINDED_KEY = "neon.reminded";
+/** Set once the orchestrator reminded a planner of its role, so it never repeats it. */
+const REMINDED_KEY = "orchestrator.reminded";
 
 /** A reply that writes a plan in json, as opposed to showing some other json from the code. */
 const PLAN_JSON = /"tasks"\s*:/;
 
 /**
- * Makes an agent started from the composer with Neon turned on the planner of a run: it keeps the
- * model and reasoning picked in the composer, runs read-only with Neon's instructions, and hands its
+ * Makes an agent started from the composer with orchestration turned on the planner of a run: it keeps the
+ * model and reasoning picked in the composer, runs read-only with the orchestrator's instructions, and hands its
  * plan over with a tool. The plan becomes a run waiting for approval, shown as a card in the chat.
  */
 export function registerComposerPlanner(server: PluginServerContext, engine: Engine): void {
@@ -31,7 +31,7 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
 
   const proposePlan = defineAgentTool({
     name: PROPOSE_PLAN_TOOL,
-    title: "Proposer le plan à Neon",
+    title: "Proposer le plan",
     description: PROPOSE_PLAN_DESCRIPTION,
     input: PlanSchema,
     async execute(plan, { agent, paseo }) {

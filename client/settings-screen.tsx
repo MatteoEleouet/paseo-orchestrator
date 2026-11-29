@@ -6,7 +6,7 @@ import {
   SettingsSelect,
 } from "@getpaseo/plugin/client/ui";
 import { Text, View } from "react-native";
-import { neonSettings, ROLES, type NeonSettings, type Profile, type Role, type RoleChoice } from "../shared/settings";
+import { orchestratorSettings, ROLES, type OrchestratorSettings, type Profile, type Role, type RoleChoice } from "../shared/settings";
 import { ProfileForm } from "./profile-form";
 import { RoleFields } from "./role-fields";
 
@@ -17,7 +17,7 @@ const ROLE_HINTS: Record<Role, string> = {
 };
 
 export function SettingsScreen({ theme }: PluginSurfaceProps) {
-  const settings = useSettings(neonSettings);
+  const settings = useSettings(orchestratorSettings);
   if (settings.status === "loading") return <Text style={{ color: theme.colors.foregroundMuted }}>Chargement…</Text>;
   if (settings.status === "error") return <Text style={{ color: theme.colors.statusDanger }}>{settings.error}</Text>;
   if (settings.status === "invalid") {
@@ -31,7 +31,7 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
   }
 
   const { values, revision } = settings;
-  const save = (next: NeonSettings) => void settings.save(next, revision);
+  const save = (next: OrchestratorSettings) => void settings.save(next, revision);
   const assign = (role: Role, choice: RoleChoice) => {
     const { [role]: _previous, ...thinking } = values.thinking;
     save({
@@ -49,7 +49,7 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
       ) : null}
       <SettingsSection
         title="Rôles"
-        info="Chaque rôle pointe vers un profil et un niveau de réflexion. Le composeur (bouton Neon) et le panneau Neon permettent aussi de les changer pour une seule exécution."
+        info="Chaque rôle pointe vers un profil et un niveau de réflexion. Le composeur (bouton Équipe) et le panneau Orchestrateur permettent aussi de les changer pour une seule exécution."
       >
         <SettingsCard>
           {ROLES.map((role) => (

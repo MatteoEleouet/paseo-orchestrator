@@ -8,11 +8,15 @@ import type { ThinkingLevel } from "./catalog";
 export interface ModelOption {
   id: string;
   label: string;
-  /** Second line: provider and model, or why it cannot run. */
+  /** Second line: the model id, what the option stands for, or why it cannot run. */
   detail: string;
+  /** The provider's name, which the menu lists the option under. */
+  group?: string;
+  /** Listed but not selectable, such as a model whose provider this host cannot run. */
+  disabled?: boolean;
 }
 
-/** One role of the team: its model switcher and its reasoning slider. */
+/** One role of the team: its model menu and its reasoning slider. */
 export interface TeamRow {
   key: string;
   title: string;
@@ -20,7 +24,7 @@ export interface TeamRow {
   icon: string;
   /** What the role may do in its working tree, shown as a badge. */
   access: "read" | "write";
-  /** What ‹ › cycle through. */
+  /** What the model menu lists. */
   options: ModelOption[];
   /** The role's model now; it may sit outside `options`, such as a model picked elsewhere. */
   current: ModelOption | null;
@@ -39,15 +43,25 @@ export interface TeamRow {
 /** Below this width a model name beside the slider gets cut, so the two stack. */
 const SIDE_BY_SIDE_MIN_WIDTH = 620;
 
-/** The whole team on one surface: per role, a model stepper and an effort slider over the model's levels. */
+/** The whole team on one surface: per role, a model menu and an effort slider over the model's levels. */
 export function TeamEditor({ rows, theme, compact }: { rows: TeamRow[]; theme: PluginTheme; compact: boolean }) {
   // The host sizes its dialog and panels, so the editor measures the room it was given.
   const [width, setWidth] = useState(0);
   const sideBySide = !compact && width >= SIDE_BY_SIDE_MIN_WIDTH;
+  // One menu open at a time: opening a role's menu closes the other's.
+  const [openMenu, setOpenMenu] = useState<string | null>(null);
   return (
     <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)} style={{ gap: compact ? 10 : 12 }}>
       {rows.map((row) => (
-        <RoleCard key={row.key} row={row} theme={theme} compact={compact} sideBySide={sideBySide} />
+        <RoleCard
+          key={row.key}
+          row={row}
+          theme={theme}
+          compact={compact}
+          sideBySide={sideBySide}
+          menuOpen={openMenu === row.key}
+          onMenuOpen={(open) => setOpenMenu(open ? row.key : null)}
+        />
       ))}
     </View>
   );
@@ -58,11 +72,15 @@ function RoleCard({
   theme,
   compact,
   sideBySide,
+  menuOpen,
+  onMenuOpen,
 }: {
   row: TeamRow;
   theme: PluginTheme;
   compact: boolean;
   sideBySide: boolean;
+  menuOpen: boolean;
+  onMenuOpen(open: boolean): void;
 }) {
   const toast = useToast();
   const [pending, setPending] = useState(false);
@@ -74,6 +92,19 @@ function RoleCard({
       .finally(() => setPending(false));
   };
   const { onSelect, onLevel } = row;
+  // Under its field when stacked; across the whole card when the field sits beside the slider.
+  const menu =
+    menuOpen && onSelect ? (
+      <ModelMenu
+        options={row.options}
+        currentId={row.current?.id}
+        theme={theme}
+        onSelect={(option) => {
+          onMenuOpen(false);
+          if (option.id !== row.current?.id) run(() => onSelect(option));
+        }}
+      />
+    ) : null;
 
   return (
     <View
@@ -116,13 +147,15 @@ function RoleCard({
         }}
       >
         <View style={{ flex: sideBySide ? 1.15 : undefined, minWidth: 0 }}>
-          <ModelStepper
+          <ModelField
             row={row}
             theme={theme}
+            open={menuOpen}
             disabled={pending}
-            onSelect={onSelect ? (option) => run(() => onSelect(option)) : undefined}
+            onPress={onSelect ? () => onMenuOpen(!menuOpen) : undefined}
           />
         </View>
+        {sideBySide ? null : menu}
         <View style={{ flex: sideBySide ? 1 : undefined, minWidth: 0 }}>
           <EffortSlider
             levels={row.levels}
@@ -135,6 +168,7 @@ function RoleCard({
           />
         </View>
       </View>
+      {sideBySide ? menu : null}
     </View>
   );
 }
@@ -155,100 +189,161 @@ function Badge({ theme, label }: { theme: PluginTheme; label: string }) {
   );
 }
 
-function ModelStepper({
+function ModelField({
   row,
   theme,
+  open,
   disabled,
-  onSelect,
+  onPress,
 }: {
   row: TeamRow;
   theme: PluginTheme;
+  open: boolean;
   disabled: boolean;
-  onSelect?: (option: ModelOption) => void;
+  onPress?: () => void;
 }) {
-  const index = row.options.findIndex((option) => option.id === row.current?.id);
-  const count = row.options.length;
-  const canCycle = Boolean(onSelect) && count > 0 && !(count === 1 && index === 0);
-  const step = (delta: number) => {
-    if (!onSelect || count === 0) return;
-    const from = index === -1 ? (delta > 0 ? -1 : 0) : index;
-    onSelect(row.options[(from + delta + count) % count]);
-  };
-
+  const current = row.current;
+  const second = current ? [current.group, current.detail].filter(Boolean).join(" · ") : "";
   return (
-    <View
-      style={{
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Choisir le modèle : ${row.title}`}
+      accessibilityState={{ expanded: open, disabled: !onPress || disabled }}
+      disabled={!onPress || disabled}
+      onPress={onPress}
+      style={({ pressed }) => ({
         flexDirection: "row",
         alignItems: "center",
         gap: 10,
-        padding: 6,
+        paddingVertical: 10,
+        paddingHorizontal: 12,
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: open ? theme.colors.accent : theme.colors.border,
+        backgroundColor: pressed ? theme.colors.surface2 : theme.colors.surface0,
+      })}
+    >
+      <View style={{ flex: 1, minWidth: 0 }}>
+        {/* A long name wraps rather than losing its end. */}
+        <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "600" }} numberOfLines={2}>
+          {current?.label ?? "Aucun modèle"}
+        </Text>
+        {second ? (
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }} numberOfLines={2}>
+            {second}
+          </Text>
+        ) : null}
+      </View>
+      {onPress ? (
+        <Icon name={open ? "ChevronUp" : "ChevronDown"} size={18} color={theme.colors.foregroundMuted} />
+      ) : (
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>fixé</Text>
+      )}
+    </Pressable>
+  );
+}
+
+/** The options under the field, gathered by provider in the order they first appear. */
+function ModelMenu({
+  options,
+  currentId,
+  theme,
+  onSelect,
+}: {
+  options: ModelOption[];
+  currentId: string | undefined;
+  theme: PluginTheme;
+  onSelect(option: ModelOption): void;
+}) {
+  const groups: { name: string | undefined; options: ModelOption[] }[] = [];
+  for (const option of options) {
+    const group = groups.find((entry) => entry.name === option.group);
+    if (group) group.options.push(option);
+    else groups.push({ name: option.group, options: [option] });
+  }
+  return (
+    <View
+      accessibilityRole="menu"
+      style={{
+        padding: 4,
+        gap: 2,
         borderRadius: 12,
         borderWidth: 1,
         borderColor: theme.colors.border,
         backgroundColor: theme.colors.surface0,
       }}
     >
-      {canCycle ? (
-        <StepButton theme={theme} icon="ChevronLeft" label={`Modèle précédent : ${row.title}`} disabled={disabled} onPress={() => step(-1)} />
-      ) : null}
-      <View style={{ flex: 1, minWidth: 0, paddingVertical: 4, paddingLeft: canCycle ? 0 : 8 }}>
-        {/* A long name wraps rather than losing its end. */}
-        <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "600" }} numberOfLines={2}>
-          {row.current?.label ?? "Aucun modèle"}
-        </Text>
-        {row.current?.detail ? (
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }} numberOfLines={2}>
-            {row.current.detail}
-          </Text>
-        ) : null}
-      </View>
-      <Text
-        style={{
-          color: theme.colors.foregroundMuted,
-          fontSize: 12,
-          fontVariant: ["tabular-nums"],
-          paddingRight: canCycle ? 0 : 8,
-        }}
-      >
-        {onSelect ? `${index === -1 ? "–" : index + 1} / ${count}` : "fixé"}
-      </Text>
-      {canCycle ? (
-        <StepButton theme={theme} icon="ChevronRight" label={`Modèle suivant : ${row.title}`} disabled={disabled} onPress={() => step(1)} />
-      ) : null}
+      {groups.map((group) => (
+        <View key={group.name ?? ""} style={{ gap: 2 }}>
+          {group.name ? (
+            <Text
+              style={{
+                paddingHorizontal: 10,
+                paddingTop: 8,
+                paddingBottom: 2,
+                fontSize: 11,
+                fontWeight: "700",
+                letterSpacing: 0.6,
+                textTransform: "uppercase",
+                color: theme.colors.foregroundMuted,
+              }}
+            >
+              {group.name}
+            </Text>
+          ) : null}
+          {group.options.map((option) => (
+            <MenuRow
+              key={option.id}
+              option={option}
+              selected={option.id === currentId}
+              theme={theme}
+              onSelect={onSelect}
+            />
+          ))}
+        </View>
+      ))}
     </View>
   );
 }
 
-function StepButton({
+function MenuRow({
+  option,
+  selected,
   theme,
-  icon,
-  label,
-  disabled,
-  onPress,
+  onSelect,
 }: {
+  option: ModelOption;
+  selected: boolean;
   theme: PluginTheme;
-  icon: string;
-  label: string;
-  disabled: boolean;
-  onPress(): void;
+  onSelect(option: ModelOption): void;
 }) {
+  const [hovered, setHovered] = useState(false);
   return (
     <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      disabled={disabled}
-      onPress={onPress}
-      hitSlop={6}
+      accessibilityRole="menuitem"
+      accessibilityState={{ selected, disabled: option.disabled }}
+      disabled={option.disabled}
+      onPress={() => onSelect(option)}
+      onHoverIn={() => setHovered(true)}
+      onHoverOut={() => setHovered(false)}
       style={({ pressed }) => ({
-        width: 34,
-        height: 34,
-        borderRadius: 9,
+        flexDirection: "row",
         alignItems: "center",
-        justifyContent: "center",
-        backgroundColor: pressed ? theme.colors.border : theme.colors.surface2,
+        gap: 10,
+        paddingVertical: 8,
+        paddingHorizontal: 10,
+        borderRadius: 8,
+        backgroundColor: pressed || hovered ? theme.colors.surface2 : "transparent",
+        opacity: option.disabled ? 0.45 : 1,
       })}
     >
-      <Icon name={icon} size={16} color={theme.colors.foreground} />
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text style={{ color: selected ? theme.colors.accent : theme.colors.foreground, fontSize: 14, fontWeight: selected ? "700" : "500" }}>
+          {option.label}
+        </Text>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{option.detail}</Text>
+      </View>
+      {selected ? <Icon name="Check" size={16} color={theme.colors.accent} /> : null}
     </Pressable>
   );
 }

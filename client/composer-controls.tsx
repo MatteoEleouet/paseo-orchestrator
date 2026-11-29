@@ -12,19 +12,21 @@ import { pickMode } from "../shared/modes";
 import {
   COMPOSER_TEAM_KEY,
   composerTeamOf,
-  neonSettings,
+  orchestratorSettings,
   ROLE_LABELS,
   type ComposerTeam,
   type Profile,
   type RoleChoice,
 } from "../shared/settings";
 import {
+  canRun,
   profileOption,
   thinkingChoices,
-  useAvailableProviders,
   useModels,
+  useProviders,
   useReadOnlyModes,
   useThinkingLevels,
+  type Providers,
 } from "./catalog";
 import { Button } from "./kit";
 import { THINKING_LABELS } from "./role-fields";
@@ -35,11 +37,11 @@ type MetadataValue = Parameters<PluginComposer["setMetadata"]>[0][string];
 
 const ROLE_ICONS: Record<TeamRole, string> = { implementer: "Hammer", reviewer: "ScanSearch" };
 const ROLE_SHORT: Record<TeamRole, string> = { implementer: "Code", reviewer: "Relecture" };
-/** The team role left to the repository's `.agents/neon.json` or the plugin settings. */
+/** The team role left to the repository's `.agents/orchestrator.json` or the plugin settings. */
 const TEAM_DEFAULT = {
   id: "",
   label: "Équipe par défaut",
-  detail: "celle du dépôt (.agents/neon.json) ou des réglages",
+  detail: "celle du dépôt (.agents/orchestrator.json) ou des réglages",
 };
 
 const ROLE_HINTS: Record<TeamRole, string> = {
@@ -52,13 +54,13 @@ function saveTeam(composer: PluginComposer, team: ComposerTeam | null): Promise<
 }
 
 /**
- * Turns Neon on for the agent this composer creates: the model and reasoning picked beside it become
+ * Turns orchestration on for the agent this composer creates: the model and reasoning picked beside it become
  * the planner, which runs read-only. Hidden on a running agent, whose role is set at creation.
  */
-export function NeonToggle() {
+export function OrchestrateToggle() {
   const composer = useComposer();
   const paseo = usePaseo();
-  const settings = useSettings(neonSettings);
+  const settings = useSettings(orchestratorSettings);
   const team = composerTeamOf(composer.agent.metadata);
   const provider = composer.agent.provider;
   const readOnlyMode = useReadOnlyModes(provider ? [provider] : []).get(provider ?? "");
@@ -74,7 +76,7 @@ export function NeonToggle() {
   if (composer.context === "agent") return null;
   return (
     <Toggle
-      title="Neon : ce modèle planifie, une équipe implémente et relit"
+      title="Orchestrer : ce modèle planifie, une équipe implémente et relit"
       icon="Workflow"
       value={enabled}
       disabled={settings.status !== "ready"}
@@ -88,7 +90,7 @@ export function NeonToggle() {
         if (!provider) throw new Error("Choisis d'abord le modèle qui planifiera.");
         const mode = pickMode((await paseo.providers.listModes(provider)).modes ?? [], "read");
         if (!mode) throw new Error(`${provider} n'a pas de mode lecture seule : choisis un autre modèle pour planifier.`);
-        // Both roles start on the default team, which a repository's .agents/neon.json can set.
+        // Both roles start on the default team, which a repository's .agents/orchestrator.json can set.
         await saveTeam(composer, { implementer: null, reviewer: null, previousMode: composer.agent.mode });
         await composer.setMode(mode);
       }}
@@ -97,7 +99,7 @@ export function NeonToggle() {
 }
 
 /** Wide layouts: one "Équipe" control that opens the whole team, planner included, in a dialog. */
-export function NeonTeamButton({ theme, layout }: PluginComposerItemProps) {
+export function TeamButton({ theme, layout }: PluginComposerItemProps) {
   const composer = useComposer();
   const team = composerTeamOf(composer.agent.metadata);
   const [open, setOpen] = useState(false);
@@ -105,8 +107,8 @@ export function NeonTeamButton({ theme, layout }: PluginComposerItemProps) {
   if (!team || layout.compact) return null;
   return (
     <>
-      <Action title="Équipe Neon" icon="Users" onPress={() => setOpen(true)} />
-      <Modal title="Équipe Neon" open={open} onOpenChange={setOpen}>
+      <Action title="Équipe" icon="Users" onPress={() => setOpen(true)} />
+      <Modal title="Équipe" open={open} onOpenChange={setOpen}>
         <Modal.Content>
           <Text style={{ color: theme.colors.foregroundMuted }}>Le modèle et l'effort de chaque rôle, pour cette demande.</Text>
           <ComposerTeamEditor composer={composer} team={team} theme={theme} />
@@ -128,11 +130,10 @@ function ComposerTeamEditor({
   team: ComposerTeam;
   theme: PluginComposerItemProps["theme"];
 }) {
-  const settings = useSettings(neonSettings);
+  const settings = useSettings(orchestratorSettings);
   const profiles = settings.status === "ready" ? settings.values.profiles : [];
-  const available = useAvailableProviders();
+  const providers = useProviders();
   const readOnlyModes = useReadOnlyModes([...new Set(profiles.map((profile) => profile.provider))]);
-  const runnable = (profile: Profile) => !available || available.has(profile.provider);
 
   const plannerProvider = composer.agent.provider;
   const plannerModel = composer.agent.model;
@@ -149,13 +150,14 @@ function ComposerTeamEditor({
     icon: "Map",
     access: "read",
     options: profiles
-      .filter((profile) => runnable(profile) && readOnlyModes.get(profile.provider))
-      .map((profile) => profileOption(profile, available)),
+      .filter((profile) => canRun(providers, profile.provider) && readOnlyModes.get(profile.provider))
+      .map((profile) => profileOption(profile, providers)),
     current: plannerProvider
       ? {
           id: plannerProfile?.id ?? `${plannerProvider}/${plannerModel ?? ""}`,
           label: plannerListed?.label ?? plannerProfile?.label ?? plannerModel ?? plannerProvider,
-          detail: `${plannerProvider} · ${plannerModel ?? "modèle par défaut"}`,
+          detail: plannerModel ?? "modèle par défaut",
+          group: providers.labels.get(plannerProvider) ?? plannerProvider,
         }
       : null,
     onSelect: plannerFixed
@@ -173,8 +175,8 @@ function ComposerTeamEditor({
     onLevel: (level) => composer.setThinking(level),
   };
 
-  const implementer = useTeamRow("implementer", composer, team, profiles, available);
-  const reviewer = useTeamRow("reviewer", composer, team, profiles, available);
+  const implementer = useTeamRow("implementer", composer, team, profiles, providers);
+  const reviewer = useTeamRow("reviewer", composer, team, profiles, providers);
   return <TeamEditor rows={[planner, implementer, reviewer]} theme={theme} compact={false} />;
 }
 
@@ -183,7 +185,7 @@ function useTeamRow(
   composer: PluginComposer,
   team: ComposerTeam,
   profiles: Profile[],
-  available: Set<string> | null,
+  providers: Providers,
 ): TeamRow {
   const choice = team[role];
   const profile = choice ? profiles.find((candidate) => candidate.id === choice.profile) : undefined;
@@ -198,13 +200,13 @@ function useTeamRow(
     options: [
       TEAM_DEFAULT,
       ...profiles
-        .filter((candidate) => !available || available.has(candidate.provider))
-        .map((candidate) => profileOption(candidate, available)),
+        .filter((candidate) => canRun(providers, candidate.provider))
+        .map((candidate) => profileOption(candidate, providers)),
     ],
     current: !choice
       ? TEAM_DEFAULT
       : profile
-        ? profileOption(profile, available)
+        ? profileOption(profile, providers)
         : { id: choice.profile, label: choice.profile, detail: "Profil introuvable dans les réglages" },
     // A level belongs to a model: a new profile starts from its own.
     onSelect: (option) => update(option.id === TEAM_DEFAULT.id ? null : { profile: option.id, thinking: null }),
@@ -218,7 +220,7 @@ function useTeamRow(
 
 function useCompactRole(role: TeamRole) {
   const composer = useComposer();
-  const settings = useSettings(neonSettings);
+  const settings = useSettings(orchestratorSettings);
   const team = composerTeamOf(composer.agent.metadata);
   const profiles = settings.status === "ready" ? settings.values.profiles : [];
   const choice = team?.[role] ?? null;
@@ -244,7 +246,7 @@ function CompactProfileSelect({ role, layout }: { role: TeamRole; layout: Plugin
   }
   return (
     <Select
-      title={`${ROLE_LABELS[role]} Neon`}
+      title={ROLE_LABELS[role]}
       icon={ROLE_ICONS[role]}
       value={choice?.profile ?? TEAM_DEFAULT.id}
       options={options}

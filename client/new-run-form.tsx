@@ -12,8 +12,8 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Text, View } from "react-native";
 import { getTeam, startRun } from "../shared/run";
-import { neonSettings, ROLE_LABELS, type Profile, type Role, type RoleChoice } from "../shared/settings";
-import { profileOption, useAvailableProviders, useReadOnlyModes, useThinkingLevels } from "./catalog";
+import { orchestratorSettings, ROLE_LABELS, type Profile, type Role, type RoleChoice } from "../shared/settings";
+import { canRun, profileOption, useProviders, useReadOnlyModes, useThinkingLevels, type Providers } from "./catalog";
 import { Button } from "./kit";
 import { TeamEditor, type TeamRow } from "./team-editor";
 
@@ -26,7 +26,7 @@ const ROLE_HINTS: Record<Role, string> = {
 
 /** Starts a run; the role pickers replace the team's profiles and reasoning levels for this run only. */
 export function NewRunForm({ theme, workspaceId, compact }: { theme: PluginTheme; workspaceId: string; compact: boolean }) {
-  const settings = useSettings(neonSettings);
+  const settings = useSettings(orchestratorSettings);
   const readTeam = useRpc(getTeam);
   const start = useRpc(startRun);
   const toast = useToast();
@@ -36,24 +36,24 @@ export function NewRunForm({ theme, workspaceId, compact }: { theme: PluginTheme
   // The host settings revision keys the query, so a change in the settings screen refreshes the team.
   const revision = settings.status === "ready" ? settings.revision : null;
   const team = useQuery({
-    queryKey: ["neon", "team", workspaceId, revision],
+    queryKey: ["orchestrator", "team", workspaceId, revision],
     queryFn: () => readTeam({ workspaceId }),
   });
   const launch = useMutation({
     mutationFn: start,
     onSuccess: (_result, submitted) => {
       setRequest("");
-      toast.show(submitted.planOnly ? "Neon conçoit le plan" : "Neon a démarré", { variant: "success" });
+      toast.show(submitted.planOnly ? "Le planificateur conçoit le plan" : "Exécution lancée", { variant: "success" });
     },
     onError: (error) => toast.error(error instanceof Error ? error.message : String(error)),
   });
 
   const profiles = team.data?.profiles ?? [];
-  const available = useAvailableProviders();
+  const providers = useProviders();
   const readOnlyModes = useReadOnlyModes([...new Set(profiles.map((profile) => profile.provider))]);
   const rowInput = (role: Role) => ({
     profiles,
-    available,
+    providers,
     readOnly: role === "implementer" ? null : readOnlyModes,
     choice: choices[role] ?? (team.data ? { profile: team.data.roles[role], thinking: team.data.thinking[role] ?? null } : null),
     onChange: (choice: RoleChoice) => setChoices((current) => ({ ...current, [role]: choice })),
@@ -68,7 +68,7 @@ export function NewRunForm({ theme, workspaceId, compact }: { theme: PluginTheme
     return <Text style={{ color: theme.colors.statusDanger }}>{team.error.message}</Text>;
   }
   if (!team.data) {
-    return <Text style={{ color: theme.colors.foregroundMuted }}>Chargement de l'équipe Neon…</Text>;
+    return <Text style={{ color: theme.colors.foregroundMuted }}>Chargement de l'équipe…</Text>;
   }
   const { repoConfigPath } = team.data;
 
@@ -84,9 +84,9 @@ export function NewRunForm({ theme, workspaceId, compact }: { theme: PluginTheme
               multiline
               value={request}
               onChangeText={setRequest}
-              placeholder="Ce que Neon doit concevoir et faire implémenter"
+              placeholder="Ce que l'équipe doit concevoir et implémenter"
               placeholderTextColor={theme.colors.foregroundMuted}
-              accessibilityLabel="Demande pour Neon"
+              accessibilityLabel="Demande"
               style={{
                 minHeight: 88,
                 padding: 10,
@@ -103,7 +103,7 @@ export function NewRunForm({ theme, workspaceId, compact }: { theme: PluginTheme
       <TeamEditor rows={rows} theme={theme} compact={compact} />
       <Button
         theme={theme}
-        label={launch.isPending ? "Démarrage…" : "Lancer Neon"}
+        label={launch.isPending ? "Démarrage…" : "Lancer"}
         disabled={request.trim() === "" || launch.isPending}
         onPress={() => launch.mutate({ workspaceId, request, planOnly, roles: choices })}
       />
@@ -111,18 +111,18 @@ export function NewRunForm({ theme, workspaceId, compact }: { theme: PluginTheme
   );
 }
 
-/** One role of the run form: profiles cycle with ◂ ▸, the slider sets this run's reasoning level. */
+/** One role of the run form: the menu picks the profile, the slider sets this run's reasoning level. */
 function useRoleRow(
   role: Role,
   {
     profiles,
-    available,
+    providers,
     readOnly,
     choice,
     onChange,
   }: {
     profiles: Profile[];
-    available: Set<string> | null;
+    providers: Providers;
     /** For the planner and the reviewer: providers' read-only modes, since only those can fill the role. */
     readOnly: Map<string, string | null> | null;
     choice: RoleChoice | null;
@@ -132,15 +132,15 @@ function useRoleRow(
   const profile = profiles.find((candidate) => candidate.id === choice?.profile);
   const levels = useThinkingLevels(profile?.provider, profile?.model);
   const fits = (candidate: Profile) =>
-    (!available || available.has(candidate.provider)) && (!readOnly || Boolean(readOnly.get(candidate.provider)));
+    canRun(providers, candidate.provider) && (!readOnly || Boolean(readOnly.get(candidate.provider)));
   return {
     key: role,
     title: ROLE_LABELS[role],
     hint: ROLE_HINTS[role],
     icon: ROLE_ICONS[role],
     access: role === "implementer" ? "write" : "read",
-    options: profiles.filter(fits).map((candidate) => profileOption(candidate, available)),
-    current: profile ? profileOption(profile, available) : null,
+    options: profiles.filter(fits).map((candidate) => profileOption(candidate, providers)),
+    current: profile ? profileOption(profile, providers) : null,
     // A level belongs to a model: a new profile starts from its own.
     onSelect: (option) => onChange({ profile: option.id, thinking: null }),
     levels,

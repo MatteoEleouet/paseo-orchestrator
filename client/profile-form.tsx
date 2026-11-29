@@ -12,7 +12,7 @@ import { useRef, useState } from "react";
 import type { Profile } from "../shared/settings";
 
 const DEFAULT_OPTION = { label: "Par défaut", value: "" };
-const AUTO_MODE_OPTION = { label: "Choisi par Neon", value: "" };
+const AUTO_MODE_OPTION = { label: "Choisi automatiquement", value: "" };
 
 /** Builds a profile from what the host's providers actually offer: models, reasoning levels, modes. */
 export function ProfileForm({ existingIds, onAdd }: { existingIds: ReadonlySet<string>; onAdd(profile: Profile): void }) {
@@ -26,16 +26,16 @@ export function ProfileForm({ existingIds, onAdd }: { existingIds: ReadonlySet<s
   const [label, setLabel] = useState("");
 
   const providers = useQuery({
-    queryKey: ["neon", "providers"],
+    queryKey: ["orchestrator", "providers"],
     queryFn: async () => (await paseo.providers.listAvailable()).providers.filter((entry) => entry.available),
   });
   const models = useQuery({
-    queryKey: ["neon", "models", provider],
+    queryKey: ["orchestrator", "models", provider],
     enabled: provider !== "",
     queryFn: async () => (await paseo.providers.listModels(provider)).models ?? [],
   });
   const modes = useQuery({
-    queryKey: ["neon", "modes", provider],
+    queryKey: ["orchestrator", "modes", provider],
     enabled: provider !== "",
     queryFn: async () => (await paseo.providers.listModes(provider)).modes ?? [],
   });
@@ -69,7 +69,7 @@ export function ProfileForm({ existingIds, onAdd }: { existingIds: ReadonlySet<s
   return (
     <SettingsSection
       title="Ajouter un profil"
-      info="Laisse les modes sur « Choisi par Neon » : il prend le mode plan pour le planificateur et le relecteur, et un mode auto relu pour l'implémenteur."
+      info="Laisse les modes sur « Choisi automatiquement » : il prend le mode plan pour le planificateur et le relecteur, et un mode auto relu pour l'implémenteur."
     >
       <SettingsCard>
         <SettingsSelect

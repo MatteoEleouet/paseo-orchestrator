@@ -20,7 +20,7 @@ function useRecentRuns(): Run[] {
 }
 
 /** Sidebar row; its badge counts runs waiting on you, or else the runs in progress. */
-export function NeonSidebarItem({ theme, currentScreen, openScreen }: PluginSidebarItemProps) {
+export function RunsSidebarItem({ theme, currentScreen, openScreen }: PluginSidebarItemProps) {
   const runs = useRecentRuns();
   const waiting = runs.filter(needsAttention).length;
   const running = runs.filter((run) => run.status === "planning" || run.status === "running").length;
@@ -50,15 +50,15 @@ export function RecentRunsScreen({ theme, layout, navigation }: PluginScreenProp
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <Icon name="Workflow" size={20} color={theme.colors.accent} />
-        <Text style={{ color: theme.colors.foreground, fontSize: layout.compact ? 20 : 24, fontWeight: "700" }}>Neon</Text>
+        <Text style={{ color: theme.colors.foreground, fontSize: layout.compact ? 20 : 24, fontWeight: "700" }}>Orchestrateur</Text>
       </View>
       <Text style={{ color: theme.colors.foregroundMuted }}>
         Exécutions en cours et de la dernière journée, tous dépôts confondus. L'historique complet d'un dépôt est dans son
-        panneau Neon.
+        panneau Orchestrateur.
       </Text>
       {runs.length === 0 ? (
         <Text style={{ color: theme.colors.foregroundMuted }}>
-          Aucune exécution récente. Lance /neon dans un espace de travail.
+          Aucune exécution récente. Lance /orchestrer dans un espace de travail.
         </Text>
       ) : null}
       {runs.map((run) => (

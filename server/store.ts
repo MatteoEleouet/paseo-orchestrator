@@ -5,7 +5,7 @@ import { RunSchema, TERMINAL_RUN_STATUSES, type Run } from "../shared/run";
 type Listener = (run: Run) => void;
 
 /**
- * Runs live in memory and in `<git common dir>/neon/runs/<id>.json`, so every worktree of a
+ * Runs live in memory and in `<git common dir>/orchestrator/runs/<id>.json`, so every worktree of a
  * repository sees the same history and nothing reaches a working tree.
  */
 export class RunStore {
@@ -36,7 +36,7 @@ export class RunStore {
 
   get(runId: string): Run {
     const run = this.runs.get(runId);
-    if (!run) throw new Error(`Exécution Neon inconnue : ${runId}`);
+    if (!run) throw new Error(`Exécution inconnue : ${runId}`);
     return run;
   }
 
@@ -67,7 +67,7 @@ export class RunStore {
 }
 
 function runsDir(gitDir: string): string {
-  return join(gitDir, "neon", "runs");
+  return join(gitDir, "orchestrator", "runs");
 }
 
 /** One unreadable file must not hide the rest of the history. */

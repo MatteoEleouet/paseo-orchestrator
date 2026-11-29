@@ -21,7 +21,7 @@ const PLAN_SHAPE = `{
   "outOfScope": ["ce qu'il ne faut pas toucher"]
 }`;
 
-/** Plan modes push some providers to write a plan file and ask to leave plan mode; Neon only needs the answer. */
+/** Plan modes push some providers to write a plan file and ask to leave plan mode; the orchestrator only needs the answer. */
 const READ_ONLY_ANSWER =
   "N'écris aucun fichier, pas même un fichier de plan, et ne demande pas à quitter le mode plan : donne ta réponse directement dans ce message.";
 
@@ -38,10 +38,10 @@ const TEAM_CONTEXT =
 const PLANNING_RULES = `Lis le code nécessaire. Ne modifie aucun fichier. Respecte les règles du dépôt (AGENTS.md, CLAUDE.md, GEMINI.md s'ils existent).
 Découpe en petites tâches. Deux tâches sans lien de dépendance ne doivent jamais modifier les mêmes fichiers, car elles tournent en même temps. Pour chaque tâche, donne les fichiers exacts, des consignes autonomes et une commande de vérification. Chemins relatifs à la racine du dépôt.`;
 
-/** The tool a composer planner calls to hand its plan to Neon. */
-export const PROPOSE_PLAN_TOOL = "neon_proposer_plan";
+/** The tool a composer planner calls to hand its plan over. */
+export const PROPOSE_PLAN_TOOL = "proposer_plan";
 
-export const PROPOSE_PLAN_DESCRIPTION = `Neon : soumet ton plan d'implémentation, complet. ${TEAM_CONTEXT} Deux tâches sans lien de dépendance ne doivent pas modifier les mêmes fichiers. Chaque appel remplace le plan précédent qui n'a pas encore été lancé.`;
+export const PROPOSE_PLAN_DESCRIPTION = `Soumet ton plan d'implémentation, complet. ${TEAM_CONTEXT} Deux tâches sans lien de dépendance ne doivent pas modifier les mêmes fichiers. Chaque appel remplace le plan précédent qui n'a pas encore été lancé.`;
 
 export function plannerPrompt(request: string): string {
   return `Tu es l'architecte. ${TEAM_CONTEXT}
@@ -60,10 +60,10 @@ ${PLAN_SHAPE}`;
 }
 
 /**
- * Standing instructions of an agent the user started from the composer with Neon turned on. The
+ * Standing instructions of an agent the user started from the composer with orchestration turned on. The
  * conversation stays open: the planner may ask questions first, and each new plan replaces the last.
  */
-export const ORCHESTRATOR_INSTRUCTIONS = `Tu es l'orchestrateur Neon de cette conversation : tu ne codes pas toi-même, tu conçois le plan. ${TEAM_CONTEXT}
+export const ORCHESTRATOR_INSTRUCTIONS = `Tu es l'orchestrateur de cette conversation : tu ne codes pas toi-même, tu conçois le plan. ${TEAM_CONTEXT}
 
 ${PLANNING_RULES}
 Si la demande est ambiguë, pose tes questions à l'utilisateur et attends ses réponses avant de planifier.
@@ -72,17 +72,17 @@ N'écris aucun fichier, pas même un fichier de plan, et ne demande pas à quitt
 Quand le plan est prêt, appelle l'outil ${PROPOSE_PLAN_TOOL} avec le plan complet. Si tu n'as pas cet outil, donne le plan dans un bloc de code json de cette forme :
 ${PLAN_SHAPE}
 
-L'utilisateur lance l'implémentation depuis la carte Neon qui apparaît sous ton plan, ou te demande des changements : propose alors le plan complet corrigé, qui remplace le précédent. Ne commence jamais l'implémentation toi-même.`;
+L'utilisateur lance l'implémentation depuis la carte d'exécution qui apparaît sous ton plan, ou te demande des changements : propose alors le plan complet corrigé, qui remplace le précédent. Ne commence jamais l'implémentation toi-même.`;
 
 /** Sent once to a composer planner whose first turn ended without a plan, for providers that drop system instructions. */
-export const ORCHESTRATOR_REMINDER = `Neon : rappel de ton rôle dans cette conversation.
+export const ORCHESTRATOR_REMINDER = `Rappel de ton rôle dans cette conversation.
 
 ${ORCHESTRATOR_INSTRUCTIONS}
 
 S'il te manque une information, pose ta question à l'utilisateur en une phrase et attends sa réponse ; sinon, propose le plan maintenant.`;
 
 export function planReceivedMessage(taskCount: number): string {
-  return `Plan enregistré par Neon : ${taskCount} tâche(s). L'utilisateur le lance depuis la carte Neon, ou te demande des changements ; propose alors le plan complet corrigé. Ne commence pas l'implémentation toi-même.`;
+  return `Plan enregistré : ${taskCount} tâche(s). L'utilisateur le lance depuis la carte d'exécution, ou te demande des changements ; propose alors le plan complet corrigé. Ne commence pas l'implémentation toi-même.`;
 }
 
 export function jsonCorrectionPrompt(error: string): string {
@@ -102,7 +102,7 @@ ${task.instructions}
 
 Vérification : lance \`${task.verify}\` et corrige jusqu'à ce qu'elle passe.
 ${bulletSection("Hors périmètre", plan.outOfScope)}
-Ne commit pas : Neon s'en charge après la relecture. Termine par un résumé court : fichiers changés et résultat de la vérification.`;
+Ne commit pas : l'orchestrateur s'en charge après la relecture. Termine par un résumé court : fichiers changés et résultat de la vérification.`;
 }
 
 export function reviewerPrompt(plan: Plan, task: PlanTask, stat: string, diff: string): string {

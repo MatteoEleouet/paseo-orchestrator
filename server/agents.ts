@@ -23,14 +23,14 @@ export function agentConfig(profile: Profile, role: Role) {
 export interface TurnOptions {
   timeoutMs: number;
   signal: AbortSignal;
-  /** Read-only roles never need a permission: Neon refuses their requests instead of waiting. */
+  /** Read-only roles never need a permission: the orchestrator refuses their requests instead of waiting. */
   access: Access;
   /** Called when a writing role starts and stops waiting on someone's answer in Paseo. */
   onPermission(waiting: boolean): Promise<void>;
 }
 
 const READ_ONLY_DENIAL =
-  "Tu es en lecture seule pour Neon : ne modifie rien et réponds directement avec le bloc json demandé.";
+  "Tu es en lecture seule : ne modifie rien et réponds directement avec le bloc json demandé.";
 
 /**
  * Waits for a turn to end, or for the run to be cancelled. A permission request does not end a turn:

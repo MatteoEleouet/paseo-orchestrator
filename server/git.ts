@@ -21,18 +21,18 @@ export function commonDir(dir: string): Promise<string> {
 
 export async function currentBranch(dir: string): Promise<string> {
   const branch = await git(dir, ["rev-parse", "--abbrev-ref", "HEAD"]);
-  if (branch === "HEAD") throw new Error("Neon a besoin d'une branche : le dépôt est en HEAD détaché.");
+  if (branch === "HEAD") throw new Error("L'orchestrateur a besoin d'une branche : le dépôt est en HEAD détaché.");
   return branch;
 }
 
-/** Neon commits each task; checking the identity up front avoids failing after every review round. */
+/** The orchestrator commits each task; checking the identity up front avoids failing after every review round. */
 export async function requireIdentity(dir: string): Promise<void> {
   const [name, email] = await Promise.all([
     git(dir, ["config", "user.name"]).catch(() => ""),
     git(dir, ["config", "user.email"]).catch(() => ""),
   ]);
   if (!name || !email) {
-    throw new Error("Neon commite chaque tâche : configure git user.name et user.email pour ce dépôt.");
+    throw new Error("L'orchestrateur commite chaque tâche : configure git user.name et user.email pour ce dépôt.");
   }
 }
 

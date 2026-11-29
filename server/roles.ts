@@ -8,7 +8,7 @@ import {
   ROLE_LABELS,
   ROLES,
   withRepoConfig,
-  type NeonSettings,
+  type OrchestratorSettings,
   type Profile,
   type Role,
   type RoleChoice,
@@ -16,13 +16,13 @@ import {
 import type { PaseoApi } from "./agents";
 
 export interface EffectiveSettings {
-  settings: NeonSettings;
+  settings: OrchestratorSettings;
   /** Absolute path of the repository's team file, when it has one. */
   repoConfigPath: string | null;
 }
 
-/** Host settings with the repository's `.agents/neon.json` on top, when the repository has one. */
-export async function effectiveSettings(host: NeonSettings, repoDir: string): Promise<EffectiveSettings> {
+/** Host settings with the repository's `.agents/orchestrator.json` on top, when the repository has one. */
+export async function effectiveSettings(host: OrchestratorSettings, repoDir: string): Promise<EffectiveSettings> {
   const path = join(repoDir, REPO_CONFIG_PATH);
   let text: string;
   try {
@@ -48,7 +48,7 @@ export async function effectiveSettings(host: NeonSettings, repoDir: string): Pr
  * Picks each role's profile and reasoning level. A choice made for this run wins whole: its level,
  * or the profile's own when it has none. Otherwise the settings' role and level apply.
  */
-export function selectRoles(settings: NeonSettings, choices: Partial<Record<Role, RoleChoice>>): Record<Role, Profile> {
+export function selectRoles(settings: OrchestratorSettings, choices: Partial<Record<Role, RoleChoice>>): Record<Role, Profile> {
   const selected = {} as Record<Role, Profile>;
   for (const role of ROLES) {
     const choice = choices[role];
@@ -110,7 +110,7 @@ export async function prepareRoles(
 /** The read-only mode a provider offers, which an orchestrating agent must run in. */
 export async function readOnlyModeOf(paseo: PaseoApi, provider: string): Promise<string> {
   const mode = pickMode((await paseo.providers.listModes(provider)).modes ?? [], "read");
-  if (!mode) throw new Error(`Neon : ${provider} n'a pas de mode lecture seule, il ne peut pas orchestrer. Choisis un autre modèle.`);
+  if (!mode) throw new Error(`${provider} n'a pas de mode lecture seule : il ne peut ni planifier ni relire. Choisis un autre modèle.`);
   return mode;
 }
 

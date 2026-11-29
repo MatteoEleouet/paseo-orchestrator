@@ -39,7 +39,7 @@ export const TaskStateSchema = z.object({
   /** Correction rounds already sent to the implementer. */
   round: z.number().int(),
   waitingPermission: z.boolean(),
-  /** The task's live worktree workspace: null before it exists and once Neon archived it. */
+  /** The task's live worktree workspace: null before it exists and once the orchestrator archived it. */
   workspaceId: z.string().nullable(),
   branch: z.string().nullable(),
   implementerAgentId: z.string().nullable(),
@@ -60,10 +60,10 @@ export const RunSchema = z.object({
   request: z.string(),
   planOnly: z.boolean(),
   /**
-   * `neon`: Neon created the planner (slash command, panel). `composer`: the planner is an agent the
-   * user started from the composer with Neon turned on; its plans become runs, it is never archived.
+   * `orchestrator`: the plugin created the planner (slash command, panel). `composer`: the planner is an agent the
+   * user started from the composer with orchestration turned on; its plans become runs, it is never archived.
    */
-  origin: z.enum(["neon", "composer"]).default("neon"),
+  origin: z.enum(["orchestrator", "composer"]).default("orchestrator"),
   status: RunStatusSchema,
   /** Profiles frozen when the run started, so a plan approved later runs with the same roles. */
   roles: z.object({ planner: ProfileSchema, implementer: ProfileSchema, reviewer: ProfileSchema }),
@@ -89,7 +89,7 @@ export function needsAttention(run: Run): boolean {
 }
 
 export const startRun = defineRpc({
-  name: "neon.run.start",
+  name: "orchestrator.run.start",
   input: z.object({
     workspaceId: z.string(),
     request: z.string().trim().min(1),
@@ -107,27 +107,27 @@ export const startRun = defineRpc({
 const RunRefSchema = z.object({ runId: z.string(), workspaceId: z.string().optional() });
 
 export const approveRun = defineRpc({
-  name: "neon.run.approve",
+  name: "orchestrator.run.approve",
   input: RunRefSchema,
   output: z.object({ runId: z.string() }),
 });
 
 export const cancelRun = defineRpc({
-  name: "neon.run.cancel",
+  name: "orchestrator.run.cancel",
   input: RunRefSchema,
   output: z.object({ runId: z.string() }),
 });
 
 /** Archives the workspaces a finished run left behind; its branches stay. */
 export const cleanupRun = defineRpc({
-  name: "neon.run.cleanup",
+  name: "orchestrator.run.cleanup",
   input: RunRefSchema,
   output: z.object({ runId: z.string(), archived: z.number().int() }),
 });
 
 /** The team a run in this workspace would get: host settings plus the repository's team file. */
 export const getTeam = defineRpc({
-  name: "neon.team.get",
+  name: "orchestrator.team.get",
   input: z.object({ workspaceId: z.string() }),
   output: z.object({
     profiles: z.array(ProfileSchema),
@@ -138,25 +138,25 @@ export const getTeam = defineRpc({
 });
 
 /**
- * Applies the team the composer's Neon controls now hold on a planner agent to its plan waiting for
+ * Applies the team the composer's controls now hold on a planner agent to its plan waiting for
  * approval, so the card shows the team that will run.
  */
 export const syncComposerTeam = defineRpc({
-  name: "neon.team.sync",
+  name: "orchestrator.team.sync",
   input: z.object({ agentId: z.string() }),
   output: z.object({ runId: z.string().nullable() }),
 });
 
 /** Streams every run of the repository that owns the workspace, newest first. */
 export const watchRuns = defineSubscription({
-  name: "neon.runs.watch",
+  name: "orchestrator.runs.watch",
   input: z.object({ workspaceId: z.string() }),
   event: z.object({ runs: z.array(RunSchema) }),
 });
 
 /** Streams active runs and the ones finished in the last day, across the repositories the daemon has seen. */
 export const watchRecentRuns = defineSubscription({
-  name: "neon.runs.recent",
+  name: "orchestrator.runs.recent",
   input: z.object({}),
   event: z.object({ runs: z.array(RunSchema) }),
 });
@@ -166,7 +166,7 @@ export const RunCardSchema = z.object({
   /** Absent on cards written before the card had actions. */
   runId: z.string().optional(),
   workspaceId: z.string().optional(),
-  origin: z.enum(["neon", "composer"]).optional(),
+  origin: z.enum(["orchestrator", "composer"]).optional(),
   request: z.string(),
   status: RunStatusSchema,
   roles: z.object({ planner: z.string(), implementer: z.string(), reviewer: z.string() }),
@@ -178,7 +178,7 @@ export const RunCardSchema = z.object({
   error: z.string().nullable(),
 });
 export type RunCard = z.infer<typeof RunCardSchema>;
-export const RUN_CARD_KIND = "neon-run";
+export const RUN_CARD_KIND = "orchestrator-run";
 export const RUN_CARD_VERSION = 1;
 
 export function toRunCard(run: Run): RunCard {

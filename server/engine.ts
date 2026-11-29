@@ -15,10 +15,10 @@ import {
 } from "../shared/run";
 import {
   composerTeamOf,
-  neonSettings,
+  orchestratorSettings,
   ROLE_ACCESS,
   type ComposerTeam,
-  type NeonSettings,
+  type OrchestratorSettings,
   type Profile,
   type Role,
 } from "../shared/settings";
@@ -84,7 +84,7 @@ export class Engine {
   private readonly proposals = new Map<string, Promise<unknown>>();
 
   constructor(
-    private readonly settings: PluginSettings<typeof neonSettings.schema>,
+    private readonly settings: PluginSettings<typeof orchestratorSettings.schema>,
     private readonly store: RunStore,
   ) {}
 
@@ -116,7 +116,7 @@ export class Engine {
       gitDir,
       request: input.request,
       planOnly: input.planOnly,
-      origin: "neon",
+      origin: "orchestrator",
       status: "planning",
       roles,
       plannerAgentId: null,
@@ -300,10 +300,10 @@ export class Engine {
       });
   }
 
-  private async plan(run: Run, paseo: PaseoApi, settings: NeonSettings): Promise<void> {
+  private async plan(run: Run, paseo: PaseoApi, settings: OrchestratorSettings): Promise<void> {
     const planner = await paseo.workspaces.ref(run.workspaceId).agents.create({
       config: agentConfig(run.roles.planner, "planner"),
-      title: `Neon · ${shorten(run.request, 60)}`,
+      title: `Plan · ${shorten(run.request, 60)}`,
       prompt: plannerPrompt(run.request),
       labels: labels(run, "planner"),
     });
@@ -329,10 +329,10 @@ export class Engine {
   }
 
   private async execute(run: Run, paseo: PaseoApi, limits: Limits): Promise<void> {
-    const branch = `neon/${slugify(run.request)}-${run.id.slice(0, 6)}`;
+    const branch = `orchestrator/${slugify(run.request)}-${run.id.slice(0, 6)}`;
     const integration = await paseo.workspaces.create({
       source: { kind: "worktree", cwd: run.repoDir, action: "branch-off", refName: run.baseRef, branchName: branch },
-      title: `Neon · ${shorten(run.request, 40)}`,
+      title: `Intégration · ${shorten(run.request, 40)}`,
     });
     run.integration = { workspaceId: integration.id, branch, directory: await directoryOf(integration) };
     await this.save(run, paseo);
@@ -391,7 +391,7 @@ export class Engine {
 
     const workspace = await paseo.workspaces.create({
       source: { kind: "worktree", cwd: run.repoDir, action: "branch-off", refName: integration.branch, branchName: branch },
-      title: `Neon · ${shorten(task.title, 50)}`,
+      title: `Tâche · ${shorten(task.title, 50)}`,
     });
     task.workspaceId = workspace.id;
     task.branch = branch;
@@ -408,7 +408,7 @@ export class Engine {
       },
     };
     const implementer = await this.createWorker(run, workspace, "implementer", {
-      title: `Neon · ${task.id} · implémentation`,
+      title: `${task.id} · implémentation`,
       prompt: implementerPrompt(plan, planTask),
     });
     task.implementerAgentId = implementer.id;
@@ -432,9 +432,9 @@ export class Engine {
     this.checkpoint(run);
     task.status = "merging";
     await this.save(run, paseo);
-    await commitReviewed(directory, `neon: ${task.title}`);
+    await commitReviewed(directory, `orchestrator: ${task.title}`);
     await this.serialMerge(run.id, () =>
-      mergeBranch(integration.directory, branch, `Merge ${branch} (neon: ${task.title})`),
+      mergeBranch(integration.directory, branch, `Merge ${branch} (orchestrator: ${task.title})`),
     );
     task.status = "done";
     await this.save(run, paseo);
@@ -457,7 +457,7 @@ export class Engine {
       throw new Error(`Le diff dépasse ${MAX_DIFF_CHARS} caractères : découpe cette tâche pour qu'elle reste relisible.`);
     }
     const reviewer = await this.createWorker(run, workspace, "reviewer", {
-      title: `Neon · ${task.id} · relecture ${task.round + 1}`,
+      title: `${task.id} · relecture ${task.round + 1}`,
       prompt: reviewerPrompt(requirePlan(run), planTask, stat, diff),
     });
     task.reviewerAgentIds.push(reviewer.id);
@@ -558,12 +558,12 @@ export class Engine {
         version: RUN_CARD_VERSION,
         data: toRunCard(run),
       })
-      .catch((error: unknown) => console.error("Neon: timeline card update failed", errorMessage(error)));
+      .catch((error: unknown) => console.error("Orchestrator: timeline card update failed", errorMessage(error)));
   }
 
   /** A failed write must not fail a task: the state stays in memory and the next save retries. */
   private async persist(run: Run): Promise<void> {
-    await this.store.save(run).catch((error: unknown) => console.error("Neon: saving run failed", errorMessage(error)));
+    await this.store.save(run).catch((error: unknown) => console.error("Orchestrator: saving run failed", errorMessage(error)));
   }
 
   /** Stops the run's own flow once it has been cancelled. */
@@ -581,9 +581,9 @@ export class Engine {
     return active;
   }
 
-  private async readSettings(): Promise<NeonSettings> {
+  private async readSettings(): Promise<OrchestratorSettings> {
     const state = await this.settings.read();
-    if (state.status !== "ready") throw new Error(`Réglages Neon invalides : ${state.error}`);
+    if (state.status !== "ready") throw new Error(`Réglages de l'orchestrateur invalides : ${state.error}`);
     return state.values;
   }
 }
@@ -593,13 +593,13 @@ function archiveWorkspace(paseo: PaseoApi, workspaceId: string): Promise<boolean
   return paseo.workspaces.archive(workspaceId).then(
     (result) => result.error === null,
     (error: unknown) => {
-      console.error(`Neon: archiving ${workspaceId} failed`, errorMessage(error));
+      console.error(`Orchestrator: archiving ${workspaceId} failed`, errorMessage(error));
       return false;
     },
   );
 }
 
-/** A composer planner as Neon needs it: where it works, the model it runs, the team it was given. */
+/** A composer planner as the orchestrator needs it: where it works, the model it runs, the team it was given. */
 interface PlannerSnapshot {
   id: string;
   workspaceId: string;
@@ -614,10 +614,10 @@ async function plannerSnapshot(paseo: PaseoApi, agentId: string): Promise<Planne
   const agent = paseo.agents.ref(agentId);
   await agent.refresh();
   const snapshot = agent.current();
-  if (!snapshot) throw new Error("Neon ne trouve plus l'agent planificateur.");
-  if (!snapshot.workspaceId) throw new Error("Neon : le planificateur n'appartient à aucun espace de travail.");
+  if (!snapshot) throw new Error("L'agent planificateur est introuvable.");
+  if (!snapshot.workspaceId) throw new Error("Le planificateur n'appartient à aucun espace de travail.");
   const team = composerTeamOf(snapshot.metadata);
-  if (!team) throw new Error("Neon n'est pas activé sur cet agent.");
+  if (!team) throw new Error("L'orchestration n'est pas activée sur cet agent.");
   return {
     id: snapshot.id,
     workspaceId: snapshot.workspaceId,
@@ -629,10 +629,10 @@ async function plannerSnapshot(paseo: PaseoApi, agentId: string): Promise<Planne
   };
 }
 
-/** The planner as the composer configured it, and the team its Neon controls picked. */
+/** The planner as the composer configured it, and the team its composer controls picked. */
 async function composerRoles(
   paseo: PaseoApi,
-  settings: NeonSettings,
+  settings: OrchestratorSettings,
   planner: PlannerSnapshot,
 ): Promise<Record<Role, Profile>> {
   // A role left on default follows the repository's team, or the plugin settings.
@@ -683,7 +683,7 @@ async function newRun(
     error: null,
     notes: [
       ...fields.notes,
-      ...(dirty ? ["Les changements non commités de l'espace de travail ne sont pas inclus : Neon part du dernier commit."] : []),
+      ...(dirty ? ["Les changements non commités de l'espace de travail ne sont pas inclus : l'exécution part du dernier commit."] : []),
     ],
     cleanedAt: null,
     createdAt: now,
@@ -714,7 +714,7 @@ function initialTask(task: PlanTask): TaskState {
   };
 }
 
-function limitsOf(settings: NeonSettings): Limits {
+function limitsOf(settings: OrchestratorSettings): Limits {
   return {
     parallel: settings.parallel,
     fixRounds: settings.fixRounds,
@@ -735,7 +735,7 @@ async function directoryOf(workspace: WorkspaceHandle): Promise<string> {
 }
 
 function labels(run: Run, role: Role): Record<string, string> {
-  return { "neon.run": run.id, "neon.role": role };
+  return { "orchestrator.run": run.id, "orchestrator.role": role };
 }
 
 function minutes(value: number): number {

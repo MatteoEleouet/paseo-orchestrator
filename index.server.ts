@@ -10,14 +10,14 @@ import {
   watchRuns,
   type Run,
 } from "./shared/run";
-import { neonSettings } from "./shared/settings";
+import { orchestratorSettings } from "./shared/settings";
 import { registerComposerPlanner } from "./server/composer";
 import { Engine } from "./server/engine";
 import { RunStore } from "./server/store";
 
 export default function contribute(server: PluginServerContext) {
   const store = new RunStore();
-  const engine = new Engine(server.registerSettings(neonSettings), store);
+  const engine = new Engine(server.registerSettings(orchestratorSettings), store);
 
   registerComposerPlanner(server, engine);
 

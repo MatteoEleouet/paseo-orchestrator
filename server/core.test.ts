@@ -7,9 +7,9 @@ import {
   composerTeamOf,
   DEFAULT_PROFILES,
   migrateSettings,
-  neonSettings,
+  orchestratorSettings,
   withRepoConfig,
-  type NeonSettings,
+  type OrchestratorSettings,
   type Profile,
 } from "../shared/settings";
 import { isBlocking, parseVerdict } from "../shared/verdict";
@@ -137,7 +137,7 @@ describe("pickMode", () => {
   });
 });
 
-const hostSettings = (patch: Partial<NeonSettings> = {}): NeonSettings => ({ ...neonSettings.schema.parse({}), ...patch });
+const hostSettings = (patch: Partial<OrchestratorSettings> = {}): OrchestratorSettings => ({ ...orchestratorSettings.schema.parse({}), ...patch });
 
 describe("withRepoConfig", () => {
   it("lets the repository replace profiles by id, add profiles and override roles and limits", () => {
@@ -207,8 +207,8 @@ describe("migrateSettings", () => {
 });
 
 describe("composerTeamOf", () => {
-  it("reads the team the composer's Neon controls wrote, with defaults", () => {
-    const team = composerTeamOf({ "neon.team": { implementer: { profile: "glm" }, reviewer: { profile: "hy4", thinking: "max" } } });
+  it("reads the team the composer's controls wrote, with defaults", () => {
+    const team = composerTeamOf({ "orchestrator.team": { implementer: { profile: "glm" }, reviewer: { profile: "hy4", thinking: "max" } } });
     assert.deepEqual(team, {
       implementer: { profile: "glm", thinking: null },
       reviewer: { profile: "hy4", thinking: "max" },
@@ -217,12 +217,12 @@ describe("composerTeamOf", () => {
   });
 
   it("leaves a role nobody picked to the default team", () => {
-    assert.deepEqual(composerTeamOf({ "neon.team": {} }), { implementer: null, reviewer: null, previousMode: null });
+    assert.deepEqual(composerTeamOf({ "orchestrator.team": {} }), { implementer: null, reviewer: null, previousMode: null });
   });
 
-  it("ignores agents without a Neon team", () => {
+  it("ignores agents without a composer team", () => {
     assert.equal(composerTeamOf({}), null);
-    assert.equal(composerTeamOf({ "neon.team": "oui" }), null);
+    assert.equal(composerTeamOf({ "orchestrator.team": "oui" }), null);
     assert.equal(composerTeamOf(null), null);
   });
 });

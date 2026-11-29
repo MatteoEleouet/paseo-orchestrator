@@ -20,7 +20,7 @@ export function RunsPanel({ theme, layout, workspaceId, navigation }: PluginWork
       <View style={{ gap: 4 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           <Icon name="Workflow" size={20} color={theme.colors.accent} />
-          <Text style={{ color: theme.colors.foreground, fontSize: layout.compact ? 20 : 24, fontWeight: "700" }}>Neon</Text>
+          <Text style={{ color: theme.colors.foreground, fontSize: layout.compact ? 20 : 24, fontWeight: "700" }}>Orchestrateur</Text>
         </View>
         <Text style={{ color: theme.colors.foregroundMuted }}>
           Un planificateur conçoit, des implémenteurs codent en parallèle dans leurs worktrees, un relecteur neuf vérifie

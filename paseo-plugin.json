@@ -1,6 +1,6 @@
 {
-  "id": "neon",
-  "name": "Neon",
+  "id": "orchestrator",
+  "name": "Orchestrateur",
   "media": [],
   "requirements": {
     "paseo": ">=0.18.1"

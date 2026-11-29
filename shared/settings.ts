@@ -68,21 +68,21 @@ export const RoleChoiceSchema = z.object({ profile: z.string(), thinking: z.stri
 export type RoleChoice = z.infer<typeof RoleChoiceSchema>;
 
 /**
- * Agent metadata key the composer's Neon controls write. The agent it sits on becomes the planner:
+ * Agent metadata key the composer's orchestration controls write. The agent it sits on becomes the planner:
  * its own model and reasoning are the ones picked in the composer, the team below does the work.
  */
-export const COMPOSER_TEAM_KEY = "neon.team";
+export const COMPOSER_TEAM_KEY = "orchestrator.team";
 
 export const ComposerTeamSchema = z.object({
-  /** Null follows the team of the repository (`.agents/neon.json`) or of the plugin settings. */
+  /** Null follows the team of the repository (`.agents/orchestrator.json`) or of the plugin settings. */
   implementer: RoleChoiceSchema.nullable().default(null),
   reviewer: RoleChoiceSchema.nullable().default(null),
-  /** The composer's mode before Neon made it read-only, given back when Neon is turned off. */
+  /** The composer's mode before orchestration made it read-only, given back when it is turned off. */
   previousMode: z.string().nullable().default(null),
 });
 export type ComposerTeam = z.infer<typeof ComposerTeamSchema>;
 
-/** The composer team an agent's metadata holds, or null for an agent Neon does not orchestrate. */
+/** The composer team an agent's metadata holds, or null for an agent that does not orchestrate. */
 export function composerTeamOf(metadata: Readonly<Record<string, unknown>> | null | undefined): ComposerTeam | null {
   return ComposerTeamSchema.safeParse(metadata?.[COMPOSER_TEAM_KEY]).data ?? null;
 }
@@ -108,8 +108,8 @@ export function migrateSettings(values: unknown, fromVersion: number): unknown {
   return { ...stored, profiles: [...stored.profiles, ...added] };
 }
 
-export const neonSettings = defineSettings({
-  id: "neon",
+export const orchestratorSettings = defineSettings({
+  id: "orchestrator",
   scope: "host",
   version: 2,
   migrate: migrateSettings,
@@ -124,12 +124,12 @@ export const neonSettings = defineSettings({
     timeoutMinutes: TimeoutsSchema.prefault({}),
   }),
 });
-export type NeonSettings = z.infer<typeof neonSettings.schema>;
+export type OrchestratorSettings = z.infer<typeof orchestratorSettings.schema>;
 
-/** Where a repository commits its own Neon team, relative to the repository root. */
-export const REPO_CONFIG_PATH = ".agents/neon.json";
+/** Where a repository commits its own team, relative to the repository root. */
+export const REPO_CONFIG_PATH = ".agents/orchestrator.json";
 
-/** A repository's Neon team: every field is optional and wins over the host settings. */
+/** A repository's team: every field is optional and wins over the host settings. */
 export const RepoConfigSchema = z.object({
   profiles: z.array(ProfileSchema).default([]),
   roles: RoleAssignmentSchema.partial().default({}),
@@ -141,7 +141,7 @@ export const RepoConfigSchema = z.object({
 export type RepoConfig = z.infer<typeof RepoConfigSchema>;
 
 /** Host settings with the repository's team on top; a repository profile replaces a host profile of the same id. */
-export function withRepoConfig(host: NeonSettings, repo: RepoConfig): NeonSettings {
+export function withRepoConfig(host: OrchestratorSettings, repo: RepoConfig): OrchestratorSettings {
   const repoIds = new Set(repo.profiles.map((profile) => profile.id));
   return {
     profiles: [...host.profiles.filter((profile) => !repoIds.has(profile.id)), ...repo.profiles],
