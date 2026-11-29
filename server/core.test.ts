@@ -166,6 +166,8 @@ describe("canRetry and canShip", () => {
     assert.ok(!canRetry(card("failed", [])));
     assert.ok(!canRetry(card("running", ["failed"])));
     assert.ok(!canRetry(card("cancelled", ["pending"], null)));
+    // Cancelled, but its agents are still stopping.
+    assert.ok(!canRetry(card("cancelled", ["done", "implementing"])));
     assert.ok(!canRetry(card("superseded", ["pending"], null)));
   });
 

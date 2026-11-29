@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- **Open a pull request** is offered only when the repository has a remote to push to: the one the base branch tracks, otherwise origin, otherwise its only remote.
+- **Retry unfinished tasks** appears once a cancelled run has fully stopped, not while its agents are still stopping.
+
 ## 0.2.0
 
 - **Retry.** A run that failed, was interrupted or was cancelled retries its unfinished tasks from its card or the panel. Merged tasks stay; the others start over from the integration branch on new branches, each implementer told why the last attempt failed. A composer run retries with the team its composer holds now. After a cleanup, the integration worktree is recreated on its branch.

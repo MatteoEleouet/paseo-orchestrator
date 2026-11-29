@@ -89,6 +89,8 @@ export const RunSchema = z.object({
   pullRequestUrl: z.string().nullable().default(null),
   /** When the integration branch was merged into the branch the run started from. */
   mergedAt: z.string().nullable().default(null),
+  /** Where a pull request would push the integration branch, found when the run finished; null when there is no remote. */
+  remote: z.string().nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -117,6 +119,8 @@ export function stopUnfinishedTasks(run: Run): void {
  */
 export function canRetry(run: Pick<RunCard, "status" | "tasks" | "integrationBranch">): boolean {
   if (run.tasks.length === 0 || run.tasks.every((task) => task.status === "done")) return false;
+  // A cancelled run whose agents are still stopping has tasks in progress: it is not stopped yet.
+  if (run.tasks.some((task) => IN_PROGRESS.includes(task.status))) return false;
   if (run.status === "failed" || run.status === "interrupted") return true;
   return run.status === "cancelled" && run.integrationBranch !== null;
 }
@@ -125,6 +129,8 @@ export function canRetry(run: Pick<RunCard, "status" | "tasks" | "integrationBra
 export function canShip(run: Pick<RunCard, "status" | "integrationBranch">): boolean {
   return run.status === "done" && run.integrationBranch !== null;
 }
+
+const IN_PROGRESS: readonly TaskStatus[] = ["implementing", "reviewing", "fixing", "resolving", "merging"];
 
 /** A run waits on the user when a task waits on a permission or the plan waits for approval. */
 export function needsAttention(run: Run): boolean {
@@ -245,6 +251,8 @@ export const RunCardSchema = z.object({
   baseRef: z.string().optional(),
   pullRequestUrl: z.string().nullable().optional(),
   mergedAt: z.string().nullable().optional(),
+  /** Null when the repository has no remote to open a pull request from; absent when unknown. */
+  remote: z.string().nullable().optional(),
   error: z.string().nullable(),
 });
 export type RunCard = z.infer<typeof RunCardSchema>;
@@ -269,6 +277,7 @@ export function toRunCard(run: Run): RunCard {
     baseRef: run.baseRef,
     pullRequestUrl: run.pullRequestUrl,
     mergedAt: run.mergedAt,
+    remote: run.remote,
     error: run.error?.slice(0, 2_000) ?? null,
   };
 }

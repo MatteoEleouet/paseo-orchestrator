@@ -8,6 +8,7 @@ import { after, describe, it } from "node:test";
 import {
   filesWithConflictMarkers,
   mergeBranch,
+  remoteFor,
   replayOnto,
   requireBranch,
   restoreReviewedState,
@@ -216,6 +217,19 @@ describe("replayOnto, on a file with a non-ASCII name", () => {
     const replay = await replayOnto(dir, "int");
     assert.equal(replay.redo, false);
     assert.deepEqual(replay.redo ? [] : replay.conflicts, ["café.txt"]);
+  });
+});
+
+describe("remoteFor", () => {
+  it("pushes where the base branch tracks, else to origin, else to the only remote, else nowhere", async () => {
+    const dir = await committedTask({ "task.txt": "task\n" });
+    assert.equal(await remoteFor(dir, "int"), null);
+    git(dir, "remote", "add", "fork", "https://example.invalid/fork.git");
+    assert.equal(await remoteFor(dir, "int"), "fork");
+    git(dir, "remote", "add", "origin", "https://example.invalid/origin.git");
+    assert.equal(await remoteFor(dir, "int"), "origin");
+    git(dir, "config", "branch.int.remote", "fork");
+    assert.equal(await remoteFor(dir, "int"), "fork");
   });
 });
 
