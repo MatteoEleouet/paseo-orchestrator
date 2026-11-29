@@ -30,9 +30,9 @@ export function ModePicker({
   modes: ModeChoice[];
   /** Null for the automatic mode. */
   mode: string | null;
-  /** What the automatic mode resolves to on this provider, when known. */
+  /** The name of the mode the automatic choice resolves to on this provider, when known. */
   autoMode: string | undefined;
-  /** What full access resolves to on this provider, when known. */
+  /** The name of the mode full access resolves to on this provider, when known. */
   fullMode: string | undefined;
   /** Shown under a mode picked by hand. */
   note?: string;
@@ -43,8 +43,6 @@ export function ModePicker({
   onMode(mode: string | null): void;
 }) {
   const { t } = useText();
-  const auto = modes.find((entry) => entry.id === autoMode)?.label ?? autoMode;
-  const full = modes.find((entry) => entry.id === fullMode)?.label ?? fullMode;
   const picked = modes.find((entry) => entry.id === mode);
   const fullAccess = mode === FULL_ACCESS;
   return (
@@ -52,14 +50,14 @@ export function ModePicker({
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>{t("editor.mode")}</Text>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
         <ChoiceChip
-          label={auto ? t("editor.modeAutoWith", { mode: auto }) : t("editor.modeAuto")}
+          label={autoMode ? t("editor.modeAutoWith", { mode: autoMode }) : t("editor.modeAuto")}
           selected={mode === null}
           theme={theme}
           disabled={disabled}
           onPress={() => onMode(null)}
         />
         <ChoiceChip
-          label={full ? t("editor.modeFullWith", { mode: full }) : t("editor.modeFull")}
+          label={fullMode ? t("editor.modeFullWith", { mode: fullMode }) : t("editor.modeFull")}
           selected={fullAccess}
           tone="danger"
           theme={theme}

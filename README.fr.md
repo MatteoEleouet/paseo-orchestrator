@@ -6,7 +6,7 @@ Un plugin [Paseo](https://paseo.sh) qui transforme une demande en changement rel
 
 Chaque rôle prend le modèle que tu choisis, avec son niveau de réflexion : Claude Opus ou Sonnet, Gemini, Codex, n'importe quel modèle OpenCode, Mistral Vibe… L'orchestration est du code qui tourne dans le daemon Paseo, pas un modèle à qui l'on demande de suivre des étapes : le plan est validé, les tâches partent selon leurs dépendances, la relecture et la fusion sont imposées.
 
-![La fenêtre Équipe : le modèle, l'effort et le mode de chaque rôle](docs/media/team-dialog.fr.png)
+![La fenêtre Équipe : le modèle, l'effort et le mode de chaque rôle](assets/team-dialog.fr.png)
 
 ## Ce que le plugin ajoute
 
@@ -44,6 +44,8 @@ Première fois ? Suis le [guide de démarrage](docs/getting-started.fr.md).
 6. **Fusion.** Une tâche validée est commitée dans sa branche puis fusionnée, une à la fois, dans l'intégration. Quand une tâche fusionnée avant elle a modifié les mêmes lignes, la tâche est rejouée sur la dernière version de l'intégration : son implémenteur résout le conflit et un nouveau relecteur la vérifie à nouveau. Après deux rejeux, la tâche échoue.
 
 Une fois l'exécution terminée, sa carte et le panneau proposent :
+
+![La carte d'une exécution terminée, avec ses actions pull request et fusion](assets/run-actions.fr.png)
 
 - **Ouvrir une pull request** : pousse la branche d'intégration vers le dépôt distant que suit ta branche (origin sinon) et ouvre une pull request vers elle avec le CLI GitHub (`gh`, installé et connecté).
 - **Fusionner dans `<branche>`** : fusionne la branche d'intégration dans la branche d'où l'exécution est partie, dans ton checkout. Celui-ci doit être encore sur cette branche, sans changement non commité sur des fichiers suivis.

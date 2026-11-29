@@ -37,9 +37,9 @@ export interface TeamRow {
   modes?: ModeChoice[];
   /** The mode picked, or null for the automatic one. */
   mode?: string | null;
-  /** What the automatic mode resolves to on this provider. */
+  /** The name of the mode the automatic choice resolves to on this provider. */
   autoMode?: string;
-  /** What full access resolves to on this provider. */
+  /** The name of the mode full access resolves to on this provider. */
   fullMode?: string;
   /** What a mode picked by hand means for this role, and what a mode acting without asking does. */
   modeNote?: string;

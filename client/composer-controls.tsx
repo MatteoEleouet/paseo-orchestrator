@@ -17,7 +17,7 @@ import {
   isReadOnlyMode,
   modeForNewModel,
   pickMode,
-  type ModeInfo,
+  modeLabel,
 } from "../shared/provider";
 import {
   COMPOSER_TEAM_KEY,
@@ -282,8 +282,9 @@ function CompactModeSelect({ role, layout }: { role: TeamRole; layout: PluginCom
   const acting = (modes.data ?? []).filter((mode) => !isReadOnlyMode(mode));
   if (!team || !choice || !layout.compact || acting.length === 0) return null;
   const access = ROLE_ACCESS[role];
-  const auto = (access === "write" ? profile?.writeMode : profile?.readMode) ?? pickMode(modes.data ?? [], access);
-  const full = fullAccessMode(modes.data ?? []);
+  const all = modes.data ?? [];
+  const auto = modeLabel(all, (access === "write" ? profile?.writeMode : profile?.readMode) ?? pickMode(all, access));
+  const full = modeLabel(all, fullAccessMode(all));
   const dangerNote = role === "reviewer" ? t("editor.reviewerModeDangerous") : t("editor.modeDangerous");
   const note = role === "reviewer" ? t("editor.reviewerModeNote") : undefined;
   return (
@@ -295,7 +296,7 @@ function CompactModeSelect({ role, layout }: { role: TeamRole; layout: PluginCom
         { value: "", label: auto ? t("editor.modeAutoWith", { mode: auto }) : t("editor.modeAuto") },
         {
           value: FULL_ACCESS,
-          label: full ? t("editor.modeFullWith", { mode: labelOf(acting, full) }) : t("editor.modeFull"),
+          label: full ? t("editor.modeFullWith", { mode: full }) : t("editor.modeFull"),
           description: t("editor.modeFullNote"),
         },
         ...acting.map((mode) => ({
@@ -308,9 +309,6 @@ function CompactModeSelect({ role, layout }: { role: TeamRole; layout: PluginCom
     />
   );
 }
-
-/** A mode as its provider names it. */
-const labelOf = (modes: readonly ModeInfo[], id: string) => modes.find((mode) => mode.id === id)?.label ?? id;
 
 export const CompactImplementerMode = ({ layout }: PluginComposerItemProps) => <CompactModeSelect role="implementer" layout={layout} />;
 export const CompactReviewerMode = ({ layout }: PluginComposerItemProps) => <CompactModeSelect role="reviewer" layout={layout} />;

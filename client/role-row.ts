@@ -1,6 +1,6 @@
 import { usePaseo } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
-import { fullAccessMode, isDangerousMode, isReadOnlyMode, modeForNewModel, pickMode } from "../shared/provider";
+import { fullAccessMode, isDangerousMode, isReadOnlyMode, modeForNewModel, modeLabel, pickMode } from "../shared/provider";
 import { resolveProfile, ROLE_ACCESS, type Profile, type Role, type RoleChoice } from "../shared/settings";
 import { hostQueries, useThinkingLevels, type ModelCatalog } from "./catalog";
 import { useText } from "./i18n";
@@ -27,7 +27,8 @@ export function useRoleRow(role: Role, { profiles, catalog, choice, onChange }: 
   // reviewer to run checks such as the tests: what it changes is undone before the merge.
   const pickable = role !== "planner";
   const modes = useQuery({ ...hostQueries.modes(paseo, profile?.provider ?? ""), enabled: pickable && Boolean(profile) });
-  const acting = (modes.data ?? []).filter((mode) => !isReadOnlyMode(mode));
+  const all = modes.data ?? [];
+  const acting = all.filter((mode) => !isReadOnlyMode(mode));
   return {
     key: role,
     title: t(`role.${role}`),
@@ -49,8 +50,8 @@ export function useRoleRow(role: Role, { profiles, catalog, choice, onChange }: 
         ? acting.map((mode) => ({ id: mode.id, label: mode.label, dangerous: isDangerousMode(mode) }))
         : undefined,
     mode: choice?.mode ?? null,
-    autoMode: (access === "write" ? profile?.writeMode : profile?.readMode) ?? pickMode(modes.data ?? [], access),
-    fullMode: fullAccessMode(modes.data ?? []),
+    autoMode: modeLabel(all, (access === "write" ? profile?.writeMode : profile?.readMode) ?? pickMode(all, access)),
+    fullMode: modeLabel(all, fullAccessMode(all)),
     modeNote: role === "reviewer" ? t("editor.reviewerModeNote") : undefined,
     modeDangerNote: role === "reviewer" ? t("editor.reviewerModeDangerous") : t("editor.modeDangerous"),
     onMode: (mode) => (choice ? onChange({ ...choice, mode }) : undefined),

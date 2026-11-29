@@ -6,7 +6,7 @@ A [Paseo](https://paseo.sh) plugin that turns one request into a reviewed change
 
 Each role runs the model you pick, with its own reasoning level: Claude Opus or Sonnet, Gemini, Codex, any OpenCode model, Mistral Vibe… The orchestration is plugin code in the Paseo daemon, not a model asked to follow steps: the plan is validated, tasks start in dependency order, review and merge are enforced.
 
-![The Team dialog: each role's model, effort and mode](docs/media/team-dialog.png)
+![The Team dialog: each role's model, effort and mode](assets/team-dialog.png)
 
 ## Features
 
@@ -44,6 +44,8 @@ New to it? Follow the [getting started guide](docs/getting-started.md).
 6. **Merge.** An approved task is committed on its branch and merged into the integration branch, one at a time. When a task merged first changed the same lines, the task is replayed on the latest integration branch: its implementer resolves the conflict and a new reviewer checks it again. After two replays the task fails.
 
 When the run is done, its card and the panel offer:
+
+![A finished run's card, with its pull request and merge actions](assets/run-actions.png)
 
 - **Open a pull request**: pushes the integration branch to the remote your branch tracks (origin otherwise) and opens a pull request into it with the GitHub CLI (`gh`, installed and signed in).
 - **Merge into `<branch>`**: merges the integration branch into the branch the run started from, in your checkout. The checkout must still be on that branch, with no uncommitted change to tracked files.

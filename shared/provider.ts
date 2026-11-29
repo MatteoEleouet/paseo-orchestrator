@@ -64,6 +64,11 @@ export function modeForNewModel(mode: string | null | undefined): string | null 
   return mode === FULL_ACCESS ? FULL_ACCESS : null;
 }
 
+/** A mode as its provider names it; its id when the provider does not list it. */
+export function modeLabel(modes: readonly ModeInfo[], id: string | undefined): string | undefined {
+  return id === undefined ? undefined : (modes.find((mode) => mode.id === id)?.label ?? id);
+}
+
 /** A model as its provider lists it, found by its id or one of its aliases. */
 export function findModel<Model extends { id: string; aliases?: readonly string[] }>(
   models: readonly Model[],
