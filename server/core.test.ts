@@ -233,13 +233,17 @@ describe("selectRoles", () => {
     assert.deepEqual([roles.implementer.provider, roles.implementer.model, roles.implementer.thinking], ["codex", "gpt-6.2-sol", "high"]);
   });
 
-  it("gives the implementer the mode picked for the run or in the settings, and no other role", () => {
+  it("gives the implementer and the reviewer the mode picked for them, never the planner", () => {
     const fromRun = selectRoles(hostSettings(), {
+      planner: { profile: "neon", thinking: null, mode: "full-access" },
       implementer: { profile: "neon", thinking: null, mode: "full-access" },
       reviewer: { profile: "neon", thinking: null, mode: "full-access" },
     });
     assert.equal(fromRun.implementer.writeMode, "full-access");
+    assert.equal(fromRun.reviewer.readMode, "full-access");
     assert.equal(fromRun.reviewer.writeMode, undefined);
+    assert.equal(fromRun.planner.readMode, undefined);
+    assert.equal(fromRun.planner.writeMode, undefined);
     const fromSettings = selectRoles(hostSettings({ modes: { implementer: "auto" } }), {});
     assert.equal(fromSettings.implementer.writeMode, "auto");
     // A run choice wins whole: no mode picked there means the automatic one, not the settings'.

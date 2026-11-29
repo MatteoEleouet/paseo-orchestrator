@@ -77,8 +77,9 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
       return;
     }
     // Some providers drop system instructions: one reminder, the first time a turn ends without a plan.
-    // A turn that ends on a question waits for the user, as the instructions ask.
-    if (output.text.trim().endsWith("?")) return;
+    // A turn that ends on a question waits for the user, as the instructions ask; a turn that used tools
+    // was working on something, and a reminder would only interrupt it.
+    if (output.text.trim().endsWith("?") || output.tools.length > 0) return;
     if (agent.metadata[REMINDED_KEY] === true || (await engine.hasPlanFrom(paseo, agent.id, agent.workspaceId))) return;
     await handle.setMetadata({ [REMINDED_KEY]: true });
     await handle.send(ORCHESTRATOR_REMINDER);

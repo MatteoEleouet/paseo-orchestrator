@@ -26,6 +26,7 @@ export const en = {
   },
   roleMode: {
     implementer: "Implementer's mode",
+    reviewer: "Reviewer's mode",
   },
   access: {
     read: "Read-only",
@@ -48,6 +49,9 @@ export const en = {
     modeAuto: "Automatic",
     modeAutoWith: "Automatic ({{mode}})",
     modeDangerous: "In this mode the implementer runs commands without asking for permission.",
+    reviewerModeNote: "The reviewer can run commands, such as the tests; anything it changes is undone before the merge.",
+    reviewerModeDangerous:
+      "In this mode the reviewer runs commands without asking for permission; anything it changes is undone before the merge.",
     searchLabel: "Search for a model",
     searchPlaceholder: "Search {{count}} models",
     all: "All",
@@ -230,6 +234,7 @@ export const fr: Strings<typeof en> = {
   },
   roleMode: {
     implementer: "Mode de l'implémenteur",
+    reviewer: "Mode du relecteur",
   },
   access: {
     read: "Lecture seule",
@@ -252,6 +257,9 @@ export const fr: Strings<typeof en> = {
     modeAuto: "Automatique",
     modeAutoWith: "Automatique ({{mode}})",
     modeDangerous: "Dans ce mode, l'implémenteur lance des commandes sans demander de permission.",
+    reviewerModeNote: "Le relecteur peut lancer des commandes, comme les tests ; ce qu'il modifie est annulé avant la fusion.",
+    reviewerModeDangerous:
+      "Dans ce mode, le relecteur lance des commandes sans demander de permission ; ce qu'il modifie est annulé avant la fusion.",
     searchLabel: "Rechercher un modèle",
     searchPlaceholder: "Rechercher parmi {{count}} modèles",
     all: "Tous",

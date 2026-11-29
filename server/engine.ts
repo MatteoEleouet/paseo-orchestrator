@@ -34,6 +34,8 @@ import {
   mergeBranch,
   repoRoot,
   requireIdentity,
+  restoreReviewedState,
+  reviewedState,
   stagedChanges,
 } from "./git";
 import {
@@ -454,16 +456,20 @@ export class Engine {
     if (diff.length > MAX_DIFF_CHARS) {
       throw new UserError((t) => t.diffTooLarge(MAX_DIFF_CHARS));
     }
+    const shown = await reviewedState(directory);
     const reviewer = await this.createWorker(run, workspace, "reviewer", {
       title: textOf(run).reviewTitle(task.id, task.round + 1),
       prompt: reviewerPrompt(requirePlan(run), planTask, stat, diff),
     });
     task.reviewerAgentIds.push(reviewer.id);
     await this.persist(run);
-    return this.askJson(run, reviewer, "reviewer", (ms) => reviewer.waitForFinish(ms), parseVerdict, {
+    const verdict = await this.askJson(run, reviewer, "reviewer", (ms) => reviewer.waitForFinish(ms), parseVerdict, {
       timeoutMs: limits.reviewMs,
       onPermission: IGNORE_PERMISSION,
     });
+    // A reviewer given a mode that runs commands may have changed the worktree; only what it judged is kept.
+    await restoreReviewedState(directory, shown);
+    return verdict;
   }
 
   private async createWorker(

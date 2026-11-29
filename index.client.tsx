@@ -3,6 +3,7 @@ import {
   CompactImplementerMode,
   CompactImplementerSelect,
   CompactImplementerThinking,
+  CompactReviewerMode,
   CompactReviewerSelect,
   CompactReviewerThinking,
   TeamButton,
@@ -38,6 +39,7 @@ export default function contribute(client: PluginClientContext) {
   client.addComposerItem({ id: "implementer-mode", Component: CompactImplementerMode });
   client.addComposerItem({ id: "reviewer", Component: CompactReviewerSelect });
   client.addComposerItem({ id: "reviewer-thinking", Component: CompactReviewerThinking });
+  client.addComposerItem({ id: "reviewer-mode", Component: CompactReviewerMode });
 
   for (const planOnly of [false, true]) {
     client.addSlashCommand({

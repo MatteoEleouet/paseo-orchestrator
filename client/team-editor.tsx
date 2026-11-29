@@ -33,12 +33,15 @@ export interface TeamRow {
   /** True when no level is forced and `level` is only the default. */
   levelIsDefault: boolean;
   onLevel?: (level: string) => void | Promise<void>;
-  /** The writing modes the implementer may run in; absent for read-only roles and the default team. */
+  /** The modes the role may run in besides its automatic one; absent for the planner and the default team. */
   modes?: ModeChoice[];
   /** The mode picked, or null for the automatic one. */
   mode?: string | null;
   /** What the automatic mode resolves to on this provider. */
   autoMode?: string;
+  /** What a mode picked by hand means for this role, and what a mode acting without asking does. */
+  modeNote?: string;
+  modeDangerNote?: string;
   onMode?: (mode: string | null) => void | Promise<void>;
 }
 
@@ -179,6 +182,8 @@ function RoleCard({
           modes={row.modes}
           mode={row.mode ?? null}
           autoMode={row.autoMode}
+          note={row.modeNote}
+          dangerNote={row.modeDangerNote ?? ""}
           theme={theme}
           disabled={pending}
           onMode={(mode) => run(() => onMode(mode))}

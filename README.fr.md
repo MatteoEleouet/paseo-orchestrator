@@ -47,8 +47,9 @@ La branche d'intégration est à toi de relire et de fusionner. **Ranger les esp
 ## Rôles, modèles et modes
 
 - Un rôle prend n'importe quel modèle enregistré dans Paseo, écrit `fournisseur/modèle` comme dans Paseo (`claude/claude-opus-5-5`, `opencode/opencode/hy4-flash-free`), ou un profil nommé des réglages.
-- Le planificateur et le relecteur tournent toujours dans le mode lecture seule de leur fournisseur ; leurs demandes de permission sont refusées. Dans le composer, le choix de mode est celui du planificateur : c'est pour ça qu'il reste sur Plan.
-- L'implémenteur prend par défaut un mode auto relu (Claude auto, Codex auto-review, Antigravity auto, OpenCode build). Tu peux choisir un autre mode de son fournisseur, y compris l'accès complet : l'implémenteur lance alors des commandes sans demander de permission.
+- Le planificateur tourne toujours dans le mode lecture seule de son fournisseur : il travaille dans ton dépôt, pas dans un worktree. Dans le composer, le choix de mode est le sien : c'est pour ça qu'il reste sur Plan. Il ne lance pas d'agents lui-même : l'équipe choisie part quand tu valides le plan.
+- L'implémenteur prend par défaut un mode auto relu (Claude auto, Codex auto-review, Antigravity auto, Mistral Vibe smart-approve, OpenCode build). Tu peux choisir un autre mode de son fournisseur, y compris l'accès complet : l'implémenteur lance alors des commandes sans demander de permission.
+- Le relecteur est en lecture seule par défaut. Tu peux lui donner un mode qui lance des commandes, accès complet compris, par exemple pour qu'il passe les tests : ce qu'il modifie, indexe ou commite est annulé avant la fusion, si bien que seul le travail relu est fusionné. Un relecteur qui fait passer le worktree sur une autre branche arrête la tâche.
 - Avant de démarrer, chaque rôle est vérifié : fournisseur disponible, modèle proposé, niveau de réflexion et mode existants pour ce modèle, mode lecture seule pour le planificateur et le relecteur, identité git configurée.
 
 ## Équipe du dépôt
@@ -60,7 +61,7 @@ Un dépôt peut commiter sa propre équipe dans `.agents/orchestrator.json`. Ell
   "profiles": [{ "id": "local", "label": "Modèle local", "provider": "opencode", "model": "lmstudio/qwen3.8-27b" }],
   "roles": { "implementer": "local", "reviewer": "claude/claude-sonnet-5-5" },
   "thinking": { "reviewer": "high" },
-  "modes": { "implementer": "build" },
+  "modes": { "implementer": "build", "reviewer": "auto" },
   "parallel": 2,
   "fixRounds": 1,
   "timeoutMinutes": { "review": 10 }

@@ -73,6 +73,7 @@ export const ORCHESTRATOR_INSTRUCTIONS = `You are the orchestrator of this conve
 ${PLANNING_RULES}
 If the request is ambiguous, ask the user your questions and wait for the answers before planning.
 Do not write any file, not even a plan file, and do not ask to leave plan mode.
+Do not create, start or message other agents yourself: once the user approves your plan, the orchestrator starts the implementers and reviewers the user picked for this conversation.
 
 When the plan is ready, call the ${PROPOSE_PLAN_TOOL} tool with the complete plan. If you do not have that tool, give the plan in a json code block of this shape:
 ${PLAN_SHAPE}
@@ -113,7 +114,7 @@ Do not commit: the orchestrator does it after the review. Finish with a short su
 export function reviewerPrompt(plan: Plan, task: PlanTask, stat: string, diff: string): string {
   // A fence longer than any backtick run in the diff, so changed Markdown cannot close it.
   const fence = "`".repeat(Math.max(3, longestBacktickRun(diff) + 1));
-  return `You are the reviewer. You did not write this code and you do not see the conversation that produced it: judge only the changes below against the task. You may read other files of the repository for context, but do not modify anything.
+  return `You are the reviewer. You did not write this code and you do not see the conversation that produced it: judge only the changes below against the task. You may read other files of the repository for context and, if your mode allows it, run commands such as the verification; do not modify anything, since any change you make is discarded before the merge.
 
 Task (${task.id}): ${task.title}
 Allowed files: ${task.files.join(", ")}

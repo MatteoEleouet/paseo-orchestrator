@@ -52,6 +52,37 @@ export async function stagedChanges(dir: string): Promise<{ stat: string; diff: 
   return { stat, diff };
 }
 
+/** What a reviewer is shown: the branch, its tip and the staged tree. */
+export interface ReviewedState {
+  branch: string;
+  head: string;
+  tree: string;
+}
+
+export async function reviewedState(dir: string): Promise<ReviewedState> {
+  const [branch, head, tree] = await Promise.all([
+    git(dir, ["rev-parse", "--abbrev-ref", "HEAD"]),
+    git(dir, ["rev-parse", "HEAD"]),
+    git(dir, ["write-tree"]),
+  ]);
+  return { branch, head, tree };
+}
+
+/**
+ * Puts the worktree back exactly as the reviewer was shown it. A reviewer allowed to run commands may
+ * edit, stage or even commit, and none of that may reach the merge unreviewed. A reviewer that left the
+ * branch cannot be undone safely: the task fails instead.
+ */
+export async function restoreReviewedState(dir: string, state: ReviewedState): Promise<void> {
+  const branch = await git(dir, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  if (branch !== state.branch) throw new UserError((t) => t.reviewerLeftBranch(state.branch, branch));
+  await git(dir, ["reset", "--soft", state.head]);
+  await git(dir, ["read-tree", state.tree]);
+  await git(dir, ["checkout-index", "--all", "--force"]);
+  // Everything the implementer made is staged, so an untracked file now can only come from the reviewer.
+  await git(dir, ["clean", "-d", "--force", "--quiet"]);
+}
+
 /**
  * Commits the index as the reviewer saw it. Files written after the review (test caches, tool output)
  * stay out of the commit.
