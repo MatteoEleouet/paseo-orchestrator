@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { execCommand } from "@getpaseo/plugin/server";
 import { errorMessage } from "../shared/format";
 import { UserError } from "./text";
@@ -52,30 +55,51 @@ export async function stagedChanges(dir: string): Promise<{ stat: string; diff: 
   return { stat, diff };
 }
 
-/** What a reviewer is shown: the branch, its tip and the staged tree. */
+/** What a reviewer is shown: the branch, its tip and the staged tree, and the git setup that will commit it. */
 export interface ReviewedState {
   branch: string;
   head: string;
   tree: string;
+  /** A fingerprint of the effective git configuration and hooks, which run when the task is committed. */
+  setup: string;
 }
 
 export async function reviewedState(dir: string): Promise<ReviewedState> {
-  const [branch, head, tree] = await Promise.all([
+  const [branch, head, tree, setup] = await Promise.all([
     git(dir, ["rev-parse", "--abbrev-ref", "HEAD"]),
     git(dir, ["rev-parse", "HEAD"]),
     git(dir, ["write-tree"]),
+    gitSetup(dir),
   ]);
-  return { branch, head, tree };
+  return { branch, head, tree, setup };
+}
+
+/**
+ * The configuration (filters, hooks path…) and the hooks that commit and merge will run. A change to
+ * them could slip unreviewed content into the commit, which no worktree restore would undo.
+ */
+async function gitSetup(dir: string): Promise<string> {
+  const [config, hooksDir] = await Promise.all([
+    git(dir, ["config", "--list", "--show-origin"]),
+    git(dir, ["rev-parse", "--path-format=absolute", "--git-path", "hooks"]),
+  ]);
+  const hash = createHash("sha256").update(config);
+  const hooks = await readdir(hooksDir, { withFileTypes: true }).catch(() => []);
+  for (const hook of hooks.filter((entry) => entry.isFile()).sort((a, b) => a.name.localeCompare(b.name))) {
+    hash.update(`\0${hook.name}\0`).update(await readFile(join(hooksDir, hook.name)));
+  }
+  return hash.digest("hex");
 }
 
 /**
  * Puts the worktree back exactly as the reviewer was shown it. A reviewer allowed to run commands may
- * edit, stage or even commit, and none of that may reach the merge unreviewed. A reviewer that left the
- * branch cannot be undone safely: the task fails instead.
+ * edit, stage or even commit, and none of that may reach the merge unreviewed. What cannot be undone
+ * safely fails the task instead: a reviewer that left the branch, or changed git's configuration or hooks.
  */
 export async function restoreReviewedState(dir: string, state: ReviewedState): Promise<void> {
   const branch = await git(dir, ["rev-parse", "--abbrev-ref", "HEAD"]);
   if (branch !== state.branch) throw new UserError((t) => t.reviewerLeftBranch(state.branch, branch));
+  if ((await gitSetup(dir)) !== state.setup) throw new UserError((t) => t.reviewerChangedGitSetup());
   await git(dir, ["reset", "--soft", state.head]);
   await git(dir, ["read-tree", state.tree]);
   await git(dir, ["checkout-index", "--all", "--force"]);

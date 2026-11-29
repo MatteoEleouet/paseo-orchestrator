@@ -49,7 +49,8 @@ The integration branch is yours to review and merge. **Clean up workspaces** arc
 - A role points to any model registered in Paseo, written `provider/model` as Paseo does (`claude/claude-opus-5-5`, `opencode/opencode/hy4-flash-free`), or to a named profile from the settings.
 - The planner always runs in its provider's read-only mode: it works in your checkout, not in a worktree. In the composer, the mode picker belongs to the planner, which is why it stays on Plan. It does not launch agents itself: the team you picked runs once you approve the plan.
 - The implementer runs in a reviewed auto mode by default (Claude auto, Codex auto-review, Antigravity auto, Mistral Vibe smart-approve, OpenCode build). You can pick another of its provider's modes, including full access: the implementer then runs commands without asking for permission.
-- The reviewer runs read-only by default. You can give it a mode that runs commands, full access included, for instance so it runs the tests: whatever it edits, stages or commits is undone before the merge, so only reviewed work is merged. A reviewer that switches the worktree to another branch stops the task.
+- The reviewer runs read-only by default. You can give it a mode that runs commands, full access included, for instance so it runs the tests: whatever it edits, stages or commits in the task's worktree is undone before the commit, and a reviewer that switches branches or changes git's configuration or hooks stops the task.
+- Full access is not a sandbox: an implementer or reviewer in full access can do anything you can on this machine. The guarantees above keep the merge to reviewed work; they do not contain the agent.
 - Before a run starts, every role is checked: provider available, model offered, reasoning level and mode existing for that model, read-only mode for the planner and the reviewer, git identity set.
 
 ## Team file

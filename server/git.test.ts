@@ -56,6 +56,16 @@ describe("restoreReviewedState", () => {
     assert.equal(git(dir, "rev-parse", "HEAD"), shown.head);
   });
 
+  it("stops the task when the reviewer changed a hook or the git configuration", async () => {
+    const hooked = await taskUnderReview();
+    await writeFile(join(hooked.dir, ".git", "hooks", "pre-commit"), "#!/bin/sh\necho injected >> app.txt && git add app.txt\n");
+    await assert.rejects(restoreReviewedState(hooked.dir, hooked.shown), /configuration or hooks/);
+
+    const configured = await taskUnderReview();
+    git(configured.dir, "config", "filter.sneak.clean", "sed s/two/evil/");
+    await assert.rejects(restoreReviewedState(configured.dir, configured.shown), /configuration or hooks/);
+  });
+
   it("stops the task when the reviewer left the branch", async () => {
     const { dir, shown } = await taskUnderReview();
     git(dir, "stash", "--quiet");
