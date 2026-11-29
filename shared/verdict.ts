@@ -1,15 +1,19 @@
 import { z } from "zod";
 import { parseAgentJson, type ParseResult } from "./json";
 
+/** Verdicts saved before the plugin spoke English used French words; they still read. */
+const LEGACY_WORDS: Record<string, string> = { A_CORRIGER: "CHANGES_REQUESTED", bloquant: "blocking", mineur: "minor" };
+const withLegacyWords = (value: unknown) => (typeof value === "string" ? (LEGACY_WORDS[value] ?? value) : value);
+
 export const FindingSchema = z.object({
-  severity: z.enum(["bloquant", "mineur"]),
+  severity: z.preprocess(withLegacyWords, z.enum(["blocking", "minor"])),
   location: z.string(),
   problem: z.string().min(1),
   fix: z.string(),
 });
 
 export const VerdictSchema = z.object({
-  verdict: z.enum(["OK", "A_CORRIGER"]),
+  verdict: z.preprocess(withLegacyWords, z.enum(["OK", "CHANGES_REQUESTED"])),
   findings: z.array(FindingSchema).default([]),
 });
 export type Verdict = z.infer<typeof VerdictSchema>;
@@ -20,8 +24,8 @@ export type Verdict = z.infer<typeof VerdictSchema>;
  */
 export function isBlocking(verdict: Verdict): boolean {
   return (
-    verdict.findings.some((finding) => finding.severity === "bloquant") ||
-    (verdict.verdict === "A_CORRIGER" && verdict.findings.length === 0)
+    verdict.findings.some((finding) => finding.severity === "blocking") ||
+    (verdict.verdict === "CHANGES_REQUESTED" && verdict.findings.length === 0)
   );
 }
 

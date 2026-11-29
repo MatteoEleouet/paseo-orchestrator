@@ -1,0 +1,147 @@
+import { errorMessage } from "../shared/format";
+import type { Locale } from "../shared/locale";
+import type { Role } from "../shared/settings";
+
+/**
+ * What the server tells people: errors shown in the app, run notes, and the titles of the agents and
+ * workspaces a run creates. Prompts for agents are in prompts.ts, always in English.
+ */
+const en = {
+  role: { planner: "Planner", implementer: "Implementer", reviewer: "Reviewer" } satisfies Record<Role, string>,
+  workspaceNotFound: () => "Workspace not found.",
+  runUnknown: (runId: string) => `Unknown run: ${runId}`,
+  runNotActive: () => "This run is no longer in progress.",
+  runCancelled: () => "Run cancelled.",
+  planNotWaiting: () => "This plan is not waiting for approval.",
+  planRejected: (reason: string) => `Plan rejected: ${reason}.`,
+  planMissing: () => "The plan is missing.",
+  plannerMissing: () => "The planner is missing.",
+  onlyFinishedCleanup: () => "Only a finished run can be cleaned up.",
+  alreadyCleaned: () => "This run is already cleaned up.",
+  dependencyFailed: () => "A task it depends on did not succeed.",
+  tasksUnfinished: (count: number) => (count === 1 ? "1 task did not succeed." : `${count} tasks did not succeed.`),
+  integrationMissing: () => "The integration branch is missing.",
+  findingsRemain: () => "Blocking findings remain after the fix rounds.",
+  diffTooLarge: (limit: number) => `The diff exceeds ${limit} characters: split this task so it stays reviewable.`,
+  noDirectory: (workspaceId: string) => `Workspace ${workspaceId} has no folder.`,
+  invalidSettings: (reason: string) => `Invalid orchestrator settings: ${reason}`,
+  pluginStopped: () => "The plugin stopped during the run.",
+  stepFailed: (step: string, reason: string) => `${step}: ${reason}`,
+  implementation: () => "Implementation",
+  fix: () => "Fix",
+  answer: () => "Answer",
+  correctedAnswer: () => "Corrected answer",
+  unusableAnswer: (reason: string) => `Unusable answer after a correction: ${reason}`,
+  timedOut: (minutes: number) => `timed out after ${minutes} min`,
+  agentFailed: () => "the agent stopped on an error",
+  repoConfigNotJson: (path: string) => `${path} is not valid JSON.`,
+  repoConfigInvalid: (path: string, issues: string) => `${path} is invalid: ${issues}`,
+  notAProfileOrModel: (role: string, ref: string) => `${role}: "${ref}" is neither a profile nor a model (provider/model).`,
+  providerUnavailable: (who: string, provider: string, reason: string | null) =>
+    `${who}: provider ${provider} is not available on this host${reason ? `: ${reason}` : ""}.`,
+  modelNotOffered: (who: string, provider: string, model: string) => `${who}: ${provider} does not offer model ${model}.`,
+  thinkingNotOffered: (who: string, level: string, model: string, levels: string[]) =>
+    `${who}: reasoning level "${level}" does not exist for ${model}${levels.length > 0 ? ` (choices: ${levels.join(", ")})` : ""}.`,
+  modeNotOffered: (who: string, provider: string, mode: string) => `${who}: ${provider} has no "${mode}" mode.`,
+  noReadOnlyMode: (who: string, provider: string) =>
+    `${who}: ${provider} has no read-only mode, so this profile can neither plan nor review.`,
+  cannotPlan: (provider: string) =>
+    `${provider} has no read-only mode: it can neither plan nor review. Pick another model.`,
+  plannerNotFound: () => "The planner agent cannot be found.",
+  plannerWithoutWorkspace: () => "The planner belongs to no workspace.",
+  orchestrationOff: () => "Orchestration is not turned on for this agent.",
+  detachedHead: () => "The orchestrator needs a branch: the repository is on a detached HEAD.",
+  missingIdentity: () => "The orchestrator commits each task: set git user.name and user.email for this repository.",
+  mergeConflict: (branch: string, files: string[]) => `Merge conflict with ${branch} in: ${files.join(", ")}`,
+  mergeFailed: (branch: string, reason: string) => `Merging ${branch} failed: ${reason}`,
+  noteRepoTeam: (path: string) => `Team read from ${path}.`,
+  noteDirty: () => "Uncommitted changes in the workspace are not included: the run starts from the last commit.",
+  planTitle: (request: string) => `Plan · ${request}`,
+  integrationTitle: (request: string) => `Integration · ${request}`,
+  taskTitle: (title: string) => `Task · ${title}`,
+  implementationTitle: (taskId: string) => `${taskId} · implementation`,
+  reviewTitle: (taskId: string, round: number) => `${taskId} · review ${round}`,
+};
+
+export type ServerText = typeof en;
+
+const fr: ServerText = {
+  role: { planner: "Planificateur", implementer: "Implémenteur", reviewer: "Relecteur" },
+  workspaceNotFound: () => "Espace de travail introuvable.",
+  runUnknown: (runId) => `Exécution inconnue : ${runId}`,
+  runNotActive: () => "Cette exécution n'est plus en cours.",
+  runCancelled: () => "Exécution annulée.",
+  planNotWaiting: () => "Ce plan n'attend pas de validation.",
+  planRejected: (reason) => `Plan refusé : ${reason}.`,
+  planMissing: () => "Le plan manque.",
+  plannerMissing: () => "Le planificateur manque.",
+  onlyFinishedCleanup: () => "Seule une exécution terminée peut être rangée.",
+  alreadyCleaned: () => "Cette exécution est déjà rangée.",
+  dependencyFailed: () => "Une tâche dont elle dépend n'a pas abouti.",
+  tasksUnfinished: (count) => (count === 1 ? "1 tâche n'a pas abouti." : `${count} tâches n'ont pas abouti.`),
+  integrationMissing: () => "La branche d'intégration manque.",
+  findingsRemain: () => "Des constats bloquants restent après les tours de correction.",
+  diffTooLarge: (limit) => `Le diff dépasse ${limit} caractères : découpe cette tâche pour qu'elle reste relisible.`,
+  noDirectory: (workspaceId) => `L'espace de travail ${workspaceId} n'a pas de dossier.`,
+  invalidSettings: (reason) => `Réglages de l'orchestrateur invalides : ${reason}`,
+  pluginStopped: () => "Le plugin s'est arrêté pendant l'exécution.",
+  stepFailed: (step, reason) => `${step} : ${reason}`,
+  implementation: () => "Implémentation",
+  fix: () => "Correction",
+  answer: () => "Réponse",
+  correctedAnswer: () => "Réponse corrigée",
+  unusableAnswer: (reason) => `Réponse inexploitable après correction : ${reason}`,
+  timedOut: (minutes) => `délai de ${minutes} min dépassé`,
+  agentFailed: () => "l'agent s'est arrêté sur une erreur",
+  repoConfigNotJson: (path) => `${path} n'est pas du JSON valide.`,
+  repoConfigInvalid: (path, issues) => `${path} est invalide : ${issues}`,
+  notAProfileOrModel: (role, ref) => `${role} : « ${ref} » n'est ni un profil ni un modèle (fournisseur/modèle).`,
+  providerUnavailable: (who, provider, reason) =>
+    `${who} : le fournisseur ${provider} n'est pas disponible sur cet hôte${reason ? ` : ${reason}` : ""}.`,
+  modelNotOffered: (who, provider, model) => `${who} : ${provider} ne propose pas le modèle ${model}.`,
+  thinkingNotOffered: (who, level, model, levels) =>
+    `${who} : le niveau de réflexion « ${level} » n'existe pas pour ${model}${levels.length > 0 ? ` (choix : ${levels.join(", ")})` : ""}.`,
+  modeNotOffered: (who, provider, mode) => `${who} : ${provider} n'a pas de mode « ${mode} ».`,
+  noReadOnlyMode: (who, provider) => `${who} : ${provider} n'a pas de mode lecture seule, ce profil ne peut ni planifier ni relire.`,
+  cannotPlan: (provider) => `${provider} n'a pas de mode lecture seule : il ne peut ni planifier ni relire. Choisis un autre modèle.`,
+  plannerNotFound: () => "L'agent planificateur est introuvable.",
+  plannerWithoutWorkspace: () => "Le planificateur n'appartient à aucun espace de travail.",
+  orchestrationOff: () => "L'orchestration n'est pas activée sur cet agent.",
+  detachedHead: () => "L'orchestrateur a besoin d'une branche : le dépôt est en HEAD détaché.",
+  missingIdentity: () => "L'orchestrateur commite chaque tâche : configure git user.name et user.email pour ce dépôt.",
+  mergeConflict: (branch, files) => `Conflit de fusion avec ${branch} sur : ${files.join(", ")}`,
+  mergeFailed: (branch, reason) => `La fusion de ${branch} a échoué : ${reason}`,
+  noteRepoTeam: (path) => `Équipe lue dans ${path}.`,
+  noteDirty: () =>
+    "Les changements non commités de l'espace de travail ne sont pas inclus : l'exécution part du dernier commit.",
+  planTitle: (request) => `Plan · ${request}`,
+  integrationTitle: (request) => `Intégration · ${request}`,
+  taskTitle: (title) => `Tâche · ${title}`,
+  implementationTitle: (taskId) => `${taskId} · implémentation`,
+  reviewTitle: (taskId, round) => `${taskId} · relecture ${round}`,
+};
+
+export const SERVER_TEXT: Record<Locale, ServerText> = { en, fr };
+
+/** A message for people, written in the language of whoever reads it: the caller's, or the run's. */
+export type Message = (text: ServerText) => string;
+
+/** An error people read. Its message is English; `messageIn` tells it in another language. */
+export class UserError extends Error {
+  constructor(readonly describe: Message) {
+    super(describe(en));
+  }
+}
+
+export function messageIn(locale: Locale, error: unknown): string {
+  return error instanceof UserError ? error.describe(SERVER_TEXT[locale]) : errorMessage(error);
+}
+
+/** Runs work for someone, and tells them its error in their language. */
+export async function inLocale<T>(locale: Locale, work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    throw new Error(messageIn(locale, error));
+  }
+}

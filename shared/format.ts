@@ -5,7 +5,7 @@ export function errorMessage(error: unknown): string {
 
 /** Zod issues as one line people can act on: where, then what. */
 export function formatIssues(issues: readonly { path: readonly PropertyKey[]; message: string }[]): string {
-  return issues.map((issue) => `${issue.path.map(String).join(".") || "racine"} : ${issue.message}`).join(" ; ");
+  return issues.map((issue) => `${issue.path.map(String).join(".") || "root"}: ${issue.message}`).join("; ");
 }
 
 /** Text without its accents, so « équipe » matches « equipe » and slugs stay ASCII. */

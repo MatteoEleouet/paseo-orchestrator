@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { formatIssues, stripAccents } from "../shared/format";
+import { localeOf } from "../shared/locale";
 import { DEFAULT_PROFILES } from "../shared/settings";
 import type { Run, TaskState } from "../shared/run";
 import { KeyedQueue } from "./queue";
@@ -49,7 +50,16 @@ describe("formatIssues", () => {
         { path: [], message: "expected object" },
         { path: ["roles", "planner"], message: "required" },
       ]),
-      "racine : expected object ; roles.planner : required",
+      "root: expected object; roles.planner: required",
+    );
+  });
+});
+
+describe("localeOf", () => {
+  it("speaks French to a French app and English to any other", () => {
+    assert.deepEqual(
+      ["fr", "fr-FR", "FR-ca", "en-US", "de", "", undefined, null].map(localeOf),
+      ["fr", "fr", "fr", "en", "en", "en", "en", "en"],
     );
   });
 });
@@ -95,6 +105,7 @@ describe("RunStore history", () => {
     request: "demande",
     planOnly: false,
     origin: "orchestrator",
+    locale: "en",
     status,
     roles: { planner: DEFAULT_PROFILES[0], implementer: DEFAULT_PROFILES[1], reviewer: DEFAULT_PROFILES[1] },
     plannerAgentId: null,

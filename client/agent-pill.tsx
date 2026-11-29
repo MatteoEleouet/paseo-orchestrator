@@ -1,6 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { type PluginSurfaceProps, useAgent } from "@getpaseo/plugin/client";
 import { Pressable, Text } from "react-native";
+import { useText } from "./i18n";
 import { agentBadge } from "./presentation";
 
 export type Navigation = PluginSurfaceProps["navigation"];
@@ -17,13 +18,14 @@ export function AgentPill({
   theme: PluginTheme;
   navigation: Navigation;
 }) {
+  const { t } = useText();
   const agent = useAgent(agentId, ({ status, attentionReason }) => ({ status, attention: attentionReason }));
-  const badge = agentBadge(theme, agent);
+  const badge = agentBadge(theme, t, agent);
   const open = navigation ? () => navigation.openAgent({ agentId }) : undefined;
   return (
     <Pressable
       accessibilityRole={open ? "button" : undefined}
-      accessibilityLabel={`${label}, ${badge.description}`}
+      accessibilityLabel={t("agent.pill", { label, state: badge.description })}
       disabled={!open}
       onPress={open}
       style={{

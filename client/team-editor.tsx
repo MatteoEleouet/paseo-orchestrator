@@ -5,7 +5,9 @@ import { Pressable, Text, View } from "react-native";
 import { errorMessage } from "../shared/format";
 import type { ModelOption, ThinkingLevel } from "./catalog";
 import { EffortSlider } from "./effort-slider";
+import { useText } from "./i18n";
 import { ModelMenu } from "./model-menu";
+import { ModePicker, type ModeChoice } from "./mode-picker";
 
 /** One role of the team: its model menu and its reasoning slider. */
 export interface TeamRow {
@@ -31,6 +33,13 @@ export interface TeamRow {
   /** True when no level is forced and `level` is only the default. */
   levelIsDefault: boolean;
   onLevel?: (level: string) => void | Promise<void>;
+  /** The writing modes the implementer may run in; absent for read-only roles and the default team. */
+  modes?: ModeChoice[];
+  /** The mode picked, or null for the automatic one. */
+  mode?: string | null;
+  /** What the automatic mode resolves to on this provider. */
+  autoMode?: string;
+  onMode?: (mode: string | null) => void | Promise<void>;
 }
 
 /** Below this width a model name beside the slider gets cut, so the two stack. */
@@ -76,6 +85,7 @@ function RoleCard({
   onMenuOpen(open: boolean): void;
 }) {
   const toast = useToast();
+  const { t } = useText();
   const [pending, setPending] = useState(false);
   const run = (work: () => void | Promise<void>) => {
     setPending(true);
@@ -84,7 +94,7 @@ function RoleCard({
       .catch((error: unknown) => toast.error(errorMessage(error)))
       .finally(() => setPending(false));
   };
-  const { onSelect, onLevel } = row;
+  const { onSelect, onLevel, onMode } = row;
   // Under its field when stacked; across the whole card when the field sits beside the slider.
   const menu =
     menuOpen && onSelect ? (
@@ -132,7 +142,7 @@ function RoleCard({
             {row.hint}
           </Text>
         </View>
-        <Badge theme={theme} label={row.access === "read" ? "Lecture seule" : "Écrit le code"} />
+        <Badge theme={theme} label={t(`access.${row.access}`)} />
       </View>
       <View
         style={{
@@ -164,6 +174,16 @@ function RoleCard({
         </View>
       </View>
       {sideBySide ? menu : null}
+      {row.modes && row.modes.length > 0 && onMode ? (
+        <ModePicker
+          modes={row.modes}
+          mode={row.mode ?? null}
+          autoMode={row.autoMode}
+          theme={theme}
+          disabled={pending}
+          onMode={(mode) => run(() => onMode(mode))}
+        />
+      ) : null}
     </View>
   );
 }
@@ -197,12 +217,13 @@ function ModelField({
   disabled: boolean;
   onPress?: () => void;
 }) {
+  const { t } = useText();
   const current = row.current;
   const second = current ? [current.group, current.detail].filter(Boolean).join(" · ") : "";
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`Choisir le modèle : ${row.title}`}
+      accessibilityLabel={t("editor.chooseModel", { role: row.title })}
       accessibilityState={{ expanded: open, disabled: !onPress || disabled }}
       disabled={!onPress || disabled}
       onPress={onPress}
@@ -221,7 +242,7 @@ function ModelField({
       <View style={{ flex: 1, minWidth: 0 }}>
         {/* A long name wraps rather than losing its end. */}
         <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "600" }} numberOfLines={2}>
-          {current?.label ?? "Aucun modèle"}
+          {current?.label ?? t("editor.noModel")}
         </Text>
         {second ? (
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }} numberOfLines={2}>
@@ -232,7 +253,7 @@ function ModelField({
       {onPress ? (
         <Icon name={open ? "ChevronUp" : "ChevronDown"} size={18} color={theme.colors.foregroundMuted} />
       ) : (
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>fixé</Text>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{t("editor.fixed")}</Text>
       )}
     </Pressable>
   );

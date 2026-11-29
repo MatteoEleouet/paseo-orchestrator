@@ -14,6 +14,7 @@ import { orchestratorSettings } from "./shared/settings";
 import { registerComposerPlanner } from "./server/composer";
 import { Engine } from "./server/engine";
 import { RunStore } from "./server/store";
+import { inLocale } from "./server/text";
 
 export default function contribute(server: PluginServerContext) {
   const store = new RunStore();
@@ -21,23 +22,27 @@ export default function contribute(server: PluginServerContext) {
 
   registerComposerPlanner(server, engine);
 
-  server.handle(getTeam, ({ workspaceId }, { paseo }) => engine.team(paseo, workspaceId));
-  server.handle(syncComposerTeam, async ({ agentId }, { paseo }) => ({
-    runId: await engine.syncComposerTeam(agentId, paseo),
-  }));
-  server.handle(startRun, async (input, { paseo }) => ({ runId: await engine.start(input, paseo) }));
-  server.handle(approveRun, async ({ runId, workspaceId }, { paseo }) => {
-    await engine.approve(runId, paseo, workspaceId);
-    return { runId };
-  });
-  server.handle(cancelRun, async ({ runId, workspaceId }, { paseo }) => {
-    await engine.cancel(runId, paseo, workspaceId);
-    return { runId };
-  });
-  server.handle(cleanupRun, async ({ runId, workspaceId }, { paseo }) => ({
-    runId,
-    archived: await engine.cleanup(runId, paseo, workspaceId),
-  }));
+  // Each call names the app's language, so its error reads in it.
+  server.handle(getTeam, ({ workspaceId, locale }, { paseo }) => inLocale(locale, () => engine.team(paseo, workspaceId)));
+  server.handle(syncComposerTeam, ({ agentId, locale }, { paseo }) =>
+    inLocale(locale, async () => ({ runId: await engine.syncComposerTeam(agentId, paseo) })),
+  );
+  server.handle(startRun, (input, { paseo }) => inLocale(input.locale, async () => ({ runId: await engine.start(input, paseo) })));
+  server.handle(approveRun, ({ runId, workspaceId, locale }, { paseo }) =>
+    inLocale(locale, async () => {
+      await engine.approve(runId, paseo, workspaceId);
+      return { runId };
+    }),
+  );
+  server.handle(cancelRun, ({ runId, workspaceId, locale }, { paseo }) =>
+    inLocale(locale, async () => {
+      await engine.cancel(runId, paseo, workspaceId);
+      return { runId };
+    }),
+  );
+  server.handle(cleanupRun, ({ runId, workspaceId, locale }, { paseo }) =>
+    inLocale(locale, async () => ({ runId, archived: await engine.cleanup(runId, paseo, workspaceId) })),
+  );
 
   server.handle(watchRuns, async ({ workspaceId }, { paseo, push, signal }) => {
     const { gitDir } = await engine.repoOf(paseo, workspaceId);

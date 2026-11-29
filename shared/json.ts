@@ -40,7 +40,7 @@ function balancedObjects(text: string): string[] {
 
 /** The first candidate that is valid JSON and matches the schema; otherwise the most useful error. */
 export function parseAgentJson<T>(schema: ZodType<T>, text: string): ParseResult<T> {
-  let error = "la réponse ne contient pas de JSON lisible";
+  let error = "the answer holds no readable JSON";
   for (const candidate of jsonCandidates(text)) {
     let raw: unknown;
     try {

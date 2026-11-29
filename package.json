@@ -2,11 +2,30 @@
   "name": "paseo-orchestrator",
   "private": true,
   "version": "0.1.0",
-  "description": "Paseo plugin: a planner model of your choice designs the plan, interchangeable implementers build in parallel worktrees, a fresh read-only reviewer checks each task.",
+  "description": "Paseo plugin: a planner designs, implementers code in parallel worktrees and a fresh reviewer checks each task, with any Paseo model in any role.",
+  "author": "Matteo Eleouet",
+  "homepage": "https://github.com/MatteoEleouet/paseo-orchestrator#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MatteoEleouet/paseo-orchestrator.git"
+  },
+  "bugs": {
+    "url": "https://github.com/MatteoEleouet/paseo-orchestrator/issues"
+  },
+  "keywords": [
+    "paseo",
+    "paseo-plugin",
+    "coding-agents",
+    "orchestration",
+    "code-review",
+    "worktrees"
+  ],
   "license": "MIT",
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",
+    "OVERVIEW.fr.md",
+    "docs/media/",
     "index.client.tsx",
     "index.server.ts",
     "client/",
@@ -15,7 +34,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test \"server/**/*.test.ts\""
+    "test": "node --import tsx --test \"server/**/*.test.ts\" \"client/**/*.test.ts\""
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.18.1",

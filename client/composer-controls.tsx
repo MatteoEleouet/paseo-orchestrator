@@ -5,48 +5,48 @@ import {
   usePaseo,
   useSettings,
 } from "@getpaseo/plugin/client";
-import { Action, Modal, Select, Toggle } from "@getpaseo/plugin/client/ui";
+import { Action, Modal, Select, Toggle, useToast } from "@getpaseo/plugin/client/ui";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
-import { pickMode } from "../shared/provider";
+import { errorMessage } from "../shared/format";
+import { isReadOnlyMode, pickMode } from "../shared/provider";
 import {
   COMPOSER_TEAM_KEY,
   composerTeamOf,
   modelRef,
   orchestratorSettings,
+  REPO_CONFIG_PATH,
   resolveProfile,
   ROLE_ACCESS,
-  ROLE_LABELS,
   type ComposerTeam,
   type Profile,
   type RoleChoice,
 } from "../shared/settings";
-import { thinkingChoices, useModelCatalog, useReadOnlyModes, useThinkingLevels, type ModelCatalog } from "./catalog";
+import {
+  hostQueries,
+  useModelCatalog,
+  useReadOnlyModes,
+  useThinkingChoices,
+  useThinkingLevels,
+  type ModelCatalog,
+  type ModelOption,
+} from "./catalog";
+import { useText, type Translate } from "./i18n";
 import { Button } from "./kit";
 import { ROLE_ICONS, useRoleRow } from "./role-row";
-import type { ModelOption } from "./catalog";
 import { TeamEditor, type TeamRow } from "./team-editor";
 
 type TeamRole = "implementer" | "reviewer";
+// The team is plain JSON, which the metadata accepts; its zod type just does not say so.
 type MetadataValue = Parameters<PluginComposer["setMetadata"]>[0][string];
 
-const ROLE_SHORT: Record<TeamRole, string> = { implementer: "Code", reviewer: "Relecture" };
-/** The team role left to the repository's `.agents/orchestrator.json` or the plugin settings. */
-const TEAM_DEFAULT = {
-  id: "",
-  label: "Équipe par défaut",
-  detail: "celle du dépôt (.agents/orchestrator.json) ou des réglages",
-};
+/** The id of the option that leaves a role to the repository's team file or the plugin settings. */
+const TEAM_DEFAULT_ID = "";
 
-const ROLE_HINTS: Record<TeamRole, string> = {
-  implementer: "Code chaque tâche dans son worktree",
-  reviewer: "Vérifie chaque tâche avec un regard neuf",
-};
-
-const THINKING_LABELS: Record<TeamRole, string> = {
-  implementer: "Réflexion de l'implémenteur",
-  reviewer: "Réflexion du relecteur",
-};
+function teamDefault(t: Translate): ModelOption {
+  return { id: TEAM_DEFAULT_ID, label: t("team.default"), detail: t("team.defaultDetail", { path: REPO_CONFIG_PATH }) };
+}
 
 function saveTeam(composer: PluginComposer, team: ComposerTeam | null): Promise<void> {
   return composer.setMetadata({ [COMPOSER_TEAM_KEY]: team as MetadataValue });
@@ -59,6 +59,8 @@ function saveTeam(composer: PluginComposer, team: ComposerTeam | null): Promise<
 export function OrchestrateToggle() {
   const composer = useComposer();
   const paseo = usePaseo();
+  const toast = useToast();
+  const { t, locale } = useText();
   const settings = useSettings(orchestratorSettings);
   const team = composerTeamOf(composer.agent.metadata);
   const provider = composer.agent.provider;
@@ -67,52 +69,57 @@ export function OrchestrateToggle() {
 
   // Another model, or another mode picked by hand, must not leave the planner able to write.
   useEffect(() => {
-    if (enabled && readOnlyMode && composer.agent.mode !== readOnlyMode) {
-      void composer.setMode(readOnlyMode).catch(() => undefined);
-    }
-  }, [enabled, readOnlyMode, composer.agent.mode, composer]);
+    if (!enabled || !readOnlyMode || composer.agent.mode === readOnlyMode) return;
+    void composer
+      .setMode(readOnlyMode)
+      .catch((error: unknown) => toast.error(t("team.readOnlyNotApplied", { error: errorMessage(error) })));
+  }, [enabled, readOnlyMode, composer.agent.mode, composer, toast, t]);
 
   if (composer.context === "agent") return null;
   return (
     <Toggle
-      title="Orchestrer : ce modèle planifie, une équipe implémente et relit"
+      title={t("team.toggle")}
       icon="Workflow"
       value={enabled}
       disabled={settings.status !== "ready"}
       onValueChange={async ({ value }) => {
         if (!value) {
           await saveTeam(composer, null);
-          if (team?.previousMode) await composer.setMode(team.previousMode).catch(() => undefined);
+          if (!team?.previousMode) return;
+          await composer
+            .setMode(team.previousMode)
+            .catch((error: unknown) => toast.error(t("team.modeNotRestored", { error: errorMessage(error) })));
           return;
         }
         if (settings.status !== "ready") return;
-        if (!provider) throw new Error("Choisis d'abord le modèle qui planifiera.");
+        if (!provider) throw new Error(t("team.pickPlannerFirst"));
         const mode = pickMode((await paseo.providers.listModes(provider)).modes ?? [], "read");
-        if (!mode) throw new Error(`${provider} n'a pas de mode lecture seule : choisis un autre modèle pour planifier.`);
-        // Both roles start on the default team, which a repository's .agents/orchestrator.json can set.
-        await saveTeam(composer, { implementer: null, reviewer: null, previousMode: composer.agent.mode });
+        if (!mode) throw new Error(t("team.noReadOnlyMode", { provider }));
+        // Both roles start on the default team, which a repository's team file can set.
+        await saveTeam(composer, { implementer: null, reviewer: null, previousMode: composer.agent.mode, locale });
         await composer.setMode(mode);
       }}
     />
   );
 }
 
-/** Wide layouts: one "Équipe" control that opens the whole team, planner included, in a dialog. */
+/** Wide layouts: one "Team" control that opens the whole team, planner included, in a dialog. */
 export function TeamButton({ theme, layout }: PluginComposerItemProps) {
   const composer = useComposer();
+  const { t } = useText();
   const team = composerTeamOf(composer.agent.metadata);
   const [open, setOpen] = useState(false);
   // On a phone the item lives in the composer's overflow sheet; the per-role pickers serve there.
   if (!team || layout.compact) return null;
   return (
     <>
-      <Action title="Équipe" icon="Users" onPress={() => setOpen(true)} />
-      <Modal title="Équipe" open={open} onOpenChange={setOpen}>
+      <Action title={t("team.button")} icon="Users" onPress={() => setOpen(true)} />
+      <Modal title={t("team.button")} open={open} onOpenChange={setOpen}>
         <Modal.Content>
-          <Text style={{ color: theme.colors.foregroundMuted }}>Le modèle et l'effort de chaque rôle, pour cette demande.</Text>
+          <Text style={{ color: theme.colors.foregroundMuted }}>{t("team.intro")}</Text>
           <ComposerTeamEditor composer={composer} team={team} theme={theme} />
           <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
-            <Button theme={theme} label="Terminé" onPress={() => setOpen(false)} />
+            <Button theme={theme} label={t("team.done")} onPress={() => setOpen(false)} />
           </View>
         </Modal.Content>
       </Modal>
@@ -129,47 +136,49 @@ function ComposerTeamEditor({
   team: ComposerTeam;
   theme: PluginComposerItemProps["theme"];
 }) {
+  const { t } = useText();
   const settings = useSettings(orchestratorSettings);
   const profiles = settings.status === "ready" ? settings.values.profiles : [];
   const catalog = useModelCatalog(profiles);
+  const planner = usePlannerRow(composer, profiles, catalog, t);
+  const implementer = useTeamRow("implementer", composer, team, profiles, catalog, t);
+  const reviewer = useTeamRow("reviewer", composer, team, profiles, catalog, t);
+  return <TeamEditor rows={[planner, implementer, reviewer]} theme={theme} compact={false} />;
+}
 
-  const plannerProvider = composer.agent.provider;
-  const plannerModel = composer.agent.model;
-  const plannerLevels = useThinkingLevels(plannerProvider, plannerModel);
-  // A running agent keeps its provider; its model is set for good, its reasoning still moves.
-  const plannerFixed = composer.context === "agent";
-  const planner: TeamRow = {
+/** The planner is the composer's own model: its row drives the composer's pickers. */
+function usePlannerRow(composer: PluginComposer, profiles: Profile[], catalog: ModelCatalog, t: Translate): TeamRow {
+  const { provider, model, thinking } = composer.agent;
+  const levels = useThinkingLevels(provider, model);
+  let current: ModelOption | null = null;
+  if (provider && model) current = catalog.describeRef(modelRef(provider, model));
+  else if (provider) current = { id: provider, label: t("editor.defaultModel"), detail: provider };
+  return {
     key: "planner",
-    title: ROLE_LABELS.planner,
-    hint: "Conçoit le plan : c'est le modèle de ce composer",
+    title: t("role.planner"),
+    hint: t("roleHint.composerPlanner"),
     icon: ROLE_ICONS.planner,
     access: "read",
     options: catalog.options("read"),
     menuNote: catalog.note("read"),
-    current: plannerProvider
-      ? plannerModel
-        ? catalog.describe({ id: modelRef(plannerProvider, plannerModel), label: plannerModel, provider: plannerProvider, model: plannerModel })
-        : { id: plannerProvider, label: "Modèle par défaut", detail: plannerProvider }
-      : null,
-    onSelect: plannerFixed
-      ? undefined
-      : async (option) => {
-          // A profile brings its reasoning level along; a bare model keeps the composer's.
-          const picked = resolveProfile(profiles, option.id);
-          if (!picked) return;
-          if (picked.provider !== plannerProvider) await composer.setProvider(picked.provider);
-          await composer.setModel(picked.model);
-          if (picked.thinking) await composer.setThinking(picked.thinking);
-        },
-    levels: plannerLevels,
-    level: composer.agent.thinking,
-    levelIsDefault: composer.agent.thinking === null,
+    current,
+    // A running agent keeps its provider; its model is set for good, its reasoning still moves.
+    onSelect:
+      composer.context === "agent"
+        ? undefined
+        : async (option) => {
+            // A profile brings its reasoning level along; a bare model keeps the composer's.
+            const picked = resolveProfile(profiles, option.id);
+            if (!picked) return;
+            if (picked.provider !== provider) await composer.setProvider(picked.provider);
+            await composer.setModel(picked.model);
+            if (picked.thinking) await composer.setThinking(picked.thinking);
+          },
+    levels,
+    level: thinking,
+    levelIsDefault: thinking === null,
     onLevel: (level) => composer.setThinking(level),
   };
-
-  const implementer = useTeamRow("implementer", composer, team, profiles, catalog);
-  const reviewer = useTeamRow("reviewer", composer, team, profiles, catalog);
-  return <TeamEditor rows={[planner, implementer, reviewer]} theme={theme} compact={false} />;
 }
 
 /** The implementer or the reviewer: any model of the host, or the default team. */
@@ -179,17 +188,19 @@ function useTeamRow(
   team: ComposerTeam,
   profiles: Profile[],
   catalog: ModelCatalog,
+  t: Translate,
 ): TeamRow {
   const choice = team[role];
   const update = (next: RoleChoice | null) => saveTeam(composer, { ...team, [role]: next });
-  const row = useRoleRow(role, { hint: ROLE_HINTS[role], profiles, catalog, choice, onChange: update });
+  const row = useRoleRow(role, { profiles, catalog, choice, onChange: update });
+  const fallback = teamDefault(t);
   return {
     ...row,
-    options: [TEAM_DEFAULT, ...row.options],
-    current: choice ? row.current : TEAM_DEFAULT,
-    onSelect: (option) => update(option.id === TEAM_DEFAULT.id ? null : { profile: option.id, thinking: null }),
+    options: [fallback, ...row.options],
+    current: choice ? row.current : fallback,
+    onSelect: (option) => update(option.id === TEAM_DEFAULT_ID ? null : { profile: option.id, thinking: null, mode: null }),
     levels: choice ? row.levels : [],
-    levelNote: choice ? undefined : "celui de l'équipe par défaut",
+    levelNote: choice ? undefined : t("team.defaultEffort"),
   };
 }
 
@@ -206,44 +217,70 @@ function useCompactRole(role: TeamRole) {
 
 /** Phones: the implementer's or reviewer's model, as a row of the composer's overflow sheet. */
 function CompactProfileSelect({ role, layout }: { role: TeamRole; layout: PluginComposerItemProps["layout"] }) {
-  const { team, profiles, choice, profile, update } = useCompactRole(role);
+  const { t } = useText();
+  const { team, profiles, choice, update } = useCompactRole(role);
   const catalog = useModelCatalog(profiles);
   if (!team || !layout.compact) return null;
-  const options: ModelOption[] = [TEAM_DEFAULT, ...catalog.options(ROLE_ACCESS[role])];
+  const options = [teamDefault(t), ...catalog.options(ROLE_ACCESS[role])];
   // A stored choice that no longer resolves shows as such, not as the default team.
-  const current = profile
-    ? catalog.describe(profile)
-    : choice
-      ? { id: choice.profile, label: choice.profile, detail: "Ni un profil ni un modèle de cet hôte" }
-      : undefined;
+  const current = choice ? catalog.describeRef(choice.profile) : undefined;
   if (current && !options.some((option) => option.id === current.id)) options.push(current);
   return (
     <Select
-      title={ROLE_LABELS[role]}
+      title={t(`role.${role}`)}
       icon={ROLE_ICONS[role]}
-      value={current?.id ?? TEAM_DEFAULT.id}
+      value={current?.id ?? TEAM_DEFAULT_ID}
       options={options.map((option) => ({
         value: option.id,
-        label: `${ROLE_SHORT[role]} · ${option.label}`,
+        label: t("team.compactOption", { role: t(`roleShort.${role}`), model: option.label }),
         description: option.group ? `${option.group} · ${option.detail}` : option.detail,
       }))}
-      onValueChange={({ value }) => update(value === TEAM_DEFAULT.id ? null : { profile: value, thinking: null })}
+      onValueChange={({ value }) => update(value === TEAM_DEFAULT_ID ? null : { profile: value, thinking: null, mode: null })}
     />
   );
 }
 
 /** Phones: the implementer's or reviewer's reasoning, as a row of the composer's overflow sheet. */
 function CompactThinkingSelect({ role, layout }: { role: TeamRole; layout: PluginComposerItemProps["layout"] }) {
+  const { t } = useText();
   const { team, choice, profile, update } = useCompactRole(role);
   const levels = useThinkingLevels(profile?.provider, profile?.model);
+  const choices = useThinkingChoices(levels, profile?.thinking);
   if (!team || !choice || !layout.compact || levels.length === 0) return null;
   return (
     <Select
-      title={THINKING_LABELS[role]}
+      title={t(`roleThinking.${role}`)}
       icon="Brain"
       value={choice.thinking ?? ""}
-      options={thinkingChoices(levels, profile?.thinking)}
-      onValueChange={({ value }) => update({ profile: choice.profile, thinking: value || null })}
+      options={choices}
+      onValueChange={({ value }) => update({ ...choice, thinking: value || null })}
+    />
+  );
+}
+
+/** Phones: the implementer's mode, as a row of the composer's overflow sheet. */
+export function CompactImplementerMode({ layout }: PluginComposerItemProps) {
+  const { t } = useText();
+  const paseo = usePaseo();
+  const { team, choice, profile, update } = useCompactRole("implementer");
+  const modes = useQuery({ ...hostQueries.modes(paseo, profile?.provider ?? ""), enabled: Boolean(profile) });
+  const writing = (modes.data ?? []).filter((mode) => !isReadOnlyMode(mode));
+  if (!team || !choice || !layout.compact || writing.length === 0) return null;
+  const auto = profile?.writeMode ?? pickMode(modes.data ?? [], "write");
+  return (
+    <Select
+      title={t("roleMode.implementer")}
+      icon="ShieldAlert"
+      value={choice.mode ?? ""}
+      options={[
+        { value: "", label: auto ? t("editor.modeAutoWith", { mode: auto }) : t("editor.modeAuto") },
+        ...writing.map((mode) => ({
+          value: mode.id,
+          label: mode.label,
+          description: mode.colorTier === "dangerous" ? t("editor.modeDangerous") : undefined,
+        })),
+      ]}
+      onValueChange={({ value }) => update({ ...choice, mode: value || null })}
     />
   );
 }

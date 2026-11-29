@@ -2,13 +2,14 @@ import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { errorMessage } from "../shared/format";
 import type { Access } from "../shared/provider";
 import { modelRef, ROLE_ACCESS, type Profile, type Role } from "../shared/settings";
+import type { Message } from "./text";
 
 export type PaseoApi = PluginHandlerContext["paseo"];
 export type AgentHandle = Awaited<ReturnType<PaseoApi["agents"]["create"]>>;
 export type WorkspaceHandle = Awaited<ReturnType<PaseoApi["workspaces"]["create"]>>;
 type TurnResult = Awaited<ReturnType<AgentHandle["waitForFinish"]>>;
 
-export type TurnOutcome = { ok: true; text: string } | { ok: false; error: string };
+export type TurnOutcome = { ok: true; text: string } | { ok: false; error: Message };
 
 const PERMISSION_POLL_MS = 3_000;
 
@@ -38,7 +39,7 @@ export interface TurnOptions {
 }
 
 const READ_ONLY_DENIAL =
-  "Tu es en lecture seule : ne modifie rien et réponds directement avec le bloc json demandé.";
+  "You are read-only: do not modify anything and answer directly with the requested json block.";
 
 /**
  * Waits for a turn to end, or for the run to be cancelled. A permission request does not end a turn:
@@ -76,15 +77,15 @@ export async function finishTurn(
     result = await Promise.race([agent.waitForFinish(Math.max(deadline - Date.now(), 1)), cancelled]);
   }
   await setWaiting(false);
-  if (!result || signal.aborted) return { ok: false, error: "Exécution annulée." };
+  if (!result || signal.aborted) return { ok: false, error: (t) => t.runCancelled() };
   switch (result.status) {
     case "idle":
       return { ok: true, text: result.lastMessage ?? "" };
     case "permission":
     case "timeout":
-      return { ok: false, error: `délai de ${Math.round(timeoutMs / 60_000)} min dépassé` };
+      return { ok: false, error: (t) => t.timedOut(Math.round(timeoutMs / 60_000)) };
     case "error":
-      return { ok: false, error: result.error ?? "l'agent s'est arrêté sur une erreur" };
+      return { ok: false, error: (t) => result.error ?? t.agentFailed() };
   }
 }
 

@@ -4,6 +4,8 @@ import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { stripAccents } from "../shared/format";
 import type { ModelOption } from "./catalog";
+import { useText } from "./i18n";
+import { ChoiceChip } from "./kit";
 
 /** A list longer than this gets a search field. */
 const SEARCH_FROM = 8;
@@ -33,6 +35,7 @@ export function ModelMenu({
   compact: boolean;
   onSelect(option: ModelOption): void;
 }) {
+  const { t } = useText();
   const groupNames = [...new Set(options.flatMap((option) => (option.group ? [option.group] : [])))];
   const [group, setGroup] = useState<string | null>(
     current?.group && groupNames.length > 1 && groupNames.includes(current.group) ? current.group : null,
@@ -86,9 +89,9 @@ export function ModelMenu({
               if (query === "" && text !== "") setGroup(null);
               setQuery(text);
             }}
-            placeholder={`Rechercher parmi ${options.length} modèles`}
+            placeholder={t("editor.searchPlaceholder", { count: options.length })}
             placeholderTextColor={theme.colors.foregroundMuted}
-            accessibilityLabel="Rechercher un modèle"
+            accessibilityLabel={t("editor.searchLabel")}
             autoFocus={!compact}
             autoCorrect={false}
             autoCapitalize="none"
@@ -102,9 +105,9 @@ export function ModelMenu({
       {groupNames.length > 1 ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
           {[null, ...groupNames].map((name) => (
-            <FilterChip
+            <ChoiceChip
               key={name ?? ""}
-              label={name ?? "Tous"}
+              label={name ?? t("editor.all")}
               selected={group === name}
               theme={theme}
               onPress={() => setGroup(name)}
@@ -114,7 +117,7 @@ export function ModelMenu({
       ) : null}
       <ScrollView style={{ maxHeight: MENU_MAX_HEIGHT }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
         {groups.length === 0 ? (
-          <Text style={{ padding: 10, fontSize: 13, color: theme.colors.foregroundMuted }}>Aucun modèle ne correspond.</Text>
+          <Text style={{ padding: 10, fontSize: 13, color: theme.colors.foregroundMuted }}>{t("editor.noMatch")}</Text>
         ) : null}
         {groups.map((entry) => (
           <View key={entry.name ?? ""} style={{ gap: 2 }}>
@@ -152,43 +155,6 @@ export function ModelMenu({
   );
 }
 
-function FilterChip({
-  label,
-  selected,
-  theme,
-  onPress,
-}: {
-  label: string;
-  selected: boolean;
-  theme: PluginTheme;
-  onPress(): void;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ selected }}
-      onPress={onPress}
-      style={({ pressed }) => ({
-        paddingHorizontal: 10,
-        paddingVertical: 5,
-        borderRadius: 999,
-        borderWidth: 1,
-        borderColor: selected ? theme.colors.accent : theme.colors.border,
-        backgroundColor: selected ? theme.colors.accent : pressed ? theme.colors.surface2 : "transparent",
-      })}
-    >
-      <Text
-        style={{
-          fontSize: 12,
-          fontWeight: "600",
-          color: selected ? theme.colors.accentForeground : theme.colors.foregroundMuted,
-        }}
-      >
-        {label}
-      </Text>
-    </Pressable>
-  );
-}
 
 function MenuRow({
   option,

@@ -49,6 +49,7 @@ import { KeyedQueue } from "./queue";
 import { composerRoles, effectiveSettings, plannerSnapshot, prepareRoles, selectRoles } from "./roles";
 import { blockedTasks, readyTasks } from "./schedule";
 import type { RunStore } from "./store";
+import { messageIn, SERVER_TEXT, UserError, type Message, type ServerText } from "./text";
 
 type StartInput = RpcInput<typeof startRun>;
 type TurnStart = Parameters<typeof finishTurn>[1];
@@ -89,7 +90,7 @@ export class Engine {
   /** Resolves the repository a workspace belongs to and loads its run history. */
   async repoOf(paseo: PaseoApi, workspaceId: string): Promise<{ root: string; gitDir: string }> {
     const workspace = await paseo.workspaces.ref(workspaceId).refresh();
-    if (!workspace) throw new Error("Espace de travail introuvable.");
+    if (!workspace) throw new UserError((t) => t.workspaceNotFound());
     const directory = workspace.workspaceDirectory;
     const [root, gitDir] = await Promise.all([repoRoot(directory), commonDir(directory)]);
     await this.store.load(gitDir);
@@ -100,7 +101,8 @@ export class Engine {
   async team(paseo: PaseoApi, workspaceId: string): Promise<RpcOutput<typeof getTeam>> {
     const { root } = await this.repoOf(paseo, workspaceId);
     const { settings, repoConfigPath } = await effectiveSettings(await this.readSettings(), root);
-    return { profiles: settings.profiles, roles: settings.roles, thinking: settings.thinking, repoConfigPath };
+    const { profiles, roles, thinking, modes } = settings;
+    return { profiles, roles, thinking, modes, repoConfigPath };
   }
 
   async start(input: StartInput, paseo: PaseoApi): Promise<string> {
@@ -119,7 +121,8 @@ export class Engine {
       roles,
       plannerAgentId: null,
       plan: null,
-      notes: repoConfigPath ? [`Équipe lue dans ${repoConfigPath}.`] : [],
+      locale: input.locale,
+      notes: repoConfigPath ? [SERVER_TEXT[input.locale].noteRepoTeam(repoConfigPath)] : [],
     });
     await this.persist(run);
     this.launch(run, paseo, () => this.plan(run, paseo, settings));
@@ -128,7 +131,7 @@ export class Engine {
 
   async approve(runId: string, paseo: PaseoApi, workspaceId?: string): Promise<void> {
     const run = await this.runOf(runId, paseo, workspaceId);
-    if (run.status !== "plan_ready" || this.active.has(runId)) throw new Error("Ce plan n'attend pas de validation.");
+    if (run.status !== "plan_ready" || this.active.has(runId)) throw new UserError((t) => t.planNotWaiting());
     // Flipped before any await, so a second tap or another device cannot start the run twice.
     run.status = "running";
     try {
@@ -154,7 +157,7 @@ export class Engine {
 
   private async recordPlan(agentId: string, plan: Plan, paseo: PaseoApi): Promise<Run> {
     const graphError = findGraphError(plan.tasks);
-    if (graphError) throw new Error(`Plan refusé : ${graphError}.`);
+    if (graphError) throw new UserError((t) => t.planRejected(graphError));
     const planner = await plannerSnapshot(paseo, agentId);
     const { root, gitDir } = await this.repoOf(paseo, planner.workspaceId);
     const { settings, repoConfigPath } = await effectiveSettings(await this.readSettings(), root);
@@ -180,7 +183,8 @@ export class Engine {
       roles: await composerRoles(paseo, settings, planner),
       plannerAgentId: agentId,
       plan,
-      notes: repoConfigPath ? [`Profils lus dans ${repoConfigPath}.`] : [],
+      locale: planner.team.locale,
+      notes: repoConfigPath ? [SERVER_TEXT[planner.team.locale].noteRepoTeam(repoConfigPath)] : [],
     });
     await this.save(run, paseo);
     return run;
@@ -218,7 +222,7 @@ export class Engine {
     const run = await this.runOf(runId, paseo, workspaceId);
     const active = this.active.get(runId);
     if (!active) {
-      if (run.status !== "plan_ready") throw new Error("Cette exécution n'est plus en cours.");
+      if (run.status !== "plan_ready") throw new UserError((t) => t.runNotActive());
       run.status = "cancelled";
       await this.save(run, paseo);
       return;
@@ -236,9 +240,9 @@ export class Engine {
   async cleanup(runId: string, paseo: PaseoApi, workspaceId?: string): Promise<number> {
     const run = await this.runOf(runId, paseo, workspaceId);
     if (this.active.has(runId) || !TERMINAL_RUN_STATUSES.includes(run.status)) {
-      throw new Error("Seule une exécution terminée peut être rangée.");
+      throw new UserError((t) => t.onlyFinishedCleanup());
     }
-    if (run.cleanedAt) throw new Error("Cette exécution est déjà rangée.");
+    if (run.cleanedAt) throw new UserError((t) => t.alreadyCleaned());
     const results = await Promise.all([
       ...run.tasks.map((task) => this.archiveTaskWorkspace(run, task, paseo)),
       run.integration ? archiveWorkspace(paseo, run.integration.workspaceId) : Promise.resolve(false),
@@ -284,7 +288,7 @@ export class Engine {
     void work()
       .catch(async (error: unknown) => {
         run.status = signal.aborted ? "cancelled" : "failed";
-        run.error = signal.aborted ? null : errorMessage(error);
+        run.error = signal.aborted ? null : messageIn(run.locale, error);
         stopUnfinishedTasks(run);
         await this.save(run, paseo);
       })
@@ -297,7 +301,7 @@ export class Engine {
   private async plan(run: Run, paseo: PaseoApi, settings: OrchestratorSettings): Promise<void> {
     const planner = await paseo.workspaces.ref(run.workspaceId).agents.create({
       config: agentConfig(run.roles.planner, "planner"),
-      title: `Plan · ${shorten(run.request, 60)}`,
+      title: textOf(run).planTitle(shorten(run.request, 60)),
       prompt: plannerPrompt(run.request),
       labels: labels(run, "planner"),
     });
@@ -326,7 +330,7 @@ export class Engine {
     const branch = `orchestrator/${slugify(run.request)}-${run.id.slice(0, 6)}`;
     const integration = await paseo.workspaces.create({
       source: { kind: "worktree", cwd: run.repoDir, action: "branch-off", refName: run.baseRef, branchName: branch },
-      title: `Intégration · ${shorten(run.request, 40)}`,
+      title: textOf(run).integrationTitle(shorten(run.request, 40)),
     });
     run.integration = { workspaceId: integration.id, branch, directory: await directoryOf(integration) };
     await this.save(run, paseo);
@@ -338,7 +342,7 @@ export class Engine {
       for (let blocked = blockedTasks(run.tasks); blocked.length > 0; blocked = blockedTasks(run.tasks)) {
         for (const task of blocked) {
           task.status = "blocked";
-          task.error = "Une tâche dont elle dépend n'a pas abouti.";
+          task.error = textOf(run).dependencyFailed();
         }
       }
       for (const task of signal.aborted ? [] : readyTasks(run.tasks)) {
@@ -350,7 +354,7 @@ export class Engine {
           this.runTask(run, task, index, paseo, limits)
             .catch(async (error: unknown) => {
               task.status = signal.aborted ? "cancelled" : "failed";
-              task.error = signal.aborted ? null : errorMessage(error);
+              task.error = signal.aborted ? null : messageIn(run.locale, error);
               task.waitingPermission = false;
               await this.save(run, paseo);
             })
@@ -371,7 +375,7 @@ export class Engine {
     } else {
       const unfinished = run.tasks.filter((task) => task.status !== "done").length;
       run.status = unfinished === 0 ? "done" : "failed";
-      run.error = unfinished === 0 ? null : `${unfinished} tâche(s) n'ont pas abouti.`;
+      run.error = unfinished === 0 ? null : textOf(run).tasksUnfinished(unfinished);
     }
     await this.save(run, paseo);
   }
@@ -380,12 +384,12 @@ export class Engine {
     const plan = requirePlan(run);
     const planTask = plan.tasks[index];
     const integration = run.integration;
-    if (!integration) throw new Error("La branche d'intégration manque.");
+    if (!integration) throw new UserError((t) => t.integrationMissing());
     const branch = `${integration.branch}--${index + 1}`;
 
     const workspace = await paseo.workspaces.create({
       source: { kind: "worktree", cwd: run.repoDir, action: "branch-off", refName: integration.branch, branchName: branch },
-      title: `Tâche · ${shorten(task.title, 50)}`,
+      title: textOf(run).taskTitle(shorten(task.title, 50)),
     });
     task.workspaceId = workspace.id;
     task.branch = branch;
@@ -402,12 +406,12 @@ export class Engine {
       },
     };
     const implementer = await this.createWorker(run, workspace, "implementer", {
-      title: `${task.id} · implémentation`,
+      title: textOf(run).implementationTitle(task.id),
       prompt: implementerPrompt(plan, planTask),
     });
     task.implementerAgentId = implementer.id;
     await this.save(run, paseo);
-    await this.turn(run, implementer, (ms) => implementer.waitForFinish(ms), turn, "Implémentation");
+    await this.turn(run, implementer, (ms) => implementer.waitForFinish(ms), turn, (t) => t.implementation());
 
     for (;;) {
       this.checkpoint(run);
@@ -416,11 +420,11 @@ export class Engine {
       const verdict = await this.review(run, task, planTask, workspace, directory, limits);
       task.verdict = verdict;
       if (!isBlocking(verdict)) break;
-      if (task.round >= limits.fixRounds) throw new Error("Des constats bloquants restent après les tours de correction.");
+      if (task.round >= limits.fixRounds) throw new UserError((t) => t.findingsRemain());
       task.round += 1;
       task.status = "fixing";
       await this.save(run, paseo);
-      await this.turn(run, implementer, (ms) => implementer.run(fixPrompt(verdict), { timeoutMs: ms }), turn, "Correction");
+      await this.turn(run, implementer, (ms) => implementer.run(fixPrompt(verdict), { timeoutMs: ms }), turn, (t) => t.fix());
     }
 
     this.checkpoint(run);
@@ -448,10 +452,10 @@ export class Engine {
     const { stat, diff } = await stagedChanges(directory);
     if (diff === "") return NO_CHANGES_VERDICT;
     if (diff.length > MAX_DIFF_CHARS) {
-      throw new Error(`Le diff dépasse ${MAX_DIFF_CHARS} caractères : découpe cette tâche pour qu'elle reste relisible.`);
+      throw new UserError((t) => t.diffTooLarge(MAX_DIFF_CHARS));
     }
     const reviewer = await this.createWorker(run, workspace, "reviewer", {
-      title: `${task.id} · relecture ${task.round + 1}`,
+      title: textOf(run).reviewTitle(task.id, task.round + 1),
       prompt: reviewerPrompt(requirePlan(run), planTask, stat, diff),
     });
     task.reviewerAgentIds.push(reviewer.id);
@@ -478,7 +482,7 @@ export class Engine {
     // A cancel that landed while the agent was being created could not archive it.
     if (active.controller.signal.aborted) {
       await archiveAgent(agent);
-      throw new Error("Exécution annulée.");
+      throw new UserError((t) => t.runCancelled());
     }
     active.workers.add(agent);
     return agent;
@@ -490,12 +494,12 @@ export class Engine {
     agent: AgentHandle,
     start: TurnStart,
     options: Omit<TurnOptions, "signal">,
-    step: string,
+    step: Message,
   ): Promise<string> {
     const outcome = await finishTurn(agent, start, { ...options, signal: this.signalOf(run) });
     if (outcome.ok) return outcome.text;
     if (agent !== this.active.get(run.id)?.planner) await archiveAgent(agent);
-    throw new Error(`${step} : ${outcome.error}`);
+    throw new UserError((t) => t.stepFailed(step(t), outcome.error(t)));
   }
 
   /** Runs a turn that must answer with JSON, and gives the agent one chance to fix an unreadable answer. */
@@ -508,13 +512,13 @@ export class Engine {
     options: Omit<TurnOptions, "signal" | "access">,
   ): Promise<T> {
     const turn = { ...options, access: ROLE_ACCESS[role] };
-    const first = parse(await this.turn(run, agent, firstTurn, turn, "Réponse"));
+    const first = parse(await this.turn(run, agent, firstTurn, turn, (t) => t.answer()));
     if (first.ok) return first.value;
     const correction = jsonCorrectionPrompt(first.error);
     const second = parse(
-      await this.turn(run, agent, (ms) => agent.run(correction, { timeoutMs: ms }), turn, "Réponse corrigée"),
+      await this.turn(run, agent, (ms) => agent.run(correction, { timeoutMs: ms }), turn, (t) => t.correctedAnswer()),
     );
-    if (!second.ok) throw new Error(`Réponse inexploitable après correction : ${second.error}`);
+    if (!second.ok) throw new UserError((t) => t.unusableAnswer(second.error));
     return second.value;
   }
 
@@ -555,7 +559,7 @@ export class Engine {
 
   /** Stops the run's own flow once it has been cancelled. */
   private checkpoint(run: Run): void {
-    if (this.signalOf(run).aborted) throw new Error("Exécution annulée.");
+    if (this.signalOf(run).aborted) throw new UserError((t) => t.runCancelled());
   }
 
   private signalOf(run: Run): AbortSignal {
@@ -564,13 +568,13 @@ export class Engine {
 
   private activeOf(run: Run): ActiveRun {
     const active = this.active.get(run.id);
-    if (!active) throw new Error("Cette exécution n'est plus en cours.");
+    if (!active) throw new UserError((t) => t.runNotActive());
     return active;
   }
 
   private async readSettings(): Promise<OrchestratorSettings> {
     const state = await this.settings.read();
-    if (state.status !== "ready") throw new Error(`Réglages de l'orchestrateur invalides : ${state.error}`);
+    if (state.status !== "ready") throw new UserError((t) => t.invalidSettings(state.error));
     return state.values;
   }
 }
@@ -608,6 +612,7 @@ async function newRun(
     | "roles"
     | "plannerAgentId"
     | "plan"
+    | "locale"
     | "notes"
   >,
 ): Promise<Run> {
@@ -622,7 +627,7 @@ async function newRun(
     error: null,
     notes: [
       ...fields.notes,
-      ...(dirty ? ["Les changements non commités de l'espace de travail ne sont pas inclus : l'exécution part du dernier commit."] : []),
+      ...(dirty ? [SERVER_TEXT[fields.locale].noteDirty()] : []),
     ],
     cleanedAt: null,
     createdAt: now,
@@ -631,7 +636,7 @@ async function newRun(
 }
 
 function requirePlanner(run: Run): string {
-  if (!run.plannerAgentId) throw new Error("Le planificateur manque.");
+  if (!run.plannerAgentId) throw new UserError((t) => t.plannerMissing());
   return run.plannerAgentId;
 }
 
@@ -663,14 +668,19 @@ function limitsOf(settings: OrchestratorSettings): Limits {
 }
 
 function requirePlan(run: Run): Plan {
-  if (!run.plan) throw new Error("Le plan manque.");
+  if (!run.plan) throw new UserError((t) => t.planMissing());
   return run.plan;
 }
 
 async function directoryOf(workspace: WorkspaceHandle): Promise<string> {
   const directory = workspace.directory ?? (await workspace.refresh())?.workspaceDirectory;
-  if (!directory) throw new Error(`L'espace de travail ${workspace.id} n'a pas de dossier.`);
+  if (!directory) throw new UserError((t) => t.noDirectory(workspace.id));
   return directory;
+}
+
+/** What the run tells people, in the language it was started in. */
+function textOf(run: Run): ServerText {
+  return SERVER_TEXT[run.locale];
 }
 
 function labels(run: Run, role: Role): Record<string, string> {

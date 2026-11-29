@@ -13,6 +13,7 @@ import {
   PROPOSE_PLAN_TOOL,
 } from "./prompts";
 import { readOnlyModeOf } from "./roles";
+import { inLocale } from "./text";
 
 /** Set once the orchestrator reminded a planner of its role, so it never repeats it. */
 const REMINDED_KEY = "orchestrator.reminded";
@@ -31,18 +32,20 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
 
   const proposePlan = defineAgentTool({
     name: PROPOSE_PLAN_TOOL,
-    title: "Proposer le plan",
+    title: "Propose the plan",
     description: PROPOSE_PLAN_DESCRIPTION,
     input: PlanSchema,
     async execute(plan, { agent, paseo }) {
-      const run = await engine.proposePlan(agent.id, plan, paseo);
+      const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
+      const run = await inLocale(locale, () => engine.proposePlan(agent.id, plan, paseo));
       return { text: planReceivedMessage(run.tasks.length) };
     },
   });
 
   server.addHook("agent.create.before", async ({ request }, { paseo }) => {
-    if (!composerTeamOf(request.metadata)) return request;
-    const modeId = await readOnlyModeOf(paseo, request.config.provider);
+    const team = composerTeamOf(request.metadata);
+    if (!team) return request;
+    const modeId = await inLocale(team.locale, () => readOnlyModeOf(paseo, request.config.provider));
     const systemPrompt = [request.config.systemPrompt, ORCHESTRATOR_INSTRUCTIONS].filter(Boolean).join("\n\n");
     return { ...request, config: { ...request.config, modeId, systemPrompt } };
   });

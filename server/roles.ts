@@ -9,7 +9,6 @@ import {
   RepoConfigSchema,
   resolveProfile,
   ROLE_ACCESS,
-  ROLE_LABELS,
   ROLES,
   withRepoConfig,
   type ComposerTeam,
@@ -19,6 +18,7 @@ import {
   type RoleChoice,
 } from "../shared/settings";
 import type { PaseoApi } from "./agents";
+import { UserError, type ServerText } from "./text";
 
 export interface EffectiveSettings {
   settings: OrchestratorSettings;
@@ -41,11 +41,12 @@ export async function effectiveSettings(host: OrchestratorSettings, repoDir: str
   try {
     raw = JSON.parse(text);
   } catch {
-    throw new Error(`${REPO_CONFIG_PATH} n'est pas du JSON valide.`);
+    throw new UserError((t) => t.repoConfigNotJson(REPO_CONFIG_PATH));
   }
   const parsed = RepoConfigSchema.safeParse(raw);
   if (!parsed.success) {
-    throw new Error(`${REPO_CONFIG_PATH} est invalide : ${formatIssues(parsed.error.issues)}`);
+    const issues = formatIssues(parsed.error.issues);
+    throw new UserError((t) => t.repoConfigInvalid(REPO_CONFIG_PATH, issues));
   }
   return { settings: withRepoConfig(host, parsed.data), repoConfigPath: path };
 }
@@ -61,10 +62,12 @@ export function selectRoles(settings: OrchestratorSettings, choices: Partial<Rec
     const ref = choice?.profile ?? settings.roles[role];
     const profile = resolveProfile(settings.profiles, ref);
     if (!profile) {
-      throw new Error(`${ROLE_LABELS[role]} : « ${ref} » n'est ni un profil ni un modèle (fournisseur/modèle).`);
+      throw new UserError((t) => t.notAProfileOrModel(t.role[role], ref));
     }
     const thinking = choice ? choice.thinking : settings.thinking[role];
-    selected[role] = thinking ? { ...profile, thinking } : profile;
+    // Only the implementer writes; the planner and the reviewer keep their read-only mode.
+    const mode = ROLE_ACCESS[role] === "write" ? (choice ? choice.mode : settings.modes[role]) : null;
+    selected[role] = { ...profile, ...(thinking ? { thinking } : {}), ...(mode ? { writeMode: mode } : {}) };
   }
   return selected;
 }
@@ -84,29 +87,28 @@ export async function prepareRoles(
   const prepared = { ...roles };
   for (const role of only) {
     const profile = roles[role];
-    const who = `${ROLE_LABELS[role]} (${profile.label})`;
+    const who = (t: ServerText) => `${t.role[role]} (${profile.label})`;
     const availability = available.providers.find((entry) => entry.provider === profile.provider);
     if (!availability?.available) {
-      const reason = availability?.error ? ` : ${availability.error}` : "";
-      throw new Error(`${who} : le fournisseur ${profile.provider} n'est pas disponible sur cet hôte${reason}.`);
+      throw new UserError((t) => t.providerUnavailable(who(t), profile.provider, availability?.error ?? null));
     }
 
     const model = findModel(await catalog.models(profile.provider), profile.model);
-    if (!model) throw new Error(`${who} : ${profile.provider} ne propose pas le modèle ${profile.model}.`);
+    if (!model) throw new UserError((t) => t.modelNotOffered(who(t), profile.provider, profile.model));
     const levels = (model.thinkingOptions ?? []).map((option) => option.id);
     if (profile.thinking && !levels.includes(profile.thinking)) {
-      const choices = levels.length > 0 ? ` (choix : ${levels.join(", ")})` : "";
-      throw new Error(`${who} : le niveau de réflexion « ${profile.thinking} » n'existe pas pour ${model.label}${choices}.`);
+      const level = profile.thinking;
+      throw new UserError((t) => t.thinkingNotOffered(who(t), level, model.label, levels));
     }
 
     const modes = await catalog.modes(profile.provider);
     const access = ROLE_ACCESS[role];
     const mode = (access === "read" ? profile.readMode : profile.writeMode) ?? pickMode(modes, access);
     if (mode && modes.length > 0 && !modes.some((entry) => entry.id === mode)) {
-      throw new Error(`${who} : ${profile.provider} n'a pas de mode « ${mode} ».`);
+      throw new UserError((t) => t.modeNotOffered(who(t), profile.provider, mode));
     }
     if (access === "read" && !mode) {
-      throw new Error(`${who} : ${profile.provider} n'a pas de mode lecture seule, ce profil ne peut ni planifier ni relire.`);
+      throw new UserError((t) => t.noReadOnlyMode(who(t), profile.provider));
     }
     const named = { ...profile, label: modelLabel(profile, model) };
     prepared[role] = access === "read" ? { ...named, readMode: mode } : { ...named, writeMode: mode };
@@ -130,7 +132,7 @@ function modelLabel(profile: Profile, listed: ModelEntry | undefined): string {
 /** The read-only mode a provider offers, which an orchestrating agent must run in. */
 export async function readOnlyModeOf(paseo: PaseoApi, provider: string): Promise<string> {
   const mode = pickMode((await paseo.providers.listModes(provider)).modes ?? [], "read");
-  if (!mode) throw new Error(`${provider} n'a pas de mode lecture seule : il ne peut ni planifier ni relire. Choisis un autre modèle.`);
+  if (!mode) throw new UserError((t) => t.cannotPlan(provider));
   return mode;
 }
 
@@ -177,10 +179,10 @@ export async function plannerSnapshot(paseo: PaseoApi, agentId: string): Promise
   const agent = paseo.agents.ref(agentId);
   await agent.refresh();
   const snapshot = agent.current();
-  if (!snapshot) throw new Error("L'agent planificateur est introuvable.");
-  if (!snapshot.workspaceId) throw new Error("Le planificateur n'appartient à aucun espace de travail.");
+  if (!snapshot) throw new UserError((t) => t.plannerNotFound());
+  if (!snapshot.workspaceId) throw new UserError((t) => t.plannerWithoutWorkspace());
   const team = composerTeamOf(snapshot.metadata);
-  if (!team) throw new Error("L'orchestration n'est pas activée sur cet agent.");
+  if (!team) throw new UserError((t) => t.orchestrationOff());
   return {
     id: snapshot.id,
     workspaceId: snapshot.workspaceId,

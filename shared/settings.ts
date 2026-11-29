@@ -1,5 +1,6 @@
 import { defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
+import { LocaleSchema } from "./locale";
 import type { Access } from "./provider";
 
 export const ROLES = ["planner", "implementer", "reviewer"] as const;
@@ -8,11 +9,6 @@ export type Role = (typeof ROLES)[number];
 /** The planner and the reviewer never edit files; only the implementer writes. */
 export const ROLE_ACCESS: Record<Role, Access> = { planner: "read", implementer: "write", reviewer: "read" };
 
-export const ROLE_LABELS: Record<Role, string> = {
-  planner: "Planificateur",
-  implementer: "Implémenteur",
-  reviewer: "Relecteur",
-};
 
 /** A named launch configuration that any role can point to. */
 export const ProfileSchema = z.object({
@@ -35,10 +31,10 @@ export const RoleProfileSchema = ProfileSchema.extend({ id: z.string().min(1) })
 
 export const DEFAULT_PROFILES: Profile[] = [
   { id: "neon", label: "Gemini 4 Neon", provider: "antigravity", model: "gemini-4-neon", thinking: "high" },
-  { id: "hy4", label: "Hy4 Flash (gratuit)", provider: "opencode", model: "opencode/hy4-flash-free" },
+  { id: "hy4", label: "Hy4 Flash (free)", provider: "opencode", model: "opencode/hy4-flash-free" },
   {
     id: "deepseek-flash",
-    label: "DeepSeek v4.1 Flash (gratuit)",
+    label: "DeepSeek v4.1 Flash (free)",
     provider: "opencode",
     model: "opencode/deepseek-v4.1-flash-free",
   },
@@ -83,14 +79,18 @@ export const RoleAssignmentSchema = z.object({
   reviewer: z.string().default("hy4"),
 });
 
-/** A reasoning level per role, replacing the one of the role's profile; absent keeps the profile's. */
-export const RoleThinkingSchema = z.object({ planner: z.string(), implementer: z.string(), reviewer: z.string() }).partial();
+/** A value per role, replacing the one of the role's profile; absent keeps the profile's. */
+export const PerRoleSchema = z.object({ planner: z.string(), implementer: z.string(), reviewer: z.string() }).partial();
 
 /**
- * One role's choice for a run: a profile id or `provider/model`, and a reasoning level that replaces
- * the profile's when set.
+ * One role's choice for a run: a profile id or `provider/model`, a reasoning level that replaces the
+ * profile's when set, and for the implementer a mode (null takes the profile's, else a reviewed auto mode).
  */
-export const RoleChoiceSchema = z.object({ profile: z.string(), thinking: z.string().nullable().default(null) });
+export const RoleChoiceSchema = z.object({
+  profile: z.string(),
+  thinking: z.string().nullable().default(null),
+  mode: z.string().nullable().default(null),
+});
 export type RoleChoice = z.infer<typeof RoleChoiceSchema>;
 
 /**
@@ -105,6 +105,8 @@ export const ComposerTeamSchema = z.object({
   reviewer: RoleChoiceSchema.nullable().default(null),
   /** The composer's mode before orchestration made it read-only, given back when it is turned off. */
   previousMode: z.string().nullable().default(null),
+  /** The app's language when orchestration was turned on; the run speaks it. */
+  locale: LocaleSchema.default("en"),
 });
 export type ComposerTeam = z.infer<typeof ComposerTeamSchema>;
 
@@ -113,8 +115,12 @@ export function composerTeamOf(metadata: Readonly<Record<string, unknown>> | nul
   return ComposerTeamSchema.safeParse(metadata?.[COMPOSER_TEAM_KEY]).data ?? null;
 }
 
-const ParallelSchema = z.number().int().min(1).max(8);
-const FixRoundsSchema = z.number().int().min(0).max(5);
+/** At most this many tasks run at once, and this many correction rounds follow a review. */
+export const MAX_PARALLEL = 8;
+export const MAX_FIX_ROUNDS = 5;
+
+const ParallelSchema = z.number().int().min(1).max(MAX_PARALLEL);
+const FixRoundsSchema = z.number().int().min(0).max(MAX_FIX_ROUNDS);
 const TimeoutsSchema = z.object({
   plan: z.number().int().min(1).max(120).default(15),
   implement: z.number().int().min(1).max(240).default(30),
@@ -142,7 +148,9 @@ export const orchestratorSettings = defineSettings({
   schema: z.object({
     profiles: z.array(ProfileSchema).default(DEFAULT_PROFILES),
     roles: RoleAssignmentSchema.prefault({}),
-    thinking: RoleThinkingSchema.prefault({}),
+    thinking: PerRoleSchema.prefault({}),
+    /** The implementer's mode; the other roles always run read-only. */
+    modes: PerRoleSchema.prefault({}),
     /** Tasks implemented at the same time, each in its own worktree. */
     parallel: ParallelSchema.default(3),
     /** Correction rounds a task gets after a review asks for changes. */
@@ -159,12 +167,26 @@ export const REPO_CONFIG_PATH = ".agents/orchestrator.json";
 export const RepoConfigSchema = z.object({
   profiles: z.array(ProfileSchema).default([]),
   roles: RoleAssignmentSchema.partial().default({}),
-  thinking: RoleThinkingSchema.default({}),
+  thinking: PerRoleSchema.default({}),
+  modes: PerRoleSchema.default({}),
   parallel: ParallelSchema.optional(),
   fixRounds: FixRoundsSchema.optional(),
   timeoutMinutes: TimeoutsSchema.partial().optional(),
 });
 export type RepoConfig = z.infer<typeof RepoConfigSchema>;
+
+/**
+ * A per-role value with the repository's on top. A host value was picked for the host's profile, so a
+ * repository that swaps the role's profile drops it.
+ */
+function perRole(repo: RepoConfig, host: z.infer<typeof PerRoleSchema>, own: z.infer<typeof PerRoleSchema>) {
+  return Object.fromEntries(
+    ROLES.flatMap((role) => {
+      const value = own[role] ?? (repo.roles[role] ? undefined : host[role]);
+      return value ? [[role, value]] : [];
+    }),
+  );
+}
 
 /** Host settings with the repository's team on top; a repository profile replaces a host profile of the same id. */
 export function withRepoConfig(host: OrchestratorSettings, repo: RepoConfig): OrchestratorSettings {
@@ -172,13 +194,8 @@ export function withRepoConfig(host: OrchestratorSettings, repo: RepoConfig): Or
   return {
     profiles: [...host.profiles.filter((profile) => !repoIds.has(profile.id)), ...repo.profiles],
     roles: { ...host.roles, ...repo.roles },
-    thinking: Object.fromEntries(
-      ROLES.flatMap((role) => {
-        // A host level was picked for the host's profile; a repository that swaps the profile drops it.
-        const level = repo.thinking[role] ?? (repo.roles[role] ? undefined : host.thinking[role]);
-        return level ? [[role, level]] : [];
-      }),
-    ),
+    thinking: perRole(repo, host.thinking, repo.thinking),
+    modes: perRole(repo, host.modes, repo.modes),
     parallel: repo.parallel ?? host.parallel,
     fixRounds: repo.fixRounds ?? host.fixRounds,
     timeoutMinutes: { ...host.timeoutMinutes, ...repo.timeoutMinutes },

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { errorMessage, formatIssues } from "../shared/format";
 import { RunSchema, stopUnfinishedTasks, TERMINAL_RUN_STATUSES, type Run } from "../shared/run";
 import { KeyedQueue } from "./queue";
+import { SERVER_TEXT, UserError } from "./text";
 
 type Listener = (run: Run) => void;
 
@@ -46,7 +47,7 @@ export class RunStore {
 
   get(runId: string): Run {
     const run = this.runs.get(runId);
-    if (!run) throw new Error(`Exécution inconnue : ${runId}`);
+    if (!run) throw new UserError((t) => t.runUnknown(runId));
     return run;
   }
 
@@ -95,7 +96,7 @@ async function readRunFile(path: string): Promise<Run | undefined> {
 
 function markInterrupted(run: Run): void {
   run.status = "interrupted";
-  run.error = "Le plugin s'est arrêté pendant l'exécution.";
+  run.error = SERVER_TEXT[run.locale].pluginStopped();
   stopUnfinishedTasks(run);
 }
 

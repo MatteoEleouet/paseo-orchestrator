@@ -1,7 +1,8 @@
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
+import { LocaleSchema } from "./locale";
 import { PlanSchema } from "./plan";
-import { ProfileSchema, RoleChoiceSchema, RoleProfileSchema, RoleThinkingSchema, type Profile } from "./settings";
+import { PerRoleSchema, ProfileSchema, RoleChoiceSchema, RoleProfileSchema, type Profile } from "./settings";
 import { VerdictSchema } from "./verdict";
 
 export const RunStatusSchema = z.enum([
@@ -64,6 +65,8 @@ export const RunSchema = z.object({
    * user started from the composer with orchestration turned on; its plans become runs, it is never archived.
    */
   origin: z.enum(["orchestrator", "composer"]).default("orchestrator"),
+  /** The language of whoever started the run: its errors, notes and agent titles use it. */
+  locale: LocaleSchema.default("en"),
   status: RunStatusSchema,
   /** Profiles frozen when the run started, so a plan approved later runs with the same roles. */
   roles: z.object({ planner: RoleProfileSchema, implementer: RoleProfileSchema, reviewer: RoleProfileSchema }),
@@ -82,6 +85,11 @@ export const RunSchema = z.object({
 export type Run = z.infer<typeof RunSchema>;
 
 export const TERMINAL_RUN_STATUSES: readonly RunStatus[] = ["done", "failed", "cancelled", "interrupted", "superseded"];
+
+/** A run whose agents are at work: it can be cancelled, and the sidebar counts it. */
+export function isActive(status: RunStatus): boolean {
+  return status === "planning" || status === "running";
+}
 
 export const TERMINAL_TASK_STATUSES: readonly TaskStatus[] = ["done", "failed", "blocked", "cancelled"];
 
@@ -109,12 +117,13 @@ export const startRun = defineRpc({
       .object({ planner: RoleChoiceSchema, implementer: RoleChoiceSchema, reviewer: RoleChoiceSchema })
       .partial()
       .default({}),
+    locale: LocaleSchema.default("en"),
   }),
   output: z.object({ runId: z.string() }),
 });
 
 /** Names a run; its workspace lets the daemon load the repository's history after a restart. */
-const RunRefSchema = z.object({ runId: z.string(), workspaceId: z.string().optional() });
+const RunRefSchema = z.object({ runId: z.string(), workspaceId: z.string().optional(), locale: LocaleSchema.default("en") });
 
 export const approveRun = defineRpc({
   name: "orchestrator.run.approve",
@@ -138,11 +147,12 @@ export const cleanupRun = defineRpc({
 /** The team a run in this workspace would get: host settings plus the repository's team file. */
 export const getTeam = defineRpc({
   name: "orchestrator.team.get",
-  input: z.object({ workspaceId: z.string() }),
+  input: z.object({ workspaceId: z.string(), locale: LocaleSchema.default("en") }),
   output: z.object({
     profiles: z.array(ProfileSchema),
     roles: z.object({ planner: z.string(), implementer: z.string(), reviewer: z.string() }),
-    thinking: RoleThinkingSchema,
+    thinking: PerRoleSchema,
+    modes: PerRoleSchema,
     repoConfigPath: z.string().nullable(),
   }),
 });
@@ -153,7 +163,7 @@ export const getTeam = defineRpc({
  */
 export const syncComposerTeam = defineRpc({
   name: "orchestrator.team.sync",
-  input: z.object({ agentId: z.string() }),
+  input: z.object({ agentId: z.string(), locale: LocaleSchema.default("en") }),
   output: z.object({ runId: z.string().nullable() }),
 });
 

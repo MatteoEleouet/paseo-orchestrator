@@ -1,7 +1,8 @@
 import { usePaseo } from "@getpaseo/plugin/client";
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { pickMode, type Access } from "../shared/provider";
-import { modelRef, parseModelRef, type Profile } from "../shared/settings";
+import { findModel, pickMode, type Access, type ModeInfo } from "../shared/provider";
+import { modelRef, parseModelRef, resolveProfile, type Profile } from "../shared/settings";
+import { useText } from "./i18n";
 
 /** A model a role can switch to, as the team editor shows it. */
 export interface ModelOption {
@@ -9,41 +10,68 @@ export interface ModelOption {
   label: string;
   /** Second line: the model id, what the option stands for, or why it cannot run. */
   detail: string;
-  /** The provider's name, which the menu lists the option under. */
+  /** The provider's name, or the profiles group, which the menu lists the option under. */
   group?: string;
   /** Listed but not selectable, such as a model whose provider this host cannot run. */
   disabled?: boolean;
 }
-
-const CATALOG_STALE_MS = 5 * 60_000;
 
 export interface ThinkingLevel {
   id: string;
   label: string;
 }
 
-/** A provider's models on this host, cached across the plugin's screens. */
+type Paseo = ReturnType<typeof usePaseo>;
+
+const CATALOG_STALE_MS = 5 * 60_000;
+
+/**
+ * What the plugin asks the host about its providers, one definition per question: every screen that
+ * asks shares the answer.
+ */
+export const hostQueries = {
+  available: (paseo: Paseo) => ({
+    queryKey: ["orchestrator", "providers"],
+    staleTime: CATALOG_STALE_MS,
+    queryFn: async () => (await paseo.providers.listAvailable()).providers.filter((entry) => entry.available),
+  }),
+  labels: (paseo: Paseo) => ({
+    queryKey: ["orchestrator", "provider-labels"],
+    staleTime: CATALOG_STALE_MS,
+    queryFn: async () => {
+      const { entries } = await paseo.providers.snapshot();
+      return new Map(entries.flatMap((entry) => (entry.label ? [[entry.provider, entry.label] as const] : [])));
+    },
+  }),
+  models: (paseo: Paseo, provider: string) => ({
+    queryKey: ["orchestrator", "models", provider],
+    staleTime: CATALOG_STALE_MS,
+    queryFn: async () => (await paseo.providers.listModels(provider)).models ?? [],
+  }),
+  modes: (paseo: Paseo, provider: string) => ({
+    queryKey: ["orchestrator", "modes", provider],
+    staleTime: CATALOG_STALE_MS,
+    queryFn: async () => (await paseo.providers.listModes(provider)).modes ?? [],
+  }),
+};
+
+/** A provider's models on this host. */
 export function useModels(provider: string | null | undefined) {
   const paseo = usePaseo();
-  return useQuery({
-    queryKey: ["orchestrator", "models", provider],
-    enabled: Boolean(provider),
-    staleTime: CATALOG_STALE_MS,
-    queryFn: async () => (await paseo.providers.listModels(provider ?? "")).models ?? [],
-  });
+  return useQuery({ ...hostQueries.models(paseo, provider ?? ""), enabled: Boolean(provider) });
 }
 
 /** The reasoning levels a model offers on this host; empty while loading and for a model without levels. */
 export function useThinkingLevels(provider: string | null | undefined, model: string | null | undefined): ThinkingLevel[] {
   const models = useModels(provider);
-  const entry = models.data?.find((candidate) => candidate.id === model || (model && candidate.aliases?.includes(model)));
-  return entry?.thinkingOptions ?? [];
+  return (model && findModel(models.data ?? [], model)?.thinkingOptions) || [];
 }
 
 /** Options of a reasoning picker; the empty value keeps the profile's own level. */
-export function thinkingChoices(levels: ThinkingLevel[], profileLevel: string | undefined): { value: string; label: string }[] {
+export function useThinkingChoices(levels: ThinkingLevel[], profileLevel: string | undefined): { value: string; label: string }[] {
+  const { t } = useText();
   return [
-    { value: "", label: profileLevel ? `Du profil (${profileLevel})` : "Par défaut" },
+    { value: "", label: profileLevel ? t("thinking.fromProfile", { level: profileLevel }) : t("thinking.default") },
     ...levels.map((level) => ({ value: level.id, label: level.label })),
   ];
 }
@@ -57,17 +85,8 @@ export interface Providers {
 
 export function useProviders(): Providers {
   const paseo = usePaseo();
-  const available = useQuery({
-    queryKey: ["orchestrator", "providers"],
-    staleTime: CATALOG_STALE_MS,
-    queryFn: async () => (await paseo.providers.listAvailable()).providers.filter((entry) => entry.available),
-  });
-  const labels = useQuery({
-    queryKey: ["orchestrator", "provider-labels"],
-    staleTime: CATALOG_STALE_MS,
-    queryFn: async () =>
-      new Map((await paseo.providers.snapshot()).entries.flatMap((entry) => (entry.label ? [[entry.provider, entry.label] as const] : []))),
-  });
+  const available = useQuery(hostQueries.available(paseo));
+  const labels = useQuery(hostQueries.labels(paseo));
   return {
     available: available.data ? new Set(available.data.map((entry) => entry.provider)) : null,
     labels: labels.data ?? new Map(),
@@ -84,9 +103,8 @@ export function useReadOnlyModes(providers: readonly string[]): Map<string, stri
   const paseo = usePaseo();
   const results = useQueries({
     queries: providers.map((provider) => ({
-      queryKey: ["orchestrator", "read-mode", provider],
-      staleTime: CATALOG_STALE_MS,
-      queryFn: async () => pickMode((await paseo.providers.listModes(provider)).modes ?? [], "read") ?? null,
+      ...hostQueries.modes(paseo, provider),
+      select: (modes: ModeInfo[]) => pickMode(modes, "read") ?? null,
     })),
   });
   return new Map(
@@ -96,11 +114,6 @@ export function useReadOnlyModes(providers: readonly string[]): Map<string, stri
     }),
   );
 }
-
-type ModelEntry = NonNullable<ReturnType<typeof useModels>["data"]>[number];
-
-/** Named profiles gather under this name, above the host's models. */
-export const PROFILES_GROUP = "Profils";
 
 /** The profiles and models of this host as the team editor offers them to a role. */
 export interface ModelCatalog {
@@ -113,48 +126,44 @@ export interface ModelCatalog {
   note(access: Access): string | undefined;
   /** How a profile reads in the editor; its id is what a role stores: the profile's, or `provider/model`. */
   describe(profile: Profile): ModelOption;
+  /** How a role's stored choice reads, including one that matches nothing on this host any more. */
+  describeRef(ref: string): ModelOption;
 }
 
 export function useModelCatalog(profiles: readonly Profile[]): ModelCatalog {
   const paseo = usePaseo();
+  const { t } = useText();
   const providers = useProviders();
   const ids = providers.available ? [...providers.available] : [];
-  // Same keys as useModels, so the menus and the reasoning sliders share one cache.
-  const lists = useQueries({
-    queries: ids.map((provider) => ({
-      queryKey: ["orchestrator", "models", provider],
-      staleTime: CATALOG_STALE_MS,
-      queryFn: async () => (await paseo.providers.listModels(provider)).models ?? [],
-    })),
-  });
+  const lists = useQueries({ queries: ids.map((provider) => hostQueries.models(paseo, provider)) });
   const readOnly = useReadOnlyModes(ids);
-  const models = new Map<string, ModelEntry[]>(
+  const models = new Map(
     ids.map((provider, index) => [provider, (lists[index]?.data ?? []).filter((entry) => entry.isSelectable !== false)]),
   );
   const group = (provider: string) => providers.labels.get(provider) ?? provider;
   const fits = (provider: string, access: Access) => access === "write" || Boolean(readOnly.get(provider));
+
   const describe = (profile: Profile): ModelOption => {
     const runnable = canRun(providers, profile.provider);
-    const named = !parseModelRef(profile.id);
-    const listed = models
-      .get(profile.provider)
-      ?.find((entry) => entry.id === profile.model || entry.aliases?.includes(profile.model));
-    const model = runnable ? profile.model : `${profile.model} · indisponible sur cet hôte`;
-    return named
-      ? {
-          id: profile.id,
-          label: profile.label,
-          detail: [group(profile.provider), model, profile.thinking && `réflexion ${profile.thinking}`].filter(Boolean).join(" · "),
-          group: PROFILES_GROUP,
-          disabled: !runnable,
-        }
-      : {
-          id: modelRef(profile.provider, listed?.id ?? profile.model),
-          label: listed?.label ?? profile.model,
-          detail: model,
-          group: group(profile.provider),
-          disabled: !runnable,
-        };
+    const model = runnable ? profile.model : t("editor.unavailable", { model: profile.model });
+    if (!parseModelRef(profile.id)) {
+      const thinking = profile.thinking && t("editor.reasoning", { level: profile.thinking });
+      return {
+        id: profile.id,
+        label: profile.label,
+        detail: [group(profile.provider), model, thinking].filter(Boolean).join(" · "),
+        group: t("editor.profiles"),
+        disabled: !runnable,
+      };
+    }
+    const listed = findModel(models.get(profile.provider) ?? [], profile.model);
+    return {
+      id: modelRef(profile.provider, listed?.id ?? profile.model),
+      label: listed?.label ?? profile.model,
+      detail: model,
+      group: group(profile.provider),
+      disabled: !runnable,
+    };
   };
 
   return {
@@ -179,11 +188,12 @@ export function useModelCatalog(profiles: readonly Profile[]): ModelCatalog {
       // Null once the host answered that the provider has no read-only mode.
       const missing = ids.filter((provider) => readOnly.get(provider) === null && (models.get(provider)?.length ?? 0) > 0);
       if (missing.length === 0) return undefined;
-      const names = missing.map(group).join(", ");
-      return missing.length === 1
-        ? `${names} n'a pas de mode lecture seule : il ne peut ni planifier ni relire.`
-        : `${names} n'ont pas de mode lecture seule : ils ne peuvent ni planifier ni relire.`;
+      return t("editor.noReadOnly", { count: missing.length, providers: missing.map(group).join(", ") });
     },
     describe,
+    describeRef: (ref) => {
+      const profile = resolveProfile(profiles, ref);
+      return profile ? describe(profile) : { id: ref, label: ref, detail: t("editor.unresolved") };
+    },
   };
 }

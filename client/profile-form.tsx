@@ -9,14 +9,15 @@ import {
 } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
+import { stripAccents } from "../shared/format";
 import type { Profile } from "../shared/settings";
-
-const DEFAULT_OPTION = { label: "Par défaut", value: "" };
-const AUTO_MODE_OPTION = { label: "Choisi automatiquement", value: "" };
+import { hostQueries } from "./catalog";
+import { useText } from "./i18n";
 
 /** Builds a profile from what the host's providers actually offer: models, reasoning levels, modes. */
 export function ProfileForm({ existingIds, onAdd }: { existingIds: ReadonlySet<string>; onAdd(profile: Profile): void }) {
   const paseo = usePaseo();
+  const { t } = useText();
   const labelInput = useRef<SettingsInputHandle>(null);
   const [provider, setProvider] = useState("");
   const [model, setModel] = useState("");
@@ -25,22 +26,15 @@ export function ProfileForm({ existingIds, onAdd }: { existingIds: ReadonlySet<s
   const [readMode, setReadMode] = useState("");
   const [label, setLabel] = useState("");
 
-  const providers = useQuery({
-    queryKey: ["orchestrator", "providers"],
-    queryFn: async () => (await paseo.providers.listAvailable()).providers.filter((entry) => entry.available),
-  });
-  const models = useQuery({
-    queryKey: ["orchestrator", "models", provider],
-    enabled: provider !== "",
-    queryFn: async () => (await paseo.providers.listModels(provider)).models ?? [],
-  });
-  const modes = useQuery({
-    queryKey: ["orchestrator", "modes", provider],
-    enabled: provider !== "",
-    queryFn: async () => (await paseo.providers.listModes(provider)).modes ?? [],
-  });
+  const providers = useQuery(hostQueries.available(paseo));
+  const models = useQuery({ ...hostQueries.models(paseo, provider), enabled: provider !== "" });
+  const modes = useQuery({ ...hostQueries.modes(paseo, provider), enabled: provider !== "" });
   const selectedModel = models.data?.find((entry) => entry.id === model);
-  const modeOptions = [AUTO_MODE_OPTION, ...(modes.data ?? []).map((mode) => ({ label: mode.label, value: mode.id }))];
+  const modeOptions = [
+    { label: t("profileForm.automatic"), value: "" },
+    ...(modes.data ?? []).map((mode) => ({ label: mode.label, value: mode.id })),
+  ];
+  const placeholder = (loading: boolean) => ({ label: loading ? t("profileForm.loading") : t("profileForm.choose"), value: "" });
 
   function chooseProvider(next: string) {
     setProvider(next);
@@ -67,26 +61,23 @@ export function ProfileForm({ existingIds, onAdd }: { existingIds: ReadonlySet<s
   }
 
   return (
-    <SettingsSection
-      title="Ajouter un profil"
-      info="Laisse les modes sur « Choisi automatiquement » : il prend le mode plan pour le planificateur et le relecteur, et un mode auto relu pour l'implémenteur."
-    >
+    <SettingsSection title={t("profileForm.title")} info={t("profileForm.info")}>
       <SettingsCard>
         <SettingsSelect
-          label="Fournisseur"
+          label={t("profileForm.provider")}
           value={provider}
           options={[
-            { label: providers.isLoading ? "Chargement…" : "Choisir", value: "" },
+            placeholder(providers.isLoading),
             ...(providers.data ?? []).map((entry) => ({ label: entry.provider, value: entry.provider })),
           ]}
           onValueChange={chooseProvider}
         />
         <SettingsSelect
-          label="Modèle"
+          label={t("profileForm.model")}
           disabled={provider === ""}
           value={model}
           options={[
-            { label: models.isLoading ? "Chargement…" : "Choisir", value: "" },
+            placeholder(models.isLoading),
             ...(models.data ?? []).map((entry) => ({ label: entry.label, value: entry.id })),
           ]}
           onValueChange={(next) => {
@@ -96,18 +87,21 @@ export function ProfileForm({ existingIds, onAdd }: { existingIds: ReadonlySet<s
         />
         {selectedModel?.thinkingOptions?.length ? (
           <SettingsSelect
-            label="Réflexion"
+            label={t("profileForm.thinking")}
             value={thinking}
-            options={[DEFAULT_OPTION, ...selectedModel.thinkingOptions.map((option) => ({ label: option.label, value: option.id }))]}
+            options={[
+              { label: t("profileForm.default"), value: "" },
+              ...selectedModel.thinkingOptions.map((option) => ({ label: option.label, value: option.id })),
+            ]}
             onValueChange={setThinking}
           />
         ) : null}
         {provider !== "" ? (
-          <SettingsSelect label="Mode écriture (implémenteur)" value={writeMode} options={modeOptions} onValueChange={setWriteMode} />
+          <SettingsSelect label={t("profileForm.writeMode")} value={writeMode} options={modeOptions} onValueChange={setWriteMode} />
         ) : null}
         {provider !== "" ? (
           <SettingsSelect
-            label="Mode lecture seule (planificateur, relecteur)"
+            label={t("profileForm.readMode")}
             value={readMode}
             options={modeOptions}
             onValueChange={setReadMode}
@@ -115,11 +109,16 @@ export function ProfileForm({ existingIds, onAdd }: { existingIds: ReadonlySet<s
         ) : null}
         <SettingsInput
           ref={labelInput}
-          label="Nom affiché"
-          placeholder={selectedModel?.label ?? "Mon profil"}
+          label={t("profileForm.name")}
+          placeholder={selectedModel?.label ?? t("profileForm.namePlaceholder")}
           onChangeText={setLabel}
         />
-        <SettingsAction label="Ajouter ce profil" actionLabel="Ajouter" disabled={provider === "" || model === ""} onPress={add} />
+        <SettingsAction
+          label={t("profileForm.addLabel")}
+          actionLabel={t("profileForm.add")}
+          disabled={provider === "" || model === ""}
+          onPress={add}
+        />
       </SettingsCard>
     </SettingsSection>
   );
@@ -127,12 +126,10 @@ export function ProfileForm({ existingIds, onAdd }: { existingIds: ReadonlySet<s
 
 function uniqueId(name: string, existing: ReadonlySet<string>): string {
   const base =
-    name
-      .normalize("NFKD")
-      .replace(/[̀-ͯ]/g, "")
+    stripAccents(name)
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^[^a-z]+|-+$/g, "") || "profil";
+      .replace(/^[^a-z]+|-+$/g, "") || "profile";
   let id = base;
   for (let suffix = 2; existing.has(id); suffix += 1) id = `${base}-${suffix}`;
   return id;

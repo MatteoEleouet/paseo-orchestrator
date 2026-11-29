@@ -1,6 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Pressable, Text, View } from "react-native";
 import type { ThinkingLevel } from "./catalog";
+import { useText } from "./i18n";
 
 const STOP = 16;
 const TRACK = 4;
@@ -8,7 +9,7 @@ const LABEL_WIDTH = 76;
 
 export function EffortSlider({
   levels,
-  note = "non réglable pour ce modèle",
+  note,
   level,
   isDefault,
   theme,
@@ -23,12 +24,15 @@ export function EffortSlider({
   disabled: boolean;
   onLevel?: (level: string) => void;
 }) {
+  const { t } = useText();
   const selected = levels.findIndex((entry) => entry.id === level);
   // The chosen level already stands out under the track; the header only says when nothing is forced.
-  const summary = levels.length === 0 ? note : isDefault ? "par défaut" : "";
+  let summary = "";
+  if (levels.length === 0) summary = note ?? t("editor.effortNone");
+  else if (isDefault) summary = t("editor.effortDefault");
   const header = (
     <View style={{ flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>Effort</Text>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>{t("editor.effort")}</Text>
       <Text
         style={{ flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: 12, fontStyle: "italic" }}
         numberOfLines={1}
@@ -68,7 +72,7 @@ export function EffortSlider({
             <Pressable
               key={entry.id}
               accessibilityRole="button"
-              accessibilityLabel={`Effort ${entry.label}`}
+              accessibilityLabel={t("editor.effortLevel", { level: entry.label })}
               accessibilityState={{ selected: isSelected, disabled: !enabled }}
               disabled={!enabled}
               onPress={() => onLevel?.(entry.id)}

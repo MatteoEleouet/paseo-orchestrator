@@ -4,10 +4,21 @@ import { Markdown, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { Text, View } from "react-native";
-import { approveRun, cancelRun, cleanupRun, TERMINAL_RUN_STATUSES, type Run, type TaskState } from "../shared/run";
+import { errorMessage } from "../shared/format";
+import {
+  approveRun,
+  cancelRun,
+  cleanupRun,
+  isActive,
+  roleLabel,
+  TERMINAL_RUN_STATUSES,
+  type Run,
+  type TaskState,
+} from "../shared/run";
 import { AgentPill, type Navigation } from "./agent-pill";
-import { Button, Chip, StatusDot } from "./kit";
-import { RUN_STATUS_LABELS, statusColor, taskStatusLabel } from "./presentation";
+import { useText, type Translate } from "./i18n";
+import { Button, RoleChips, StatusDot } from "./kit";
+import { statusColor, taskStatusLabel } from "./presentation";
 
 type Action = "approve" | "cancel" | "cleanup";
 
@@ -26,17 +37,18 @@ export function RunView({
   const cancel = useRpc(cancelRun);
   const cleanup = useRpc(cleanupRun);
   const toast = useToast();
+  const { t, locale } = useText();
   const act = useMutation({
     mutationFn: async (action: Action) => {
-      const ref = { runId: run.id, workspaceId: run.workspaceId };
+      const ref = { runId: run.id, workspaceId: run.workspaceId, locale };
       if (action === "approve") await approve(ref);
       else if (action === "cancel") await cancel(ref);
       else {
         const { archived } = await cleanup(ref);
-        toast.show(`${archived} espace(s) de travail archivé(s), les branches restent.`, { variant: "success" });
+        toast.show(t("run.cleaned", { count: archived }), { variant: "success" });
       }
     },
-    onError: (error) => toast.error(error instanceof Error ? error.message : String(error)),
+    onError: (error) => toast.error(errorMessage(error)),
   });
   const styles = useMemo(
     () => ({
@@ -57,7 +69,7 @@ export function RunView({
     }),
     [theme, compact, run.status],
   );
-  const active = run.status === "planning" || run.status === "running";
+  const active = isActive(run.status);
   const finished = TERMINAL_RUN_STATUSES.includes(run.status);
   const leftovers = run.integration !== null || run.tasks.some((task) => task.workspaceId !== null);
 
@@ -65,20 +77,23 @@ export function RunView({
     <View style={styles.card}>
       <View style={styles.row}>
         <StatusDot color={statusColor(theme, run.status)} />
-        <Text style={styles.status}>{RUN_STATUS_LABELS[run.status]}</Text>
-        <Text style={[styles.muted, { marginLeft: "auto" }]}>{new Date(run.createdAt).toLocaleString("fr-FR")}</Text>
+        <Text style={styles.status}>{t(`runStatus.${run.status}`)}</Text>
+        <Text style={[styles.muted, { marginLeft: "auto" }]}>{new Date(run.createdAt).toLocaleString(locale)}</Text>
       </View>
       <Text style={styles.text} selectable>
         {run.request}
       </Text>
-      <View style={styles.wrap}>
-        <Chip theme={theme} label="Plan" value={run.roles.planner.label} />
-        <Chip theme={theme} label="Code" value={run.roles.implementer.label} />
-        <Chip theme={theme} label="Relecture" value={run.roles.reviewer.label} />
-      </View>
+      <RoleChips
+        theme={theme}
+        roles={{
+          planner: roleLabel(run.roles.planner),
+          implementer: roleLabel(run.roles.implementer),
+          reviewer: roleLabel(run.roles.reviewer),
+        }}
+      />
       {run.plannerAgentId ? (
         <View style={styles.wrap}>
-          <AgentPill agentId={run.plannerAgentId} label="Planificateur" theme={theme} navigation={navigation} />
+          <AgentPill agentId={run.plannerAgentId} label={t("role.planner")} theme={theme} navigation={navigation} />
         </View>
       ) : null}
       {run.notes.map((note) => (
@@ -86,28 +101,33 @@ export function RunView({
           {note}
         </Text>
       ))}
-      {run.plan ? <Markdown>{planMarkdown(run)}</Markdown> : null}
+      {run.plan ? <Markdown>{planMarkdown(t, run)}</Markdown> : null}
       {run.tasks.map((task) => (
         <TaskRow key={task.id} task={task} theme={theme} navigation={navigation} />
       ))}
       {run.integration ? (
         <Text style={styles.muted} selectable>
-          Branche d'intégration : {run.integration.branch}
+          {t("run.integrationBranch", { branch: run.integration.branch })}
         </Text>
       ) : null}
       {run.error ? <Text style={styles.danger}>{run.error}</Text> : null}
       <View style={styles.wrap}>
         {run.status === "plan_ready" ? (
-          <Button theme={theme} label="Lancer l'implémentation" disabled={act.isPending} onPress={() => act.mutate("approve")} />
+          <Button
+            theme={theme}
+            label={t("run.startImplementation")}
+            disabled={act.isPending}
+            onPress={() => act.mutate("approve")}
+          />
         ) : null}
         {run.status === "plan_ready" || active ? (
-          <Button theme={theme} tone="danger" label="Annuler" disabled={act.isPending} onPress={() => act.mutate("cancel")} />
+          <Button theme={theme} tone="danger" label={t("run.cancel")} disabled={act.isPending} onPress={() => act.mutate("cancel")} />
         ) : null}
         {run.integration && navigation && !run.cleanedAt ? (
           <Button
             theme={theme}
             tone="secondary"
-            label="Ouvrir l'intégration"
+            label={t("run.openIntegration")}
             onPress={() => navigation.openWorkspace({ workspaceId: run.integration?.workspaceId ?? run.workspaceId })}
           />
         ) : null}
@@ -115,7 +135,7 @@ export function RunView({
           <Button
             theme={theme}
             tone="secondary"
-            label="Ranger les espaces de travail"
+            label={t("run.cleanup")}
             disabled={act.isPending}
             onPress={() => act.mutate("cleanup")}
           />
@@ -126,20 +146,27 @@ export function RunView({
 }
 
 function TaskRow({ task, theme, navigation }: { task: TaskState; theme: PluginTheme; navigation: Navigation }) {
-  const findings = task.verdict?.verdict === "A_CORRIGER" ? task.verdict.findings : [];
+  const { t } = useText();
+  const findings = task.verdict?.verdict === "CHANGES_REQUESTED" ? task.verdict.findings : [];
   return (
     <View style={{ gap: 4 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <StatusDot color={statusColor(theme, task.status, task.waitingPermission)} />
         <Text style={{ color: theme.colors.foreground, flexShrink: 1 }}>{task.title}</Text>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13, marginLeft: "auto" }}>{taskStatusLabel(task)}</Text>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13, marginLeft: "auto" }}>{taskStatusLabel(t, task)}</Text>
       </View>
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, marginLeft: 16 }}>{task.files.join(", ")}</Text>
       {task.implementerAgentId ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginLeft: 16 }}>
-          <AgentPill agentId={task.implementerAgentId} label="Code" theme={theme} navigation={navigation} />
+          <AgentPill agentId={task.implementerAgentId} label={t("roleShort.implementer")} theme={theme} navigation={navigation} />
           {task.reviewerAgentIds.map((agentId, index) => (
-            <AgentPill key={agentId} agentId={agentId} label={`Relecture ${index + 1}`} theme={theme} navigation={navigation} />
+            <AgentPill
+              key={agentId}
+              agentId={agentId}
+              label={t("agent.reviewRound", { round: index + 1 })}
+              theme={theme}
+              navigation={navigation}
+            />
           ))}
         </View>
       ) : null}
@@ -155,9 +182,9 @@ function TaskRow({ task, theme, navigation }: { task: TaskState; theme: PluginTh
   );
 }
 
-function planMarkdown(run: Run): string {
+function planMarkdown(t: Translate, run: Run): string {
   const plan = run.plan;
   if (!plan) return "";
   const decisions = plan.decisions.map((decision) => `- ${decision}`).join("\n");
-  return `**Objectif.** ${plan.goal}${decisions ? `\n\n**Décisions**\n\n${decisions}` : ""}`;
+  return `**${t("run.goal")}** ${plan.goal}${decisions ? `\n\n**${t("run.decisions")}**\n\n${decisions}` : ""}`;
 }

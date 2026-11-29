@@ -7,9 +7,10 @@ import {
 import { Icon, ScrollView, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { needsAttention, watchRecentRuns, type Run } from "../shared/run";
+import { isActive, needsAttention, watchRecentRuns, type Run } from "../shared/run";
+import { useText } from "./i18n";
 import { StatusDot } from "./kit";
-import { RUN_STATUS_LABELS, statusColor } from "./presentation";
+import { statusColor } from "./presentation";
 
 export const RECENT_RUNS_SCREEN = "overview";
 
@@ -23,7 +24,7 @@ function useRecentRuns(): Run[] {
 export function RunsSidebarItem({ theme, currentScreen, openScreen }: PluginSidebarItemProps) {
   const runs = useRecentRuns();
   const waiting = runs.filter(needsAttention).length;
-  const running = runs.filter((run) => run.status === "planning" || run.status === "running").length;
+  const running = runs.filter((run) => isActive(run.status)).length;
   const badge =
     waiting > 0 ? (
       <Badge theme={theme} count={waiting} color={theme.colors.statusWarning} />
@@ -43,6 +44,7 @@ export function RunsSidebarItem({ theme, currentScreen, openScreen }: PluginSide
 /** Every active run and every run of the last day, across repositories. */
 export function RecentRunsScreen({ theme, layout, navigation }: PluginScreenProps) {
   const runs = useRecentRuns();
+  const { t } = useText();
   return (
     <ScrollView
       style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
@@ -50,17 +52,10 @@ export function RecentRunsScreen({ theme, layout, navigation }: PluginScreenProp
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <Icon name="Workflow" size={20} color={theme.colors.accent} />
-        <Text style={{ color: theme.colors.foreground, fontSize: layout.compact ? 20 : 24, fontWeight: "700" }}>Orchestrateur</Text>
+        <Text style={{ color: theme.colors.foreground, fontSize: layout.compact ? 20 : 24, fontWeight: "700" }}>{t("app.name")}</Text>
       </View>
-      <Text style={{ color: theme.colors.foregroundMuted }}>
-        Exécutions en cours et de la dernière journée, tous dépôts confondus. L'historique complet d'un dépôt est dans son
-        panneau Orchestrateur.
-      </Text>
-      {runs.length === 0 ? (
-        <Text style={{ color: theme.colors.foregroundMuted }}>
-          Aucune exécution récente. Lance /orchestrer dans un espace de travail.
-        </Text>
-      ) : null}
+      <Text style={{ color: theme.colors.foregroundMuted }}>{t("recent.intro")}</Text>
+      {runs.length === 0 ? <Text style={{ color: theme.colors.foregroundMuted }}>{t("recent.empty")}</Text> : null}
       {runs.map((run) => (
         <RunRow
           key={run.id}
@@ -81,14 +76,12 @@ export function RecentRunsScreen({ theme, layout, navigation }: PluginScreenProp
 }
 
 function RunRow({ run, theme, onOpen }: { run: Run; theme: PluginTheme; onOpen?: () => void }) {
+  const { t } = useText();
   const merged = run.tasks.filter((task) => task.status === "done").length;
   const repository = run.repoDir.split(/[\\/]/).pop() ?? run.repoDir;
-  const attention =
-    run.status === "plan_ready"
-      ? "Plan à valider"
-      : run.tasks.some((task) => task.waitingPermission)
-        ? "Une tâche attend une permission"
-        : null;
+  let attention: string | null = null;
+  if (run.status === "plan_ready") attention = t("recent.planToApprove");
+  else if (run.tasks.some((task) => task.waitingPermission)) attention = t("recent.taskWaitingPermission");
   return (
     <Pressable
       accessibilityRole={onOpen ? "button" : undefined}
@@ -106,14 +99,14 @@ function RunRow({ run, theme, onOpen }: { run: Run; theme: PluginTheme; onOpen?:
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <StatusDot color={statusColor(theme, run.status)} />
-        <Text style={{ color: statusColor(theme, run.status), fontWeight: "600" }}>{RUN_STATUS_LABELS[run.status]}</Text>
+        <Text style={{ color: statusColor(theme, run.status), fontWeight: "600" }}>{t(`runStatus.${run.status}`)}</Text>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13, marginLeft: "auto" }}>{repository}</Text>
       </View>
       <Text style={{ color: theme.colors.foreground }} numberOfLines={2}>
         {run.request}
       </Text>
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>
-        {run.tasks.length > 0 ? `${merged}/${run.tasks.length} tâche(s) fusionnée(s)` : "Plan en cours"}
+        {run.tasks.length > 0 ? t("recent.merged", { merged, count: run.tasks.length }) : t("recent.planning")}
       </Text>
       {attention ? <Text style={{ color: theme.colors.statusWarning, fontSize: 13 }}>{attention}</Text> : null}
     </Pressable>
