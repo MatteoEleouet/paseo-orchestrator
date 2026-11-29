@@ -175,6 +175,13 @@ export const NO_CHANGES_VERDICT: Verdict = {
   ],
 };
 
+/** Sent when tasks merged first changed the same files in a way conflict markers cannot show. */
+export function redoPrompt(branch: string, files: string[]): string {
+  return `While you worked, other tasks were merged into ${branch} and changed ${files.join(", ")} in a way that cannot be merged line by line (a binary file, or a file one side deleted). Your worktree now holds the latest ${branch}, without your changes.
+
+Implement your task again on top of it, as you did before, adapting to what the other tasks changed. Run the verification again, do not commit, then summarise in one line what you changed.`;
+}
+
 /** Sent back to the implementer instead of a review while conflict markers remain. */
 export function conflictMarkersVerdict(files: string[]): Verdict {
   return {

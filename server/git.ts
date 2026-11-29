@@ -50,12 +50,26 @@ export async function hasTrackedChanges(dir: string): Promise<boolean> {
   return (await git(dir, ["status", "--porcelain", "--untracked-files=no"])) !== "";
 }
 
-/** Stages every change, new files included, and returns the staged stat and diff. */
-export async function stagedChanges(dir: string): Promise<{ stat: string; diff: string }> {
+/**
+ * A plain patch whatever the user's git configuration: no external diff or textconv, no colour, the
+ * usual a/ b/ prefixes. `git apply` and the conflict check read it.
+ */
+const PLAIN_DIFF = ["--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"];
+
+/** The commit a task's work starts from: everything after it, committed or not, is the task's. */
+export function headOf(dir: string): Promise<string> {
+  return git(dir, ["rev-parse", "HEAD"]);
+}
+
+/**
+ * Stages every change, new files included, and returns the stat and diff of everything since `base`:
+ * staged work and any commit an implementer made on its own, so none of it reaches the merge unreviewed.
+ */
+export async function stagedChanges(dir: string, base = "HEAD"): Promise<{ stat: string; diff: string }> {
   await git(dir, ["add", "-A"]);
   const [stat, diff] = await Promise.all([
-    git(dir, ["diff", "--cached", "--stat"]),
-    git(dir, ["diff", "--cached"]),
+    git(dir, ["diff", "--cached", "--stat", ...PLAIN_DIFF, base]),
+    git(dir, ["diff", "--cached", ...PLAIN_DIFF, base]),
   ]);
   return { stat, diff };
 }
@@ -150,11 +164,19 @@ export async function mergeBranch(dir: string, branch: string, message: string):
 }
 
 /**
+ * What replaying a task left to do: conflict markers to resolve in `conflicts` (none when it applied
+ * cleanly), or, when markers cannot show a conflict, the task to `redo` on the new base.
+ */
+export type Replay = { redo: false; conflicts: string[] } | { redo: true; files: string[] };
+
+/**
  * Replays a task's committed work on top of `onto`, which other tasks moved since the task branched off.
  * The task's branch then points at `onto`, with the task's changes staged and uncommitted, as before its
- * review. Returns the files left with conflict markers. On any other failure the branch is put back.
+ * review. A conflict markers cannot show (a binary file, a file one side deleted) cannot be resolved in
+ * place: the worktree is then left on `onto` alone, for the task to be redone on it. On any other
+ * failure the branch is put back as it was.
  */
-export async function replayOnto(dir: string, onto: string): Promise<string[]> {
+export async function replayOnto(dir: string, onto: string): Promise<Replay> {
   const [head, forkPoint, patch] = await Promise.all([
     git(dir, ["rev-parse", "HEAD"]),
     git(dir, ["merge-base", "HEAD", onto]),
@@ -162,22 +184,39 @@ export async function replayOnto(dir: string, onto: string): Promise<string[]> {
   ]);
   try {
     // Everything since the fork point, in case the implementer committed on its own.
-    await git(dir, ["diff", "--binary", `--output=${patch}`, forkPoint, head]);
+    await git(dir, ["diff", "--binary", ...PLAIN_DIFF, `--output=${patch}`, forkPoint, head]);
     await git(dir, ["reset", "--hard", onto], WRITE_TIMEOUT_MS);
+    let conflicts: string[] = [];
     try {
       await git(dir, ["apply", "--3way", patch], WRITE_TIMEOUT_MS);
-      return [];
-    } catch (error) {
-      const conflicts = await unmergedFiles(dir);
-      if (conflicts.length === 0) throw error;
-      return conflicts;
+    } catch {
+      conflicts = await unmergedFiles(dir);
+      // Nothing was merged at all: a file the task changed is gone on the other side.
+      const unmarked = conflicts.length === 0 ? await changedFiles(dir, forkPoint, head) : await filesWithoutMarkers(dir, conflicts);
+      if (unmarked.length > 0) {
+        await git(dir, ["reset", "--hard", onto], WRITE_TIMEOUT_MS);
+        return { redo: true, files: unmarked };
+      }
     }
+    return { redo: false, conflicts };
   } catch (error) {
     await git(dir, ["reset", "--hard", head]).catch(() => undefined);
     throw error;
   } finally {
     await rm(patch, { force: true });
   }
+}
+
+function changedFiles(dir: string, from: string, to: string): Promise<string[]> {
+  return git(dir, ["diff", "--name-only", "--no-renames", from, to]).then((files) => (files ? files.split(/\r?\n/) : []));
+}
+
+/** Conflicted files with no marker to resolve: binary, or deleted on one side. */
+async function filesWithoutMarkers(dir: string, files: string[]): Promise<string[]> {
+  const marked = await Promise.all(
+    files.map((file) => readFile(join(dir, file), "utf8").then((content) => /^<{7}(\s|$)/m.test(content), () => false)),
+  );
+  return files.filter((_, index) => !marked[index]);
 }
 
 async function unmergedFiles(dir: string): Promise<string[]> {

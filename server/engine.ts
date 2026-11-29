@@ -38,6 +38,7 @@ import {
   filesWithConflictMarkers,
   hasTrackedChanges,
   hasUncommittedChanges,
+  headOf,
   mergeBranch,
   pushBranch,
   replayOnto,
@@ -56,6 +57,7 @@ import {
   MAX_DIFF_CHARS,
   NO_CHANGES_VERDICT,
   plannerPrompt,
+  redoPrompt,
   reviewerPrompt,
 } from "./prompts";
 import { KeyedQueue } from "./queue";
@@ -100,8 +102,11 @@ const MAX_REPLAYS = 2;
 
 export class Engine {
   private readonly active = new Map<string, ActiveRun>();
-  /** One merge at a time per run into its integration branch. */
-  private readonly merges = new KeyedQueue();
+  /**
+   * One change at a time per run: merging a task into its integration branch, retrying, cleaning up,
+   * opening its pull request, merging it. A cleanup cannot archive the worktree a retry just kept.
+   */
+  private readonly serial = new KeyedQueue();
   /** One plan at a time per composer planner, so two quick proposals cannot both stay launchable. */
   private readonly proposals = new KeyedQueue();
 
@@ -269,7 +274,11 @@ export class Engine {
    */
   async retry(runId: string, paseo: PaseoApi, workspaceId?: string): Promise<void> {
     const run = await this.runOf(runId, paseo, workspaceId);
-    if (this.active.has(runId)) throw new UserError((t) => t.runStillActive());
+    await this.serial.run(run.id, () => this.startRetry(run, paseo));
+  }
+
+  private async startRetry(run: Run, paseo: PaseoApi): Promise<void> {
+    if (this.active.has(run.id)) throw new UserError((t) => t.runStillActive());
     if (!canRetry(toRunCard(run))) throw new UserError((t) => t.nothingToRetry());
     const previous = run.status;
     // Flipped before any await, so a second tap cannot start the run twice.
@@ -298,7 +307,7 @@ export class Engine {
   async openPullRequest(runId: string, paseo: PaseoApi, workspaceId?: string): Promise<string> {
     const run = await this.runOf(runId, paseo, workspaceId);
     const integration = shippable(run);
-    return this.merges.run(run.id, async () => {
+    return this.serial.run(run.id, async () => {
       if (run.pullRequestUrl) return run.pullRequestUrl;
       await requireGitHubCli(run.repoDir);
       await pushBranch(run.repoDir, integration.branch, run.baseRef);
@@ -320,7 +329,7 @@ export class Engine {
   async mergeIntoBase(runId: string, paseo: PaseoApi, workspaceId?: string): Promise<void> {
     const run = await this.runOf(runId, paseo, workspaceId);
     const integration = shippable(run);
-    await this.merges.run(run.id, async () => {
+    await this.serial.run(run.id, async () => {
       if (run.mergedAt) throw new UserError((t) => t.alreadyMerged(run.baseRef));
       const branch = await currentBranch(run.repoDir);
       if (branch !== run.baseRef) throw new UserError((t) => t.checkoutMoved(run.baseRef, branch));
@@ -336,7 +345,11 @@ export class Engine {
   /** Archives the workspaces a finished run left behind (failed tasks, integration); branches stay. */
   async cleanup(runId: string, paseo: PaseoApi, workspaceId?: string): Promise<number> {
     const run = await this.runOf(runId, paseo, workspaceId);
-    if (this.active.has(runId) || !TERMINAL_RUN_STATUSES.includes(run.status)) {
+    return this.serial.run(run.id, () => this.archiveLeftovers(run, paseo));
+  }
+
+  private async archiveLeftovers(run: Run, paseo: PaseoApi): Promise<number> {
+    if (this.active.has(run.id) || !TERMINAL_RUN_STATUSES.includes(run.status)) {
       throw new UserError((t) => t.onlyFinishedCleanup());
     }
     if (run.cleanedAt) throw new UserError((t) => t.alreadyCleaned());
@@ -532,6 +545,9 @@ export class Engine {
     });
     task.implementerAgentId = implementer.id;
     await this.save(run, paseo);
+    // Everything after this commit is the task's work, commits the implementer makes on its own included.
+    let base = await headOf(directory);
+    let replayed: string[] = [];
     await this.turn(run, implementer, (ms) => implementer.waitForFinish(ms), turn, (t) => t.implementation());
 
     for (let replays = 0; ; replays += 1) {
@@ -539,7 +555,7 @@ export class Engine {
         this.checkpoint(run);
         task.status = "reviewing";
         await this.save(run, paseo);
-        const verdict = await this.review(run, task, planTask, workspace, directory, limits);
+        const verdict = await this.review(run, task, planTask, workspace, directory, limits, { base, replayed });
         task.verdict = verdict;
         if (!isBlocking(verdict)) break;
         if (task.round >= limits.fixRounds) throw new UserError((t) => t.findingsRemain());
@@ -553,7 +569,7 @@ export class Engine {
       task.status = "merging";
       await this.save(run, paseo);
       await commitReviewed(directory, `orchestrator: ${task.title}`);
-      const conflicts = await this.merges.run(run.id, () =>
+      const conflicts = await this.serial.run(run.id, () =>
         mergeBranch(integration.directory, branch, `Merge ${branch} (orchestrator: ${task.title})`),
       );
       if (conflicts.length === 0) break;
@@ -561,15 +577,18 @@ export class Engine {
       // Another task merged first and changed the same lines: the implementer reconciles, then a fresh review.
       task.status = "resolving";
       await this.save(run, paseo);
-      const marked = await replayOnto(directory, integration.branch);
-      if (marked.length === 0) continue;
-      await this.turn(
-        run,
-        implementer,
-        (ms) => implementer.run(conflictPrompt(integration.branch, marked), { timeoutMs: ms }),
-        turn,
-        (t) => t.conflictResolution(),
-      );
+      const replay = await replayOnto(directory, integration.branch);
+      base = await headOf(directory);
+      // The replayed task is new work to review: it gets its own fix rounds.
+      task.round = 0;
+      replayed = replay.redo ? [] : replay.conflicts;
+      const prompt = replay.redo
+        ? redoPrompt(integration.branch, replay.files)
+        : replay.conflicts.length > 0
+          ? conflictPrompt(integration.branch, replay.conflicts)
+          : null;
+      if (!prompt) continue;
+      await this.turn(run, implementer, (ms) => implementer.run(prompt, { timeoutMs: ms }), turn, (t) => t.conflictResolution());
     }
     task.status = "done";
     await this.save(run, paseo);
@@ -577,7 +596,10 @@ export class Engine {
     void this.archiveTaskWorkspace(run, task, paseo);
   }
 
-  /** Asks a fresh read-only reviewer for a verdict on everything the task changed. */
+  /**
+   * Asks a fresh reviewer for a verdict on everything the task changed since `base`. While a file a replay
+   * left in conflict still holds markers, the implementer gets it back without a review.
+   */
   private async review(
     run: Run,
     task: TaskState,
@@ -585,17 +607,19 @@ export class Engine {
     workspace: WorkspaceHandle,
     directory: string,
     limits: Limits,
+    scope: { base: string; replayed: string[] },
   ): Promise<Verdict> {
-    const { stat, diff } = await stagedChanges(directory);
+    const { stat, diff } = await stagedChanges(directory, scope.base);
     if (diff === "") return NO_CHANGES_VERDICT;
-    const marked = filesWithConflictMarkers(diff);
+    // Elsewhere, a line that looks like a marker may be the task's content, such as docs about git.
+    const marked = filesWithConflictMarkers(diff).filter((file) => scope.replayed.includes(file));
     if (marked.length > 0) return conflictMarkersVerdict(marked);
     if (diff.length > MAX_DIFF_CHARS) {
       throw new UserError((t) => t.diffTooLarge(MAX_DIFF_CHARS));
     }
     const shown = await reviewedState(directory);
     const reviewer = await this.createWorker(run, workspace, "reviewer", {
-      title: textOf(run).reviewTitle(task.id, task.round + 1),
+      title: textOf(run).reviewTitle(task.id, task.reviewerAgentIds.length + 1),
       prompt: reviewerPrompt(requirePlan(run), planTask, stat, diff),
     });
     task.reviewerAgentIds.push(reviewer.id);
