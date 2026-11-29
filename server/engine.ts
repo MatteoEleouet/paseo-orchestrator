@@ -41,6 +41,7 @@ import {
   headOf,
   mergeBranch,
   pushBranch,
+  remoteFor,
   replayOnto,
   requireBranch,
   repoRoot,
@@ -310,8 +311,10 @@ export class Engine {
     const integration = shippable(run);
     return this.serial.run(run.id, async () => {
       if (run.pullRequestUrl) return run.pullRequestUrl;
+      const remote = await remoteFor(run.repoDir, run.baseRef);
+      if (!remote) throw new UserError((t) => t.noRemote());
       await requireGitHubCli(run.repoDir);
-      await pushBranch(run.repoDir, integration.branch, run.baseRef);
+      await pushBranch(run.repoDir, integration.branch, remote);
       run.pullRequestUrl = await openGitHubPullRequest(run.repoDir, {
         base: run.baseRef,
         head: integration.branch,
@@ -478,6 +481,8 @@ export class Engine {
       const unfinished = run.tasks.filter((task) => task.status !== "done").length;
       run.status = unfinished === 0 ? "done" : "failed";
       run.error = unfinished === 0 ? null : textOf(run).tasksUnfinished(unfinished);
+      // Whether a pull request can be offered: a repository with no remote has nowhere to push.
+      if (unfinished === 0) run.remote = await remoteFor(run.repoDir, run.baseRef).catch(() => undefined);
     }
     await this.save(run, paseo);
   }

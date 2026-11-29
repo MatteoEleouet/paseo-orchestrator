@@ -248,8 +248,20 @@ export async function requireBranch(dir: string, branch: string): Promise<void> 
   if (current !== branch) throw new UserError((t) => t.implementerLeftBranch(branch, current));
 }
 
-/** Pushes `branch` to the remote that `base` tracks, origin when it tracks none. */
-export async function pushBranch(dir: string, branch: string, base: string): Promise<void> {
-  const remote = (await git(dir, ["config", `branch.${base}.remote`]).catch(() => "")) || "origin";
+/** Pushes `branch` to `remote` and makes it track it. */
+export async function pushBranch(dir: string, branch: string, remote: string): Promise<void> {
   await git(dir, ["push", "--set-upstream", remote, branch], WRITE_TIMEOUT_MS);
+}
+
+/**
+ * The remote a run's branch is pushed to: the one `base` tracks, otherwise origin, otherwise the only
+ * remote. Null when the repository has none to push to.
+ */
+export async function remoteFor(dir: string, base: string): Promise<string | null> {
+  const tracked = await git(dir, ["config", `branch.${base}.remote`]).catch(() => "");
+  // "." tracks a local branch: nothing to push to.
+  if (tracked && tracked !== ".") return tracked;
+  const remotes = (await git(dir, ["remote"])).split(/\r?\n/).filter(Boolean);
+  if (remotes.includes("origin")) return "origin";
+  return remotes.length === 1 ? remotes[0] : null;
 }

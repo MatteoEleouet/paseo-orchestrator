@@ -41,7 +41,8 @@ export function FollowUpActions({ card, theme }: { card: RunCard; theme: PluginT
   if (!retryable && !shippable) return null;
   const label = (action: FollowUp, idle: string) => (act.isPending && act.variables === action ? t("run.working") : idle);
   const pullRequestUrl = card.pullRequestUrl;
-  const canOpen = shippable && !pullRequestUrl;
+  // A repository with no remote has nowhere to push the branch.
+  const canOpen = shippable && !pullRequestUrl && card.remote !== null;
   const canMerge = shippable && !card.mergedAt;
 
   return (
