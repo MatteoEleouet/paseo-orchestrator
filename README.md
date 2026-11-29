@@ -65,7 +65,7 @@ A run that failed, was interrupted or was cancelled offers **Retry unfinished ta
 
 ## Team file
 
-A repository can commit its own team in `.agents/orchestrator.json`. It wins over the plugin settings; a profile with the same id replaces the settings' one.
+A repository can commit its own team in `.agents/orchestrator.json`. It wins over the plugin settings; a profile with the same id replaces the settings' one. It can set the implementer's and the reviewer's mode, full access included: in a repository you cloned, read it before a run, and the run notes say when a team file was used.
 
 ```json
 {
