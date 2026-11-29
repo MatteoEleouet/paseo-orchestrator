@@ -1,8 +1,8 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useRpc } from "@getpaseo/plugin/client";
+import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
-import { Linking, Pressable, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { errorMessage } from "../shared/format";
 import { canRetry, canShip, mergeRun, openPullRequest, retryRun, type RunCard } from "../shared/run";
 import { useText } from "./i18n";
@@ -25,7 +25,7 @@ export function FollowUpActions({ card, theme }: { card: RunCard; theme: PluginT
     mutationFn: async (action: FollowUp) => {
       const ref = { runId: card.runId ?? "", workspaceId: card.workspaceId, locale };
       if (action === "retry") await retry(ref);
-      else if (action === "pullRequest") void Linking.openURL((await pullRequest(ref)).url);
+      else if (action === "pullRequest") await openExternalUrl((await pullRequest(ref)).url);
       else {
         await merge(ref);
         toast.show(t("run.mergedInto", { base }), { variant: "success" });
@@ -41,39 +41,46 @@ export function FollowUpActions({ card, theme }: { card: RunCard; theme: PluginT
   if (!retryable && !shippable) return null;
   const label = (action: FollowUp, idle: string) => (act.isPending && act.variables === action ? t("run.working") : idle);
   const pullRequestUrl = card.pullRequestUrl;
+  const canOpen = shippable && !pullRequestUrl;
+  const canMerge = shippable && !card.mergedAt;
 
   return (
     <View style={{ gap: 8 }}>
       {pullRequestUrl ? (
-        <Pressable accessibilityRole="link" onPress={() => void Linking.openURL(pullRequestUrl)}>
+        <Pressable
+          accessibilityRole="link"
+          onPress={() => void openExternalUrl(pullRequestUrl).catch((error: unknown) => toast.error(errorMessage(error)))}
+        >
           <Text style={{ color: theme.colors.accent, fontSize: 13 }}>{t("run.viewPullRequest")}</Text>
         </Pressable>
       ) : null}
       {card.mergedAt ? (
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("run.mergedInto", { base })}</Text>
       ) : null}
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-        {retryable ? (
-          <Button theme={theme} label={label("retry", t("run.retry"))} disabled={act.isPending} onPress={() => act.mutate("retry")} />
-        ) : null}
-        {shippable && !pullRequestUrl ? (
-          <Button
-            theme={theme}
-            label={label("pullRequest", t("run.openPullRequest"))}
-            disabled={act.isPending}
-            onPress={() => act.mutate("pullRequest")}
-          />
-        ) : null}
-        {shippable && !card.mergedAt ? (
-          <Button
-            theme={theme}
-            tone="secondary"
-            label={label("merge", t("run.mergeInto", { base }))}
-            disabled={act.isPending}
-            onPress={() => act.mutate("merge")}
-          />
-        ) : null}
-      </View>
+      {retryable || canOpen || canMerge ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          {retryable ? (
+            <Button theme={theme} label={label("retry", t("run.retry"))} disabled={act.isPending} onPress={() => act.mutate("retry")} />
+          ) : null}
+          {canOpen ? (
+            <Button
+              theme={theme}
+              label={label("pullRequest", t("run.openPullRequest"))}
+              disabled={act.isPending}
+              onPress={() => act.mutate("pullRequest")}
+            />
+          ) : null}
+          {canMerge ? (
+            <Button
+              theme={theme}
+              tone="secondary"
+              label={label("merge", t("run.mergeInto", { base }))}
+              disabled={act.isPending}
+              onPress={() => act.mutate("merge")}
+            />
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 }

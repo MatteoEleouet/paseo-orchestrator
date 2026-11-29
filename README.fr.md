@@ -13,6 +13,7 @@ Chaque rôle prend le modèle que tu choisis, avec son niveau de réflexion : Cl
 - **Orchestrer depuis le composer.** Active **Orchestrer** à côté du choix de modèle : le modèle et la réflexion choisis deviennent le planificateur, passé en lecture seule. **Équipe** ouvre les trois rôles : pour chacun, un menu de tous les modèles enregistrés dans Paseo, avec recherche, un curseur d'effort, et pour l'implémenteur son mode.
 - **Des plans que tu valides.** Le planificateur peut d'abord poser des questions, puis propose un plan affiché dans une carte. **Lancer l'implémentation** l'exécute ; répondre au planificateur produit un nouveau plan qui remplace celui en attente.
 - **Tâches en parallèle, relecture neuve.** Les tâches prêtes tournent en même temps, chacune dans son worktree. Chaque tâche finie passe chez un nouveau relecteur en lecture seule qui ne voit que le diff et la tâche ; les constats bloquants repartent chez l'implémenteur, pour un nombre limité de tours.
+- **Relancer et livrer.** Une exécution arrêtée relance ses tâches inachevées d'un geste. Une exécution terminée ouvre une pull request ou fusionne dans la branche d'où elle est partie, depuis sa carte.
 - **Suivi en direct.** Une carte dans la conversation du planificateur, un panneau Orchestrateur avec l'historique du dépôt, et une entrée de barre latérale dont le badge compte les exécutions qui t'attendent.
 - **L'équipe à trois niveaux.** Une équipe par défaut dans les réglages du plugin, une équipe commitée dans le dépôt (`.agents/orchestrator.json`), et une équipe choisie pour une exécution.
 - **Français et anglais.** L'interface suit la langue de Paseo. Les consignes aux agents sont en anglais ; ils écrivent dans la langue de ta demande.
@@ -40,15 +41,22 @@ Première fois ? Suis le [guide de démarrage](docs/getting-started.fr.md).
 3. **Tâches en parallèle.** Chaque tâche prête tourne dans un worktree branché sur l'intégration. Une tâche dont une dépendance échoue est bloquée.
 4. **Relecture.** L'orchestrateur calcule lui-même le diff et le donne à un relecteur neuf, en lecture seule, qui rend un verdict JSON.
 5. **Corrections.** Les constats bloquants repartent chez le même implémenteur, au plus N tours, chacun suivi d'une nouvelle relecture.
-6. **Fusion.** Une tâche validée est commitée dans sa branche puis fusionnée, une à la fois, dans l'intégration. Un conflit fait échouer la tâche proprement.
+6. **Fusion.** Une tâche validée est commitée dans sa branche puis fusionnée, une à la fois, dans l'intégration. Quand une tâche fusionnée avant elle a modifié les mêmes lignes, la tâche est rejouée sur la dernière version de l'intégration : son implémenteur résout le conflit et un nouveau relecteur la vérifie à nouveau. Après deux rejeux, la tâche échoue.
 
-La branche d'intégration est à toi de relire et de fusionner. **Ranger les espaces de travail** archive les worktrees laissés par une exécution finie ; les branches restent.
+Une fois l'exécution terminée, sa carte et le panneau proposent :
+
+- **Ouvrir une pull request** : pousse la branche d'intégration vers le dépôt distant que suit ta branche (origin sinon) et ouvre une pull request vers elle avec le CLI GitHub (`gh`, installé et connecté).
+- **Fusionner dans `<branche>`** : fusionne la branche d'intégration dans la branche d'où l'exécution est partie, dans ton checkout. Celui-ci doit être encore sur cette branche, sans changement non commité sur des fichiers suivis.
+
+Une exécution en échec, interrompue ou annulée propose **Relancer les tâches inachevées** : les tâches fusionnées restent, les autres repartent de l'intégration sur de nouvelles branches, et chaque implémenteur apprend pourquoi la tentative précédente a échoué. Une exécution lancée depuis le composer repart avec l'équipe que le composer contient maintenant : tu peux d'abord remplacer un modèle qui a échoué.
+
+**Ranger les espaces de travail** archive les worktrees laissés par une exécution finie ; les branches restent.
 
 ## Rôles, modèles et modes
 
 - Un rôle prend n'importe quel modèle enregistré dans Paseo, écrit `fournisseur/modèle` comme dans Paseo (`claude/claude-opus-5-5`, `opencode/opencode/hy4-flash-free`), ou un profil nommé des réglages.
-- Le planificateur tourne toujours dans le mode lecture seule de son fournisseur : il travaille dans ton dépôt, pas dans un worktree. Dans le composer, le choix de mode est le sien : c'est pour ça qu'il reste sur Plan. Il ne lance pas d'agents lui-même : l'équipe choisie part quand tu valides le plan.
-- L'implémenteur prend par défaut un mode auto relu (Claude auto, Codex auto-review, Antigravity auto, Mistral Vibe smart-approve, OpenCode build). Tu peux choisir un autre mode de son fournisseur, y compris l'accès complet : l'implémenteur lance alors des commandes sans demander de permission.
+- Le planificateur tourne toujours dans le mode lecture seule de son fournisseur : il travaille dans ton dépôt, pas dans un worktree. Dans le composer, le choix de mode est le sien : c'est pour ça qu'il reste sur Plan. Il ne lance pas d'agents lui-même : l'équipe choisie part quand tu valides le plan, et un agent que le planificateur lancerait de lui-même est arrêté aussitôt.
+- L'implémenteur prend par défaut un mode auto relu (Claude auto, Codex auto-review, Antigravity auto, Mistral Vibe smart-approve, OpenCode build). Tu peux choisir **Accès complet**, qui suit le modèle (Claude bypass, Codex et Antigravity full access, Mistral Vibe auto-approve, OpenCode build) et reste quand tu changes de modèle, ou n'importe quel autre mode de son fournisseur. En accès complet, l'implémenteur lance des commandes sans demander de permission.
 - Le relecteur est en lecture seule par défaut. Tu peux lui donner un mode qui lance des commandes, accès complet compris, par exemple pour qu'il passe les tests : ce qu'il modifie, indexe ou commite dans le worktree de la tâche est annulé avant le commit, et un relecteur qui change de branche ou modifie la configuration ou les hooks git arrête la tâche.
 - L'accès complet n'est pas un bac à sable : un implémenteur ou un relecteur en accès complet peut faire tout ce que tu peux faire sur cette machine. Les garanties ci-dessus limitent la fusion au travail relu ; elles ne confinent pas l'agent.
 - Avant de démarrer, chaque rôle est vérifié : fournisseur disponible, modèle proposé, niveau de réflexion et mode existants pour ce modèle, mode lecture seule pour le planificateur et le relecteur, identité git configurée.
@@ -62,12 +70,14 @@ Un dépôt peut commiter sa propre équipe dans `.agents/orchestrator.json`. Ell
   "profiles": [{ "id": "local", "label": "Modèle local", "provider": "opencode", "model": "lmstudio/qwen3.8-27b" }],
   "roles": { "implementer": "local", "reviewer": "claude/claude-sonnet-5-5" },
   "thinking": { "reviewer": "high" },
-  "modes": { "implementer": "build", "reviewer": "auto" },
+  "modes": { "implementer": "@full", "reviewer": "auto" },
   "parallel": 2,
   "fixRounds": 1,
   "timeoutMinutes": { "review": 10 }
 }
 ```
+
+Un mode est l'un des modes du fournisseur du rôle, ou `@full` pour l'accès complet, quel que soit le fournisseur du rôle.
 
 ## Données
 

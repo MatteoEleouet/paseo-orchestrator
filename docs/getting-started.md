@@ -43,7 +43,7 @@ Uncommitted changes are not included: a run starts from the last commit, and its
 1. Open a workspace on the repository and start a new agent.
 2. In the composer, pick the **model** and **reasoning** that will plan, for example Claude Opus at high reasoning.
 3. Turn on **Orchestrate** (the workflow icon next to the pickers). The mode switches to Plan and stays there: the planner never edits files.
-4. Optional: press **Team** to choose the implementer and the reviewer. Each role has a model menu (search, or filter by provider), an effort slider, and for the implementer its mode. Leave them on **Default team** to use your settings.
+4. Optional: press **Team** to choose the implementer and the reviewer. Each role has a model menu (search, or filter by provider), an effort slider, and for the implementer and the reviewer their mode: **Full access** follows the model and stays when you change it. Leave them on **Default team** to use your settings.
 5. Write your request and send it as usual.
 
 The planner may ask you questions first. Then it proposes a plan, shown as a card under its answer, with the team that will run it.
@@ -51,9 +51,10 @@ The planner may ask you questions first. Then it proposes a plan, shown as a car
 ## 5. Approve and follow the run
 
 - **Start implementation** launches the plan. To change it, reply to the planner: its new plan replaces the waiting one.
-- The card updates live: each task goes through implementing, reviewing, fixing and merging. Implementers and reviewers appear as sub-agents of the planner; open one to watch it work.
+- The card updates live: each task goes through implementing, reviewing, fixing and merging, and through resolving conflicts when a task merged before it changed the same lines. Implementers and reviewers appear as sub-agents of the planner; open one to watch it work.
 - A task waiting for a permission shows it on the card: answer in Paseo and the run carries on.
-- When the run is done, the card names the integration branch, `orchestrator/<request>-<id>`. Review it and merge it like any branch.
+- When the run is done, the card names the integration branch, `orchestrator/<request>-<id>`, and offers **Open a pull request** (needs the GitHub CLI, `gh`) and **Merge into `<branch>`**, the branch you started from. You can also review and merge it by hand like any branch.
+- If a task fails, **Retry unfinished tasks** starts the tasks that did not merge again, each told why it failed. From the composer, change the implementer or reviewer in **Team** first if the model was the problem.
 
 The **Orchestrator** panel of the workspace keeps the repository's history. From there, **Clean up workspaces** archives the worktrees a finished run left behind; the branches stay.
 
@@ -64,7 +65,7 @@ The **Orchestrator** panel of the workspace keeps the repository's history. From
 
 ## 7. Set your default team
 
-**Settings → Plugins → Orchestrator** holds the team every run starts from: each role's model, effort and, for the implementer, its mode. It also sets how many tasks run in parallel, how many fix rounds a task gets, and the timeouts.
+**Settings → Plugins → Orchestrator** holds the team every run starts from: each role's model, effort and, for the implementer and the reviewer, their mode. It also sets how many tasks run in parallel, how many fix rounds a task gets, and the timeouts.
 
 A repository can commit its own team in `.agents/orchestrator.json`; it wins over the settings. See the [README](../README.md#team-file) for the format.
 
@@ -76,5 +77,8 @@ A repository can commit its own team in `.agents/orchestrator.json`; it wins ove
 | "The orchestrator commits each task: set git user.name and user.email" | Set them for the repository (step 3). |
 | "The orchestrator needs a branch" | Check out a branch: the repository is on a detached HEAD. |
 | "timed out after N min" | Raise the timeout in the settings, or split the request into smaller tasks. |
-| "Blocking findings remain after the fix rounds" | Read the findings on the task, then fix by hand or raise the fix rounds. |
+| "Blocking findings remain after the fix rounds" | Read the findings on the task, then **Retry unfinished tasks**, fix by hand, or raise the fix rounds. |
+| "Opening a pull request needs the GitHub CLI (gh)" | Install `gh` and run `gh auth login`, or push the branch and open the pull request yourself. |
+| "The run's checkout is on …" | Check out the branch the run started from, then merge again. |
+| "… has uncommitted changes" | Commit or stash them, then merge again. |
 | A task waits forever | It is waiting for a permission: answer it in Paseo, or pick a mode that asks less. |
