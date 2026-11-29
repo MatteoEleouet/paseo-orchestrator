@@ -3,10 +3,11 @@
 ## 0.2.0
 
 - **Retry.** A run that failed, was interrupted or was cancelled retries its unfinished tasks from its card or the panel. Merged tasks stay; the others start over from the integration branch on new branches, each implementer told why the last attempt failed. A composer run retries with the team its composer holds now. After a cleanup, the integration worktree is recreated on its branch.
-- **Conflicts resolved, not failed.** When a task merged first changed the same lines, the task is replayed on the latest integration branch, its implementer resolves the conflict and a new reviewer checks it again, at most twice.
+- **Conflicts resolved, not failed.** When a task merged first changed the same lines, the task is replayed on the latest integration branch, its implementer resolves the conflict and a new reviewer checks it again, at most twice. A conflict markers cannot show (a binary file, a file one side deleted) makes the implementer redo its task on the latest integration branch instead.
 - **Ship a finished run.** **Open a pull request** pushes the integration branch and opens a pull request with the GitHub CLI; **Merge into `<branch>`** merges it into the branch the run started from, in a checkout still on that branch with no uncommitted change to tracked files.
 - **Full access that follows the model.** A new mode choice for the implementer and the reviewer resolves to the mode of the role's provider that asks the least, and stays when the role changes model. In team files, write it `@full`.
 - An agent that an orchestrating planner starts on its own is stopped at once: the team you picked implements the plan.
+- Stricter review: a task's review covers everything since the commit it started from, including commits its implementer made on its own, and a task whose implementer switched branches stops. Review diffs and replays ignore personal git diff settings.
 - Fixed: the parallel tasks of a long request shared one worktree folder, so all but one failed. Each worktree now has its own folder, and the engine merges the branch Paseo actually created.
 
 ## 0.1.1
