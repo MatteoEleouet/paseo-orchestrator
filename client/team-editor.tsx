@@ -36,18 +36,34 @@ export interface TeamRow {
   onLevel?: (level: string) => void | Promise<void>;
 }
 
+/** Below this width a model name beside the slider gets cut, so the two stack. */
+const SIDE_BY_SIDE_MIN_WIDTH = 620;
+
 /** The whole team on one surface: per role, a model stepper and an effort slider over the model's levels. */
 export function TeamEditor({ rows, theme, compact }: { rows: TeamRow[]; theme: PluginTheme; compact: boolean }) {
+  // The host sizes its dialog and panels, so the editor measures the room it was given.
+  const [width, setWidth] = useState(0);
+  const sideBySide = !compact && width >= SIDE_BY_SIDE_MIN_WIDTH;
   return (
-    <View style={{ gap: compact ? 10 : 12 }}>
+    <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)} style={{ gap: compact ? 10 : 12 }}>
       {rows.map((row) => (
-        <RoleCard key={row.key} row={row} theme={theme} compact={compact} />
+        <RoleCard key={row.key} row={row} theme={theme} compact={compact} sideBySide={sideBySide} />
       ))}
     </View>
   );
 }
 
-function RoleCard({ row, theme, compact }: { row: TeamRow; theme: PluginTheme; compact: boolean }) {
+function RoleCard({
+  row,
+  theme,
+  compact,
+  sideBySide,
+}: {
+  row: TeamRow;
+  theme: PluginTheme;
+  compact: boolean;
+  sideBySide: boolean;
+}) {
   const toast = useToast();
   const [pending, setPending] = useState(false);
   const run = (work: () => void | Promise<void>) => {
@@ -92,9 +108,14 @@ function RoleCard({ row, theme, compact }: { row: TeamRow; theme: PluginTheme; c
         </View>
         <Badge theme={theme} label={row.access === "read" ? "Lecture seule" : "Écrit le code"} />
       </View>
-      {/* Side by side on wide layouts, stacked on phones. */}
-      <View style={{ flexDirection: compact ? "column" : "row", alignItems: compact ? "stretch" : "center", gap: compact ? 14 : 20 }}>
-        <View style={{ flex: compact ? undefined : 1.15, minWidth: 0 }}>
+      <View
+        style={{
+          flexDirection: sideBySide ? "row" : "column",
+          alignItems: sideBySide ? "center" : "stretch",
+          gap: sideBySide ? 20 : 12,
+        }}
+      >
+        <View style={{ flex: sideBySide ? 1.15 : undefined, minWidth: 0 }}>
           <ModelStepper
             row={row}
             theme={theme}
@@ -102,7 +123,7 @@ function RoleCard({ row, theme, compact }: { row: TeamRow; theme: PluginTheme; c
             onSelect={onSelect ? (option) => run(() => onSelect(option)) : undefined}
           />
         </View>
-        <View style={{ flex: compact ? undefined : 1, minWidth: 0 }}>
+        <View style={{ flex: sideBySide ? 1 : undefined, minWidth: 0 }}>
           <EffortSlider
             levels={row.levels}
             note={row.levelNote}
@@ -171,11 +192,12 @@ function ModelStepper({
         <StepButton theme={theme} icon="ChevronLeft" label={`Modèle précédent : ${row.title}`} disabled={disabled} onPress={() => step(-1)} />
       ) : null}
       <View style={{ flex: 1, minWidth: 0, paddingVertical: 4, paddingLeft: canCycle ? 0 : 8 }}>
-        <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "600" }} numberOfLines={1}>
+        {/* A long name wraps rather than losing its end. */}
+        <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "600" }} numberOfLines={2}>
           {row.current?.label ?? "Aucun modèle"}
         </Text>
         {row.current?.detail ? (
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }} numberOfLines={1}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }} numberOfLines={2}>
             {row.current.detail}
           </Text>
         ) : null}
