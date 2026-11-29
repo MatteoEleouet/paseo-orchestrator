@@ -1,6 +1,6 @@
 # Orchestrateur pour Paseo
 
-[English](README.md)
+[English](README.md) · [![CI](https://github.com/MatteoEleouet/paseo-orchestrator/actions/workflows/ci.yml/badge.svg)](https://github.com/MatteoEleouet/paseo-orchestrator/actions/workflows/ci.yml)
 
 Un plugin [Paseo](https://paseo.sh) qui transforme une demande en changement relu : un **planificateur** conçoit le plan, des **implémenteurs** codent ses tâches en parallèle, chacun dans son propre worktree git, et un **relecteur neuf** vérifie chaque tâche avant qu'elle soit fusionnée dans une branche d'intégration.
 
