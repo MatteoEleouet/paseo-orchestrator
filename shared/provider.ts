@@ -1,3 +1,5 @@
+/** What a provider offers a role: its modes and its models. */
+
 /** What a role may do in its working tree. */
 export type Access = "read" | "write";
 
@@ -8,7 +10,7 @@ export interface ModeInfo {
   colorTier?: string;
 }
 
-function isReadOnly(mode: ModeInfo): boolean {
+export function isReadOnlyMode(mode: ModeInfo): boolean {
   return mode.colorTier === "planning" || mode.id === "plan" || /read[-_ ]?only/i.test(`${mode.id} ${mode.label}`);
 }
 
@@ -17,7 +19,7 @@ const WRITE_PREFERENCES: ((mode: ModeInfo) => boolean)[] = [
   (mode) => mode.id === "auto-review",
   (mode) => mode.id === "auto",
   (mode) => /\bauto/i.test(`${mode.id} ${mode.label}`),
-  (mode) => !isReadOnly(mode) && mode.colorTier !== "dangerous",
+  (mode) => !isReadOnlyMode(mode) && mode.colorTier !== "dangerous",
 ];
 
 /**
@@ -26,10 +28,18 @@ const WRITE_PREFERENCES: ((mode: ModeInfo) => boolean)[] = [
  * that is neither read-only nor dangerous. Undefined means the provider offers no fitting mode.
  */
 export function pickMode(modes: readonly ModeInfo[], access: Access): string | undefined {
-  if (access === "read") return modes.find(isReadOnly)?.id;
+  if (access === "read") return modes.find(isReadOnlyMode)?.id;
   for (const preferred of WRITE_PREFERENCES) {
     const mode = modes.find(preferred);
     if (mode) return mode.id;
   }
   return undefined;
+}
+
+/** A model as its provider lists it, found by its id or one of its aliases. */
+export function findModel<Model extends { id: string; aliases?: readonly string[] }>(
+  models: readonly Model[],
+  model: string,
+): Model | undefined {
+  return models.find((entry) => entry.id === model || entry.aliases?.includes(model));
 }

@@ -1,6 +1,7 @@
 import { defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
-import type { Access } from "./modes";
+import { LocaleSchema } from "./locale";
+import type { Access } from "./provider";
 
 export const ROLES = ["planner", "implementer", "reviewer"] as const;
 export type Role = (typeof ROLES)[number];
@@ -8,11 +9,6 @@ export type Role = (typeof ROLES)[number];
 /** The planner and the reviewer never edit files; only the implementer writes. */
 export const ROLE_ACCESS: Record<Role, Access> = { planner: "read", implementer: "write", reviewer: "read" };
 
-export const ROLE_LABELS: Record<Role, string> = {
-  planner: "Planificateur",
-  implementer: "Implémenteur",
-  reviewer: "Relecteur",
-};
 
 /** A named launch configuration that any role can point to. */
 export const ProfileSchema = z.object({
@@ -30,12 +26,15 @@ export const ProfileSchema = z.object({
 });
 export type Profile = z.infer<typeof ProfileSchema>;
 
+/** A role's profile once resolved: a named profile, or a host model whose id is its `provider/model`. */
+export const RoleProfileSchema = ProfileSchema.extend({ id: z.string().min(1) });
+
 export const DEFAULT_PROFILES: Profile[] = [
   { id: "neon", label: "Gemini 4 Neon", provider: "antigravity", model: "gemini-4-neon", thinking: "high" },
-  { id: "hy4", label: "Hy4 Flash (gratuit)", provider: "opencode", model: "opencode/hy4-flash-free" },
+  { id: "hy4", label: "Hy4 Flash (free)", provider: "opencode", model: "opencode/hy4-flash-free" },
   {
     id: "deepseek-flash",
-    label: "DeepSeek v4.1 Flash (gratuit)",
+    label: "DeepSeek v4.1 Flash (free)",
     provider: "opencode",
     model: "opencode/deepseek-v4.1-flash-free",
   },
@@ -47,30 +46,111 @@ export const DEFAULT_PROFILES: Profile[] = [
   },
   { id: "sonnet", label: "Claude Sonnet 5.5", provider: "claude", model: "claude-sonnet-5-5" },
   { id: "opus", label: "Claude Opus 5.5", provider: "claude", model: "claude-opus-5-5" },
+  { id: "mistral-large", label: "Mistral Large 4 (Vibe)", provider: "mistral-vibe", model: "mistral-large-4-0" },
+  { id: "glm", label: "GLM 5.3 (Vibe)", provider: "mistral-vibe", model: "zai-glm-5-3" },
+  { id: "deepseek-vibe", label: "DeepSeek V4.1 Flash (Vibe)", provider: "mistral-vibe", model: "deepseek-v4-1-flash-1017" },
 ];
 
+/**
+ * A role points to a profile by its id, or straight to a host model as `provider/model`, the way
+ * Paseo names models. Profile ids never hold a slash, so the two never collide.
+ */
+export function parseModelRef(ref: string): { provider: string; model: string } | null {
+  const slash = ref.indexOf("/");
+  return slash > 0 && slash < ref.length - 1 ? { provider: ref.slice(0, slash), model: ref.slice(slash + 1) } : null;
+}
+
+export function modelRef(provider: string, model: string): string {
+  return `${provider}/${model}`;
+}
+
+/** The profile a role points to: a named one, or a host model run with its provider's own modes. */
+export function resolveProfile(profiles: readonly Profile[], ref: string): Profile | undefined {
+  const named = profiles.find((profile) => profile.id === ref);
+  if (named) return named;
+  const model = parseModelRef(ref);
+  return model ? { id: ref, label: model.model, ...model } : undefined;
+}
+
+/** Each role's profile id or `provider/model`. */
 export const RoleAssignmentSchema = z.object({
   planner: z.string().default("neon"),
   implementer: z.string().default("hy4"),
   reviewer: z.string().default("hy4"),
 });
-export type RoleAssignment = z.infer<typeof RoleAssignmentSchema>;
 
-const ParallelSchema = z.number().int().min(1).max(8);
-const FixRoundsSchema = z.number().int().min(0).max(5);
+/** A value per role, replacing the one of the role's profile; absent keeps the profile's. */
+export const PerRoleSchema = z.object({ planner: z.string(), implementer: z.string(), reviewer: z.string() }).partial();
+
+/**
+ * One role's choice for a run: a profile id or `provider/model`, a reasoning level that replaces the
+ * profile's when set, and for the implementer a mode (null takes the profile's, else a reviewed auto mode).
+ */
+export const RoleChoiceSchema = z.object({
+  profile: z.string(),
+  thinking: z.string().nullable().default(null),
+  mode: z.string().nullable().default(null),
+});
+export type RoleChoice = z.infer<typeof RoleChoiceSchema>;
+
+/**
+ * Agent metadata key the composer's orchestration controls write. The agent it sits on becomes the planner:
+ * its own model and reasoning are the ones picked in the composer, the team below does the work.
+ */
+export const COMPOSER_TEAM_KEY = "orchestrator.team";
+
+export const ComposerTeamSchema = z.object({
+  /** Null follows the team of the repository (`.agents/orchestrator.json`) or of the plugin settings. */
+  implementer: RoleChoiceSchema.nullable().default(null),
+  reviewer: RoleChoiceSchema.nullable().default(null),
+  /** The composer's mode before orchestration made it read-only, given back when it is turned off. */
+  previousMode: z.string().nullable().default(null),
+  /** The app's language when orchestration was turned on; the run speaks it. */
+  locale: LocaleSchema.default("en"),
+});
+export type ComposerTeam = z.infer<typeof ComposerTeamSchema>;
+
+/** The composer team an agent's metadata holds, or null for an agent that does not orchestrate. */
+export function composerTeamOf(metadata: Readonly<Record<string, unknown>> | null | undefined): ComposerTeam | null {
+  return ComposerTeamSchema.safeParse(metadata?.[COMPOSER_TEAM_KEY]).data ?? null;
+}
+
+/** At most this many tasks run at once, and this many correction rounds follow a review. */
+export const MAX_PARALLEL = 8;
+export const MAX_FIX_ROUNDS = 5;
+
+const ParallelSchema = z.number().int().min(1).max(MAX_PARALLEL);
+const FixRoundsSchema = z.number().int().min(0).max(MAX_FIX_ROUNDS);
 const TimeoutsSchema = z.object({
   plan: z.number().int().min(1).max(120).default(15),
   implement: z.number().int().min(1).max(240).default(30),
   review: z.number().int().min(1).max(120).default(15),
 });
 
-export const neonSettings = defineSettings({
-  id: "neon",
+/** Default profiles added after version 1, which settings saved earlier do not list yet. */
+const PROFILES_SINCE_V2 = ["mistral-large", "glm", "deepseek-vibe"];
+
+/** Brings settings saved by an older version up to date; a profile the user deleted stays deleted. */
+export function migrateSettings(values: unknown, fromVersion: number): unknown {
+  if (fromVersion >= 2 || typeof values !== "object" || values === null) return values;
+  const stored = values as { profiles?: unknown };
+  if (!Array.isArray(stored.profiles)) return values;
+  const ids = new Set(stored.profiles.map((profile: { id?: unknown }) => profile?.id));
+  const added = DEFAULT_PROFILES.filter((profile) => PROFILES_SINCE_V2.includes(profile.id) && !ids.has(profile.id));
+  return { ...stored, profiles: [...stored.profiles, ...added] };
+}
+
+export const orchestratorSettings = defineSettings({
+  id: "orchestrator",
   scope: "host",
-  version: 1,
+  version: 2,
+  migrate: migrateSettings,
   schema: z.object({
     profiles: z.array(ProfileSchema).default(DEFAULT_PROFILES),
     roles: RoleAssignmentSchema.prefault({}),
+    thinking: PerRoleSchema.prefault({}),
+    /** The implementer's mode; the other roles always run read-only. */
+    modes: PerRoleSchema.prefault({}),
     /** Tasks implemented at the same time, each in its own worktree. */
     parallel: ParallelSchema.default(3),
     /** Correction rounds a task gets after a review asks for changes. */
@@ -78,27 +158,45 @@ export const neonSettings = defineSettings({
     timeoutMinutes: TimeoutsSchema.prefault({}),
   }),
 });
-export type NeonSettings = z.infer<typeof neonSettings.schema>;
+export type OrchestratorSettings = z.infer<typeof orchestratorSettings.schema>;
 
-/** Where a repository commits its own Neon team, relative to the repository root. */
-export const REPO_CONFIG_PATH = ".agents/neon.json";
+/** Where a repository commits its own team, relative to the repository root. */
+export const REPO_CONFIG_PATH = ".agents/orchestrator.json";
 
-/** A repository's Neon team: every field is optional and wins over the host settings. */
+/** A repository's team: every field is optional and wins over the host settings. */
 export const RepoConfigSchema = z.object({
   profiles: z.array(ProfileSchema).default([]),
-  roles: RoleAssignmentSchema.partial().default({}),
+  // Its own shape, without the host's defaults: zod would fill every role a file leaves out.
+  roles: PerRoleSchema.default({}),
+  thinking: PerRoleSchema.default({}),
+  modes: PerRoleSchema.default({}),
   parallel: ParallelSchema.optional(),
   fixRounds: FixRoundsSchema.optional(),
   timeoutMinutes: TimeoutsSchema.partial().optional(),
 });
 export type RepoConfig = z.infer<typeof RepoConfigSchema>;
 
+/**
+ * A per-role value with the repository's on top. A host value was picked for the host's profile, so a
+ * repository that swaps the role's profile drops it.
+ */
+function perRole(repo: RepoConfig, host: z.infer<typeof PerRoleSchema>, own: z.infer<typeof PerRoleSchema>) {
+  return Object.fromEntries(
+    ROLES.flatMap((role) => {
+      const value = own[role] ?? (repo.roles[role] ? undefined : host[role]);
+      return value ? [[role, value]] : [];
+    }),
+  );
+}
+
 /** Host settings with the repository's team on top; a repository profile replaces a host profile of the same id. */
-export function withRepoConfig(host: NeonSettings, repo: RepoConfig): NeonSettings {
+export function withRepoConfig(host: OrchestratorSettings, repo: RepoConfig): OrchestratorSettings {
   const repoIds = new Set(repo.profiles.map((profile) => profile.id));
   return {
     profiles: [...host.profiles.filter((profile) => !repoIds.has(profile.id)), ...repo.profiles],
     roles: { ...host.roles, ...repo.roles },
+    thinking: perRole(repo, host.thinking, repo.thinking),
+    modes: perRole(repo, host.modes, repo.modes),
     parallel: repo.parallel ?? host.parallel,
     fixRounds: repo.fixRounds ?? host.fixRounds,
     timeoutMinutes: { ...host.timeoutMinutes, ...repo.timeoutMinutes },

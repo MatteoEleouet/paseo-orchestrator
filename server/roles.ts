@@ -1,57 +1,73 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { pickMode, type ModeInfo } from "../shared/modes";
+import { formatIssues } from "../shared/format";
+import { findModel, pickMode, type ModeInfo } from "../shared/provider";
 import {
+  composerTeamOf,
+  parseModelRef,
   REPO_CONFIG_PATH,
   RepoConfigSchema,
+  resolveProfile,
   ROLE_ACCESS,
-  ROLE_LABELS,
   ROLES,
   withRepoConfig,
-  type NeonSettings,
+  type ComposerTeam,
+  type OrchestratorSettings,
   type Profile,
   type Role,
-  type RoleAssignment,
+  type RoleChoice,
 } from "../shared/settings";
 import type { PaseoApi } from "./agents";
+import { UserError, type ServerText } from "./text";
 
 export interface EffectiveSettings {
-  settings: NeonSettings;
+  settings: OrchestratorSettings;
   /** Absolute path of the repository's team file, when it has one. */
   repoConfigPath: string | null;
 }
 
-/** Host settings with the repository's `.agents/neon.json` on top, when the repository has one. */
-export async function effectiveSettings(host: NeonSettings, repoDir: string): Promise<EffectiveSettings> {
+/** Host settings with the repository's `.agents/orchestrator.json` on top, when the repository has one. */
+export async function effectiveSettings(host: OrchestratorSettings, repoDir: string): Promise<EffectiveSettings> {
   const path = join(repoDir, REPO_CONFIG_PATH);
   let text: string;
   try {
     text = await readFile(path, "utf8");
-  } catch {
-    return { settings: host, repoConfigPath: null };
+  } catch (error) {
+    // Only a missing file means "no repository team"; an unreadable one must not be silently ignored.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { settings: host, repoConfigPath: null };
+    throw error;
   }
   let raw: unknown;
   try {
     raw = JSON.parse(text);
   } catch {
-    throw new Error(`${REPO_CONFIG_PATH} n'est pas du JSON valide.`);
+    throw new UserError((t) => t.repoConfigNotJson(REPO_CONFIG_PATH));
   }
   const parsed = RepoConfigSchema.safeParse(raw);
   if (!parsed.success) {
-    const issues = parsed.error.issues.map((issue) => `${issue.path.join(".")} : ${issue.message}`).join(" ; ");
-    throw new Error(`${REPO_CONFIG_PATH} est invalide : ${issues}`);
+    const issues = formatIssues(parsed.error.issues);
+    throw new UserError((t) => t.repoConfigInvalid(REPO_CONFIG_PATH, issues));
   }
   return { settings: withRepoConfig(host, parsed.data), repoConfigPath: path };
 }
 
-/** Picks each role's profile, applying this run's overrides. */
-export function selectRoles(settings: NeonSettings, overrides: Partial<RoleAssignment>): Record<Role, Profile> {
+/**
+ * Picks each role's profile and reasoning level. A choice made for this run wins whole: its level,
+ * or the profile's own when it has none. Otherwise the settings' role and level apply.
+ */
+export function selectRoles(settings: OrchestratorSettings, choices: Partial<Record<Role, RoleChoice>>): Record<Role, Profile> {
   const selected = {} as Record<Role, Profile>;
   for (const role of ROLES) {
-    const profileId = overrides[role] ?? settings.roles[role];
-    const profile = settings.profiles.find((candidate) => candidate.id === profileId);
-    if (!profile) throw new Error(`${ROLE_LABELS[role]} : le profil « ${profileId} » n'existe pas.`);
-    selected[role] = profile;
+    const choice = choices[role];
+    const ref = choice?.profile ?? settings.roles[role];
+    const profile = resolveProfile(settings.profiles, ref);
+    if (!profile) {
+      throw new UserError((t) => t.notAProfileOrModel(t.role[role], ref));
+    }
+    const thinking = choice ? choice.thinking : settings.thinking[role];
+    // Only the implementer writes; the planner and the reviewer keep their read-only mode.
+    const mode = ROLE_ACCESS[role] === "write" ? (choice ? choice.mode : settings.modes[role]) : null;
+    selected[role] = { ...profile, ...(thinking ? { thinking } : {}), ...(mode ? { writeMode: mode } : {}) };
   }
   return selected;
 }
@@ -61,47 +77,69 @@ export function selectRoles(settings: NeonSettings, overrides: Partial<RoleAssig
  * level offered) and freezes the mode each role uses, so a run never starts with a role that cannot
  * work or with a planner or reviewer that could edit files.
  */
-export async function prepareRoles(paseo: PaseoApi, roles: Record<Role, Profile>): Promise<Record<Role, Profile>> {
+export async function prepareRoles(
+  paseo: PaseoApi,
+  roles: Record<Role, Profile>,
+  only: readonly Role[] = ROLES,
+): Promise<Record<Role, Profile>> {
   const catalog = new ProviderCatalog(paseo);
   const available = await paseo.providers.listAvailable();
-  const prepared = {} as Record<Role, Profile>;
-  for (const role of ROLES) {
+  const prepared = { ...roles };
+  for (const role of only) {
     const profile = roles[role];
-    const who = `${ROLE_LABELS[role]} (${profile.label})`;
+    const who = (t: ServerText) => `${t.role[role]} (${profile.label})`;
     const availability = available.providers.find((entry) => entry.provider === profile.provider);
     if (!availability?.available) {
-      const reason = availability?.error ? ` : ${availability.error}` : "";
-      throw new Error(`${who} : le fournisseur ${profile.provider} n'est pas disponible sur cet hôte${reason}.`);
+      throw new UserError((t) => t.providerUnavailable(who(t), profile.provider, availability?.error ?? null));
     }
 
-    const model = (await catalog.models(profile.provider)).find(
-      (entry) => entry.id === profile.model || entry.aliases?.includes(profile.model),
-    );
-    if (!model) throw new Error(`${who} : ${profile.provider} ne propose pas le modèle ${profile.model}.`);
+    const model = findModel(await catalog.models(profile.provider), profile.model);
+    if (!model) throw new UserError((t) => t.modelNotOffered(who(t), profile.provider, profile.model));
     const levels = (model.thinkingOptions ?? []).map((option) => option.id);
     if (profile.thinking && !levels.includes(profile.thinking)) {
-      const choices = levels.length > 0 ? ` (choix : ${levels.join(", ")})` : "";
-      throw new Error(`${who} : le niveau de réflexion « ${profile.thinking} » n'existe pas pour ${model.label}${choices}.`);
+      const level = profile.thinking;
+      throw new UserError((t) => t.thinkingNotOffered(who(t), level, model.label, levels));
     }
 
     const modes = await catalog.modes(profile.provider);
     const access = ROLE_ACCESS[role];
     const mode = (access === "read" ? profile.readMode : profile.writeMode) ?? pickMode(modes, access);
     if (mode && modes.length > 0 && !modes.some((entry) => entry.id === mode)) {
-      throw new Error(`${who} : ${profile.provider} n'a pas de mode « ${mode} ».`);
+      throw new UserError((t) => t.modeNotOffered(who(t), profile.provider, mode));
     }
     if (access === "read" && !mode) {
-      throw new Error(`${who} : ${profile.provider} n'a pas de mode lecture seule, ce profil ne peut ni planifier ni relire.`);
+      throw new UserError((t) => t.noReadOnlyMode(who(t), profile.provider));
     }
-    prepared[role] = access === "read" ? { ...profile, readMode: mode } : { ...profile, writeMode: mode };
+    const named = { ...profile, label: modelLabel(profile, model) };
+    prepared[role] = access === "read" ? { ...named, readMode: mode } : { ...named, writeMode: mode };
   }
   return prepared;
+}
+
+/** A role pointing straight at a host model reads as the model's name, as the host lists it. */
+export async function withModelLabel(catalog: ProviderCatalog, profile: Profile): Promise<Profile> {
+  if (!parseModelRef(profile.id)) return profile;
+  // The name is only a label: a provider that cannot list its models leaves the raw id.
+  const listed = findModel(await catalog.models(profile.provider).catch(() => []), profile.model);
+  return { ...profile, label: modelLabel(profile, listed) };
+}
+
+function modelLabel(profile: Profile, listed: ModelEntry | undefined): string {
+  return parseModelRef(profile.id) && listed ? listed.label : profile.label;
+}
+
+
+/** The read-only mode a provider offers, which an orchestrating agent must run in. */
+export async function readOnlyModeOf(paseo: PaseoApi, provider: string): Promise<string> {
+  const mode = pickMode((await paseo.providers.listModes(provider)).modes ?? [], "read");
+  if (!mode) throw new UserError((t) => t.cannotPlan(provider));
+  return mode;
 }
 
 type ModelEntry = NonNullable<Awaited<ReturnType<PaseoApi["providers"]["listModels"]>>["models"]>[number];
 
 /** Lists each provider's models and modes once, since two roles often share a provider. */
-class ProviderCatalog {
+export class ProviderCatalog {
   private readonly modelLists = new Map<string, Promise<ModelEntry[]>>();
   private readonly modeLists = new Map<string, Promise<ModeInfo[]>>();
 
@@ -124,4 +162,64 @@ class ProviderCatalog {
     }
     return list;
   }
+}
+
+/** A composer planner as the orchestrator needs it: where it works, the model it runs, the team it was given. */
+export interface PlannerSnapshot {
+  id: string;
+  workspaceId: string;
+  provider: string;
+  model: string | null;
+  thinking: string | null;
+  mode: string | null;
+  team: ComposerTeam;
+}
+
+export async function plannerSnapshot(paseo: PaseoApi, agentId: string): Promise<PlannerSnapshot> {
+  const agent = paseo.agents.ref(agentId);
+  await agent.refresh();
+  const snapshot = agent.current();
+  if (!snapshot) throw new UserError((t) => t.plannerNotFound());
+  if (!snapshot.workspaceId) throw new UserError((t) => t.plannerWithoutWorkspace());
+  const team = composerTeamOf(snapshot.metadata);
+  if (!team) throw new UserError((t) => t.orchestrationOff());
+  return {
+    id: snapshot.id,
+    workspaceId: snapshot.workspaceId,
+    provider: snapshot.provider,
+    model: snapshot.model,
+    thinking: snapshot.thinkingOptionId ?? null,
+    mode: snapshot.currentModeId,
+    team,
+  };
+}
+
+/** The planner as the composer configured it, and the team its composer controls picked. */
+export async function composerRoles(
+  paseo: PaseoApi,
+  settings: OrchestratorSettings,
+  planner: PlannerSnapshot,
+): Promise<Record<Role, Profile>> {
+  // A role left on default follows the repository's team, or the plugin settings.
+  const team = selectRoles(settings, {
+    implementer: planner.team.implementer ?? undefined,
+    reviewer: planner.team.reviewer ?? undefined,
+  });
+  const catalog = new ProviderCatalog(paseo);
+  const [implementer, reviewer] = await Promise.all([
+    withModelLabel(catalog, team.implementer),
+    withModelLabel(catalog, team.reviewer),
+  ]);
+  const model = planner.model ?? "default";
+  // The name is only a label: a provider that cannot list its models leaves the raw id.
+  const listed = planner.model ? findModel(await catalog.models(planner.provider).catch(() => []), model) : undefined;
+  const plannerProfile: Profile = {
+    id: "composer",
+    label: listed?.label ?? (planner.model ? model : planner.provider),
+    provider: planner.provider,
+    model,
+    thinking: planner.thinking ?? undefined,
+    readMode: planner.mode ?? undefined,
+  };
+  return { planner: plannerProfile, implementer, reviewer };
 }

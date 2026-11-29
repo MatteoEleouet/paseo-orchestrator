@@ -1,4 +1,6 @@
 import { execCommand } from "@getpaseo/plugin/server";
+import { errorMessage } from "../shared/format";
+import { UserError } from "./text";
 
 const MAX_BUFFER = 64 * 1024 * 1024;
 /** Reads answer fast; commits and merges can run hooks. A hung hook or signing prompt must not hang a run. */
@@ -21,18 +23,18 @@ export function commonDir(dir: string): Promise<string> {
 
 export async function currentBranch(dir: string): Promise<string> {
   const branch = await git(dir, ["rev-parse", "--abbrev-ref", "HEAD"]);
-  if (branch === "HEAD") throw new Error("Neon a besoin d'une branche : le dépôt est en HEAD détaché.");
+  if (branch === "HEAD") throw new UserError((t) => t.detachedHead());
   return branch;
 }
 
-/** Neon commits each task; checking the identity up front avoids failing after every review round. */
+/** The orchestrator commits each task; checking the identity up front avoids failing after every review round. */
 export async function requireIdentity(dir: string): Promise<void> {
   const [name, email] = await Promise.all([
     git(dir, ["config", "user.name"]).catch(() => ""),
     git(dir, ["config", "user.email"]).catch(() => ""),
   ]);
   if (!name || !email) {
-    throw new Error("Neon commite chaque tâche : configure git user.name et user.email pour ce dépôt.");
+    throw new UserError((t) => t.missingIdentity());
   }
 }
 
@@ -65,14 +67,9 @@ export async function mergeBranch(dir: string, branch: string, message: string):
   } catch (error) {
     const conflicts = await git(dir, ["diff", "--name-only", "--diff-filter=U"]).catch(() => "");
     await git(dir, ["merge", "--abort"]).catch(() => undefined);
-    throw new Error(
-      conflicts
-        ? `Conflit de fusion avec ${branch} sur : ${conflicts.split(/\r?\n/).join(", ")}`
-        : `La fusion de ${branch} a échoué : ${errorMessage(error)}`,
+    const files = conflicts ? conflicts.split(/\r?\n/) : [];
+    throw new UserError((t) =>
+      files.length > 0 ? t.mergeConflict(branch, files) : t.mergeFailed(branch, errorMessage(error)),
     );
   }
-}
-
-export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

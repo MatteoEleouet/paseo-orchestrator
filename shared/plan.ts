@@ -28,19 +28,20 @@ export function parsePlan(text: string): ParseResult<Plan> {
   return graphError ? { ok: false, error: graphError } : parsed;
 }
 
-function findGraphError(tasks: PlanTask[]): string | null {
+/** Why a plan's tasks cannot be scheduled (duplicate ids, unknown or circular dependencies), or null. */
+export function findGraphError(tasks: PlanTask[]): string | null {
   const ids = new Set<string>();
   for (const task of tasks) {
-    if (ids.has(task.id)) return `l'id de tâche « ${task.id} » apparaît deux fois`;
+    if (ids.has(task.id)) return `task id "${task.id}" appears twice`;
     ids.add(task.id);
   }
   for (const task of tasks) {
     const unknown = task.dependsOn.find((id) => !ids.has(id));
-    if (unknown) return `la tâche « ${task.id} » dépend de « ${unknown} », qui n'existe pas`;
-    if (task.dependsOn.includes(task.id)) return `la tâche « ${task.id} » dépend d'elle-même`;
+    if (unknown) return `task "${task.id}" depends on "${unknown}", which does not exist`;
+    if (task.dependsOn.includes(task.id)) return `task "${task.id}" depends on itself`;
   }
   const cycle = findCycle(tasks);
-  return cycle ? `dépendances circulaires : ${cycle.join(" → ")}` : null;
+  return cycle ? `circular dependencies: ${cycle.join(" → ")}` : null;
 }
 
 function findCycle(tasks: PlanTask[]): string[] | null {

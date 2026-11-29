@@ -1,14 +1,39 @@
-import type { PluginTimelineItemProps } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/ui";
-import { useMemo } from "react";
+import { type PluginTimelineItemProps, useAgent, useRpc } from "@getpaseo/plugin/client";
+import { Icon, useToast } from "@getpaseo/plugin/client/ui";
+import { useMutation } from "@tanstack/react-query";
+import { useEffect, useMemo } from "react";
 import { Text, View } from "react-native";
-import type { RunCard } from "../shared/run";
-import { Chip, StatusDot } from "./kit";
-import { RUN_STATUS_LABELS, statusColor, taskStatusLabel } from "./presentation";
+import { errorMessage } from "../shared/format";
+import { approveRun, cancelRun, isActive, syncComposerTeam, type RunCard } from "../shared/run";
+import { COMPOSER_TEAM_KEY } from "../shared/settings";
+import { useText } from "./i18n";
+import { Button, RoleChips, StatusDot } from "./kit";
+import { statusColor, taskStatusLabel } from "./presentation";
 
-/** Live run summary that the daemon keeps up to date in the planner's timeline. */
-export function RunCardView({ item, theme, layout }: PluginTimelineItemProps<RunCard>) {
+/** Live run summary that the daemon keeps up to date in the planner's timeline, with the run's actions. */
+export function RunCardView({ agentId, item, theme, layout }: PluginTimelineItemProps<RunCard>) {
   const card = item.data;
+  const approve = useRpc(approveRun);
+  const cancel = useRpc(cancelRun);
+  const syncTeam = useRpc(syncComposerTeam);
+  const toast = useToast();
+  const { t, locale } = useText();
+  const act = useMutation({
+    mutationFn: (action: "approve" | "cancel") => {
+      const ref = { runId: card.runId ?? "", workspaceId: card.workspaceId, locale };
+      return action === "approve" ? approve(ref) : cancel(ref);
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
+  // The planner's composer can change the team until the plan runs; the card follows it.
+  const team = useAgent(agentId, (agent) => JSON.stringify(agent.metadata[COMPOSER_TEAM_KEY] ?? null));
+  const waiting = card.status === "plan_ready";
+  useEffect(() => {
+    if (!waiting || !team || team === "null") return;
+    // The card keeps showing the last team it got; the next change of team tries again.
+    void syncTeam({ agentId, locale }).catch((error: unknown) => console.error("Orchestrator: team sync failed", errorMessage(error)));
+  }, [waiting, team, agentId, syncTeam, locale]);
+
   const styles = useMemo(
     () => ({
       card: {
@@ -24,29 +49,26 @@ export function RunCardView({ item, theme, layout }: PluginTimelineItemProps<Run
       status: { color: statusColor(theme, card.status), marginLeft: "auto" as const, fontSize: 13 },
       request: { color: theme.colors.foreground },
       muted: { color: theme.colors.foregroundMuted, fontSize: 13 },
-      chips: { flexDirection: "row" as const, flexWrap: "wrap" as const, gap: 6 },
+      row: { flexDirection: "row" as const, flexWrap: "wrap" as const, gap: 6 },
       task: { flexDirection: "row" as const, alignItems: "center" as const, gap: 8 },
       taskTitle: { color: theme.colors.foreground, flexShrink: 1 },
       error: { color: theme.colors.statusDanger, fontSize: 13 },
     }),
     [theme, layout.compact, card.status],
   );
+  const cancellable = waiting || isActive(card.status);
 
   return (
     <View style={styles.card}>
       <View style={styles.header}>
         <Icon name="Workflow" size={16} color={theme.colors.accent} />
-        <Text style={styles.title}>Neon</Text>
-        <Text style={styles.status}>{RUN_STATUS_LABELS[card.status]}</Text>
+        <Text style={styles.title}>{t("app.name")}</Text>
+        <Text style={styles.status}>{t(`runStatus.${card.status}`)}</Text>
       </View>
       <Text style={styles.request} numberOfLines={3}>
         {card.request}
       </Text>
-      <View style={styles.chips}>
-        <Chip theme={theme} label="Plan" value={card.roles.planner} />
-        <Chip theme={theme} label="Code" value={card.roles.implementer} />
-        <Chip theme={theme} label="Relecture" value={card.roles.reviewer} />
-      </View>
+      <RoleChips theme={theme} roles={card.roles} />
       {card.goal ? <Text style={styles.muted}>{card.goal}</Text> : null}
       {card.tasks.map((task) => (
         <View key={task.id} style={styles.task}>
@@ -54,11 +76,27 @@ export function RunCardView({ item, theme, layout }: PluginTimelineItemProps<Run
           <Text style={styles.taskTitle} numberOfLines={1}>
             {task.title}
           </Text>
-          <Text style={styles.muted}>{taskStatusLabel(task)}</Text>
+          <Text style={styles.muted}>{taskStatusLabel(t, task)}</Text>
         </View>
       ))}
-      {card.integrationBranch ? <Text style={styles.muted}>Branche : {card.integrationBranch}</Text> : null}
+      {card.integrationBranch ? <Text style={styles.muted}>{t("run.branch", { branch: card.integrationBranch })}</Text> : null}
       {card.error ? <Text style={styles.error}>{card.error}</Text> : null}
+      {card.runId && (waiting || cancellable) ? (
+        <View style={styles.row}>
+          {waiting ? (
+            <Button
+              theme={theme}
+              label={act.isPending && act.variables === "approve" ? t("run.starting") : t("run.startImplementation")}
+              disabled={act.isPending}
+              onPress={() => act.mutate("approve")}
+            />
+          ) : null}
+          <Button theme={theme} tone="danger" label={t("run.cancel")} disabled={act.isPending} onPress={() => act.mutate("cancel")} />
+        </View>
+      ) : null}
+      {waiting && card.origin === "composer" ? (
+        <Text style={styles.muted}>{t("run.changePlanHint")}</Text>
+      ) : null}
     </View>
   );
 }

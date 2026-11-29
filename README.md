@@ -1,89 +1,90 @@
-# Neon, plugin Paseo
+# Orchestrator for Paseo
 
-Un planificateur conçoit, des implémenteurs codent en parallèle, chacun dans son propre worktree git, et un relecteur neuf vérifie chaque tâche en lecture seule. Chaque rôle est interchangeable : Gemini 4 Neon, un modèle OpenCode gratuit, Claude Sonnet ou Opus, Codex…
+[Français](README.fr.md)
 
-L'orchestration est du code qui tourne dans le daemon Paseo, pas un modèle à qui l'on demande de suivre des étapes : le plan est validé, les tâches partent selon leurs dépendances, la relecture et la fusion sont imposées.
+A [Paseo](https://paseo.sh) plugin that turns one request into a reviewed change: a **planner** designs the plan, **implementers** code its tasks in parallel, each in its own git worktree, and a **fresh reviewer** checks every task before it is merged into an integration branch.
 
-## Ce que le plugin ajoute à Paseo
+Each role runs the model you pick, with its own reasoning level: Claude Opus or Sonnet, Gemini, Codex, any OpenCode model, Mistral Vibe… The orchestration is plugin code in the Paseo daemon, not a model asked to follow steps: the plan is validated, tasks start in dependency order, review and merge are enforced.
 
-- **`/neon <demande>`** dans le composer : tout le circuit. **`/neon-plan <demande>`** : le plan seul, à valider avant l'implémentation.
-- **Panneau « Neon »** (onglet d'espace de travail) : lancer une exécution en choisissant les rôles pour cette fois, suivre l'historique du dépôt, valider un plan, annuler, ouvrir la branche d'intégration, ranger les espaces de travail laissés par une exécution finie.
-- **Agents en direct** : chaque agent d'une exécution a sa pastille (? attend une permission, ! erreur, ● en cours, ✓ terminé) ; un appui l'ouvre.
-- **Entrée « Neon » dans la barre latérale**, avec un badge qui compte les exécutions qui t'attendent (plan à valider, permission demandée), et un écran des exécutions récentes de tous les dépôts.
-- **Carte de suivi en direct** sous le plan, dans la conversation du planificateur. Les implémenteurs et les relecteurs y apparaissent comme sous-agents.
-- **Réglages** (Réglages → Plugins → Neon) : profil de chaque rôle, profils (fournisseur, modèle, réflexion, modes), tâches en parallèle, tours de correction, délais.
-- **Command Center** (Ctrl+K) : « Neon : exécutions », « Neon : rôles et profils ».
+![The Team dialog: each role's model, effort and mode](docs/media/team-dialog.png)
 
-## Déroulé d'une exécution
+## Features
 
-1. **Plan.** Le planificateur, en mode lecture seule, rend un plan JSON : objectif, décisions, tâches (fichiers, consignes, commande de vérification, dépendances), critères d'acceptation. Un plan illisible ou circulaire lui est renvoyé une fois pour correction.
-2. **Intégration.** Neon crée la branche `neon/<demande>-<id>` à partir de la branche courante, dans son propre worktree.
-3. **Tâches en parallèle.** Chaque tâche prête part dans un worktree branché sur l'intégration, avec l'implémenteur choisi. Une tâche dont une dépendance échoue est bloquée.
-4. **Relecture.** Neon calcule lui-même le diff et le donne à un relecteur neuf, en mode lecture seule, qui rend un verdict JSON.
-5. **Corrections.** Les constats bloquants repartent chez le même implémenteur, au plus N tours, puis nouvelle relecture neuve.
-6. **Fusion.** La tâche validée est commitée dans sa branche et fusionnée, une à la fois, dans l'intégration. Un conflit fait échouer la tâche proprement.
+- **Orchestrate from the composer.** Turn on **Orchestrate** next to the model picker: the model and reasoning you picked become the planner, switched to read-only. **Team** opens the three roles: for each, a searchable menu of every model registered in Paseo, an effort slider, and for the implementer its mode.
+- **Plans you approve.** The planner may ask questions first, then proposes a plan shown as a card in the chat. **Start implementation** runs it; replying to the planner produces a new plan that replaces the waiting one.
+- **Parallel tasks, fresh review.** Ready tasks run at the same time in their own worktrees. Each finished task gets a new read-only reviewer that sees only the diff and the task; blocking findings go back to the implementer for a bounded number of fix rounds.
+- **Live tracking.** A live card in the planner's conversation, an Orchestrator panel with the repository's run history, and a sidebar entry whose badge counts the runs waiting for you.
+- **Teams at three levels.** A default team in the plugin settings, a team committed in the repository (`.agents/orchestrator.json`), and a team picked for one run.
+- **English and French.** The interface follows Paseo's language. Prompts are in English; agents write in the language of your request.
 
-Une permission demandée par l'implémenteur n'arrête pas l'exécution : la tâche affiche « Attend une permission dans Paseo » jusqu'à ta réponse. Le planificateur et le relecteur, eux, ne modifient jamais rien : Neon refuse leurs demandes de permission.
+## Requirements
 
-Une annulation arrête aussitôt les agents de l'exécution, y compris ceux en cours de création, et archive les espaces de travail des tâches annulées.
+- Paseo 0.18.1 or later, with plugins enabled (Settings → Plugins).
+- A git repository on a branch, with `user.name` and `user.email` set: the orchestrator commits each reviewed task.
+- At least one provider with a read-only (plan) mode for the planner and the reviewer: Claude, Antigravity and OpenCode have one. Codex has none, so it can implement but not plan or review.
 
-## Modes et vérifications au lancement
+## Install
 
-Neon lit les modes que chaque fournisseur déclare : le planificateur et le relecteur prennent le mode plan (lecture seule), l'implémenteur un mode auto relu (Codex auto-review, Claude auto, Antigravity auto), sinon le premier mode ni lecture seule ni dangereux (OpenCode build). Un profil peut imposer ses modes.
+```sh
+paseo plugin add git:MatteoEleouet/paseo-orchestrator
+```
 
-Au lancement, chaque rôle est vérifié : fournisseur disponible, modèle proposé, niveau de réflexion existant pour ce modèle, mode lecture seule pour le planificateur et le relecteur, identité git configurée. Une exécution ne démarre pas avec un rôle qui ne peut pas tourner.
+Or paste `git:MatteoEleouet/paseo-orchestrator` into **Settings → Plugins → Plugin source**. Add `--ref v0.1.0` to pin a release; `paseo plugin update orchestrator` moves to the latest one. The plugin has no runtime dependency to install: Paseo provides React, React Native, react-query and zod.
 
-## Équipe par dépôt
+New to it? Follow the [getting started guide](docs/getting-started.md).
 
-Un dépôt peut fixer sa propre équipe dans `.agents/neon.json`, à commiter. Elle passe devant les réglages du plugin : un profil du même id remplace celui des réglages.
+## How a run works
+
+1. **Plan.** The planner, read-only, answers with a plan: goal, decisions, tasks (files, instructions, verification command, dependencies) and acceptance criteria. From the composer it hands the plan over with the `propose_plan` tool, validated by Paseo; otherwise as a JSON block. An unreadable or circular plan is sent back once for correction.
+2. **Integration branch.** `orchestrator/<request>-<id>` is created from the current branch, in its own worktree.
+3. **Parallel tasks.** Each ready task runs in a worktree branched from the integration branch. A task whose dependency fails is blocked.
+4. **Review.** The orchestrator computes the diff itself and gives it to a new reviewer in a read-only mode, which returns a JSON verdict.
+5. **Fixes.** Blocking findings go back to the same implementer, at most N rounds, each followed by a new review.
+6. **Merge.** An approved task is committed on its branch and merged into the integration branch, one at a time. A conflict fails the task cleanly.
+
+The integration branch is yours to review and merge. **Clean up workspaces** archives the worktrees a finished run left behind; branches stay.
+
+## Roles, models and modes
+
+- A role points to any model registered in Paseo, written `provider/model` as Paseo does (`claude/claude-opus-5-5`, `opencode/opencode/hy4-flash-free`), or to a named profile from the settings.
+- The planner and the reviewer always run in their provider's read-only mode; their permission requests are refused. In the composer, the mode picker belongs to the planner, which is why it stays on Plan.
+- The implementer runs in a reviewed auto mode by default (Claude auto, Codex auto-review, Antigravity auto, OpenCode build). You can pick another of its provider's modes, including full access: the implementer then runs commands without asking for permission.
+- Before a run starts, every role is checked: provider available, model offered, reasoning level and mode existing for that model, read-only mode for the planner and the reviewer, git identity set.
+
+## Team file
+
+A repository can commit its own team in `.agents/orchestrator.json`. It wins over the plugin settings; a profile with the same id replaces the settings' one.
 
 ```json
 {
-  "profiles": [{ "id": "local", "label": "Modèle local", "provider": "opencode", "model": "lmstudio/qwen3.8-27b" }],
-  "roles": { "implementer": "local", "reviewer": "sonnet" },
+  "profiles": [{ "id": "local", "label": "Local model", "provider": "opencode", "model": "lmstudio/qwen3.8-27b" }],
+  "roles": { "implementer": "local", "reviewer": "claude/claude-sonnet-5-5" },
+  "thinking": { "reviewer": "high" },
+  "modes": { "implementer": "build" },
   "parallel": 2,
   "fixRounds": 1,
   "timeoutMinutes": { "review": 10 }
 }
 ```
 
-## Profils par défaut
+## Data
 
-| Profil | Fournisseur / modèle | Rôle par défaut |
-|---|---|---|
-| Gemini 4 Neon | `antigravity/gemini-4-neon`, réflexion haute | planificateur |
-| Hy4 Flash (gratuit) | `opencode/opencode/hy4-flash-free` | implémenteur, relecteur |
-| DeepSeek v4.1 Flash (gratuit) | `opencode/opencode/deepseek-v4.1-flash-free` | |
-| Muse Spark 1.3 (OpenCode Go) | `opencode/opencode-go/muse-spark-1.3-contributor` | |
-| Claude Sonnet 5.5 | `claude/claude-sonnet-5-5` | |
-| Claude Opus 5.5 | `claude/claude-opus-5-5` | |
+- Run history lives in `<git common dir>/orchestrator/runs/`; nothing is written to a working tree.
+- Your request, the code the agents read and the task diffs go to the providers of the roles you picked, and use their quota.
+- Task and merge commits use your git identity.
 
-## Installer
-
-Paseo 0.18.1 ou plus, plugins activés (Réglages → Plugins). Puis :
-
-```sh
-git clone https://github.com/MatteoEleouet/paseo-orchestrator
-paseo plugin install /chemin/absolu/vers/paseo-orchestrator
-```
-
-## Développer
+## Development
 
 ```sh
 npm install
 npm run typecheck
 npm test
-paseo plugin reload neon
+paseo plugin install /absolute/path/to/paseo-orchestrator
+paseo plugin reload orchestrator
 ```
 
-`client/` tourne dans l'application Paseo (bureau, web, mobile), `server/` dans un sous-processus du daemon, `shared/` contient les contrats et valeurs communs aux deux.
+`client/` runs in the Paseo app (desktop, web, mobile), `server/` in a daemon subprocess, `shared/` holds the contracts and values both use. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Données
+## License
 
-- L'historique des exécutions est dans `<dossier git commun>/neon/runs/` : rien n'est écrit dans un worktree.
-- La demande, le code lu et les diffs partent chez les fournisseurs des rôles choisis.
-- Les commits de tâche et de fusion utilisent ton identité git.
-
-## État
-
-Typage et tests de logique verts ; plugin installé et en marche sur Paseo 0.18.1 (Windows 11). Testé de bout en bout : tâches en parallèle, chaîne de dépendances, plan validé après coup, implémenteur Claude Sonnet, relecteur Claude, équipe de dépôt, annulation, rangement. Le rendu visuel de l'interface reste à vérifier dans l'application.
+[MIT](LICENSE)

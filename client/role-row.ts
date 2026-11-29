@@ -1,0 +1,61 @@
+import { usePaseo } from "@getpaseo/plugin/client";
+import { useQuery } from "@tanstack/react-query";
+import { isReadOnlyMode, pickMode } from "../shared/provider";
+import { resolveProfile, ROLE_ACCESS, type Profile, type Role, type RoleChoice } from "../shared/settings";
+import { hostQueries, useThinkingLevels, type ModelCatalog } from "./catalog";
+import { useText } from "./i18n";
+import type { TeamRow } from "./team-editor";
+
+export const ROLE_ICONS: Record<Role, string> = { planner: "Map", implementer: "Hammer", reviewer: "ScanSearch" };
+
+export interface RoleRowInput {
+  profiles: readonly Profile[];
+  catalog: ModelCatalog;
+  /** Null while the team loads, or when the role follows a default chosen elsewhere. */
+  choice: RoleChoice | null;
+  onChange(choice: RoleChoice): void | Promise<void>;
+}
+
+/** One role of the team editor: any model of the host in its menu, the model's reasoning levels on its slider. */
+export function useRoleRow(role: Role, { profiles, catalog, choice, onChange }: RoleRowInput): TeamRow {
+  const { t } = useText();
+  const paseo = usePaseo();
+  const profile = choice ? resolveProfile(profiles, choice.profile) : undefined;
+  const levels = useThinkingLevels(profile?.provider, profile?.model);
+  const access = ROLE_ACCESS[role];
+  // Only the implementer writes, so only it picks a mode, among the modes that can write.
+  const modes = useQuery({ ...hostQueries.modes(paseo, profile?.provider ?? ""), enabled: access === "write" && Boolean(profile) });
+  const writing = (modes.data ?? []).filter((mode) => !isReadOnlyMode(mode));
+  return {
+    key: role,
+    title: t(`role.${role}`),
+    hint: t(`roleHint.${role}`),
+    icon: ROLE_ICONS[role],
+    access,
+    options: catalog.options(access),
+    menuNote: catalog.note(access),
+    current: choice ? catalog.describeRef(choice.profile) : null,
+    // A level and a mode belong to a model and its provider: a new model starts from its own.
+    onSelect: (option) => onChange({ profile: option.id, thinking: null, mode: null }),
+    levels,
+    level: choice?.thinking ?? profile?.thinking ?? null,
+    levelIsDefault: !choice?.thinking,
+    onLevel: (level) => (choice ? onChange({ ...choice, thinking: level }) : undefined),
+    modes:
+      access === "write" && choice
+        ? writing.map((mode) => ({ id: mode.id, label: mode.label, dangerous: mode.colorTier === "dangerous" }))
+        : undefined,
+    mode: choice?.mode ?? null,
+    autoMode: profile?.writeMode ?? pickMode(modes.data ?? [], "write"),
+    onMode: (mode) => (choice ? onChange({ ...choice, mode }) : undefined),
+  };
+}
+
+/** The whole team's rows, each role from its own input. */
+export function useRoleRows(inputOf: (role: Role) => RoleRowInput): TeamRow[] {
+  return [
+    useRoleRow("planner", inputOf("planner")),
+    useRoleRow("implementer", inputOf("implementer")),
+    useRoleRow("reviewer", inputOf("reviewer")),
+  ];
+}

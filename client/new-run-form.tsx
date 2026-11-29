@@ -4,7 +4,6 @@ import {
   SettingsCard,
   SettingsRow,
   SettingsSection,
-  SettingsSelect,
   SettingsSwitch,
   TextInput,
   useToast,
@@ -12,58 +11,76 @@ import {
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Text, View } from "react-native";
+import { errorMessage } from "../shared/format";
 import { getTeam, startRun } from "../shared/run";
-import { neonSettings, ROLE_LABELS, ROLES, type RoleAssignment } from "../shared/settings";
+import { orchestratorSettings, type Role, type RoleChoice } from "../shared/settings";
+import { useModelCatalog } from "./catalog";
+import { useText } from "./i18n";
 import { Button } from "./kit";
+import { useRoleRows } from "./role-row";
+import { TeamEditor } from "./team-editor";
 
-/** Starts a run; the role pickers replace the team's profiles for this run only. */
-export function NewRunForm({ theme, workspaceId }: { theme: PluginTheme; workspaceId: string }) {
-  const settings = useSettings(neonSettings);
+/** Starts a run; the role pickers replace the team's profiles and reasoning levels for this run only. */
+export function NewRunForm({ theme, workspaceId, compact }: { theme: PluginTheme; workspaceId: string; compact: boolean }) {
+  const settings = useSettings(orchestratorSettings);
   const readTeam = useRpc(getTeam);
   const start = useRpc(startRun);
   const toast = useToast();
+  const { t, locale } = useText();
   const [request, setRequest] = useState("");
   const [planOnly, setPlanOnly] = useState(false);
-  const [overrides, setOverrides] = useState<Partial<RoleAssignment>>({});
+  const [choices, setChoices] = useState<Partial<Record<Role, RoleChoice>>>({});
   // The host settings revision keys the query, so a change in the settings screen refreshes the team.
   const revision = settings.status === "ready" ? settings.revision : null;
   const team = useQuery({
-    queryKey: ["neon", "team", workspaceId, revision],
-    queryFn: () => readTeam({ workspaceId }),
+    queryKey: ["orchestrator", "team", workspaceId, revision, locale],
+    queryFn: () => readTeam({ workspaceId, locale }),
   });
   const launch = useMutation({
     mutationFn: start,
     onSuccess: (_result, submitted) => {
       setRequest("");
-      toast.show(submitted.planOnly ? "Neon conçoit le plan" : "Neon a démarré", { variant: "success" });
+      toast.show(submitted.planOnly ? t("form.planning") : t("form.started"), { variant: "success" });
     },
-    onError: (error) => toast.error(error instanceof Error ? error.message : String(error)),
+    onError: (error) => toast.error(errorMessage(error)),
   });
+
+  const profiles = team.data?.profiles ?? [];
+  const catalog = useModelCatalog(profiles);
+  const rows = useRoleRows((role) => ({
+    profiles,
+    catalog,
+    choice:
+      choices[role] ??
+      (team.data
+        ? { profile: team.data.roles[role], thinking: team.data.thinking[role] ?? null, mode: team.data.modes[role] ?? null }
+        : null),
+    onChange: (choice: RoleChoice) => setChoices((current) => ({ ...current, [role]: choice })),
+  }));
 
   if (team.isError) {
     return <Text style={{ color: theme.colors.statusDanger }}>{team.error.message}</Text>;
   }
   if (!team.data) {
-    return <Text style={{ color: theme.colors.foregroundMuted }}>Chargement de l'équipe Neon…</Text>;
+    return <Text style={{ color: theme.colors.foregroundMuted }}>{t("form.loadingTeam")}</Text>;
   }
-  const { profiles, roles, repoConfigPath } = team.data;
-  const profileOptions = profiles.map((profile) => ({ label: profile.label, value: profile.id }));
+  const { repoConfigPath } = team.data;
 
   return (
     <View style={{ gap: 12 }}>
       <SettingsSection
-        title="Nouvelle exécution"
-        info={repoConfigPath ? `Équipe du dépôt : ${repoConfigPath}` : "Équipe des réglages du plugin."}
+        title={t("form.newRun")}
+        info={repoConfigPath ? t("form.repoTeam", { path: repoConfigPath }) : t("form.settingsTeam")}
       >
         <SettingsCard>
-          <SettingsRow label="Demande">
+          <SettingsRow label={t("form.request")}>
             <TextInput
               multiline
               value={request}
               onChangeText={setRequest}
-              placeholder="Ce que Neon doit concevoir et faire implémenter"
+              placeholder={t("form.requestPlaceholder")}
               placeholderTextColor={theme.colors.foregroundMuted}
-              accessibilityLabel="Demande pour Neon"
+              accessibilityLabel={t("form.request")}
               style={{
                 minHeight: 88,
                 padding: 10,
@@ -74,23 +91,15 @@ export function NewRunForm({ theme, workspaceId }: { theme: PluginTheme; workspa
               }}
             />
           </SettingsRow>
-          {ROLES.map((role) => (
-            <SettingsSelect
-              key={role}
-              label={ROLE_LABELS[role]}
-              value={overrides[role] ?? roles[role]}
-              options={profileOptions}
-              onValueChange={(profileId) => setOverrides((current) => ({ ...current, [role]: profileId }))}
-            />
-          ))}
-          <SettingsSwitch label="Valider le plan avant l'implémentation" value={planOnly} onValueChange={setPlanOnly} />
+          <SettingsSwitch label={t("form.approveFirst")} value={planOnly} onValueChange={setPlanOnly} />
         </SettingsCard>
       </SettingsSection>
+      <TeamEditor rows={rows} theme={theme} compact={compact} />
       <Button
         theme={theme}
-        label={launch.isPending ? "Démarrage…" : "Lancer Neon"}
+        label={launch.isPending ? t("form.starting") : t("form.start")}
         disabled={request.trim() === "" || launch.isPending}
-        onPress={() => launch.mutate({ workspaceId, request, planOnly, roles: overrides })}
+        onPress={() => launch.mutate({ workspaceId, request, planOnly, roles: choices, locale })}
       />
     </View>
   );

@@ -1,11 +1,14 @@
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { RunSchema, TERMINAL_RUN_STATUSES, type Run } from "../shared/run";
+import { errorMessage, formatIssues } from "../shared/format";
+import { RunSchema, stopUnfinishedTasks, TERMINAL_RUN_STATUSES, type Run } from "../shared/run";
+import { KeyedQueue } from "./queue";
+import { SERVER_TEXT, UserError } from "./text";
 
 type Listener = (run: Run) => void;
 
 /**
- * Runs live in memory and in `<git common dir>/neon/runs/<id>.json`, so every worktree of a
+ * Runs live in memory and in `<git common dir>/orchestrator/runs/<id>.json`, so every worktree of a
  * repository sees the same history and nothing reaches a working tree.
  */
 export class RunStore {
@@ -13,13 +16,17 @@ export class RunStore {
   private readonly loaded = new Map<string, Promise<void>>();
   private readonly listeners = new Set<Listener>();
   /** Parallel tasks save the same run; writes are chained so two never race on the same file. */
-  private readonly writes = new Map<string, Promise<void>>();
+  private readonly writes = new KeyedQueue();
 
   /** Reads a repository's history once. Runs a stopped plugin left active become interrupted. */
   load(gitDir: string): Promise<void> {
     let loading = this.loaded.get(gitDir);
     if (!loading) {
-      loading = this.readHistory(gitDir);
+      // A history that could not be read is read again on next use rather than left empty.
+      loading = this.readHistory(gitDir).catch((error: unknown) => {
+        this.loaded.delete(gitDir);
+        throw error;
+      });
       this.loaded.set(gitDir, loading);
     }
     return loading;
@@ -34,9 +41,13 @@ export class RunStore {
     return this.all().filter((run) => run.gitDir === gitDir);
   }
 
+  has(runId: string): boolean {
+    return this.runs.has(runId);
+  }
+
   get(runId: string): Run {
     const run = this.runs.get(runId);
-    if (!run) throw new Error(`Exécution Neon inconnue : ${runId}`);
+    if (!run) throw new UserError((t) => t.runUnknown(runId));
     return run;
   }
 
@@ -44,9 +55,7 @@ export class RunStore {
     run.updatedAt = new Date().toISOString();
     this.runs.set(run.id, run);
     for (const listener of this.listeners) listener(run);
-    const write = (this.writes.get(run.id) ?? Promise.resolve()).catch(() => undefined).then(() => writeRun(run));
-    this.writes.set(run.id, write);
-    await write;
+    await this.writes.run(run.id, () => writeRun(run));
   }
 
   onChange(listener: Listener): () => void {
@@ -56,7 +65,10 @@ export class RunStore {
 
   private async readHistory(gitDir: string): Promise<void> {
     const dir = runsDir(gitDir);
-    const files = await readdir(dir).catch(() => [] as string[]);
+    const files = await readdir(dir).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    });
     for (const file of files.filter((name) => name.endsWith(".json"))) {
       const run = await readRunFile(join(dir, file));
       if (!run || this.runs.has(run.id)) continue;
@@ -67,25 +79,25 @@ export class RunStore {
 }
 
 function runsDir(gitDir: string): string {
-  return join(gitDir, "neon", "runs");
+  return join(gitDir, "orchestrator", "runs");
 }
 
-/** One unreadable file must not hide the rest of the history. */
+/** One unreadable file must not hide the rest of the history; it is skipped and logged. */
 async function readRunFile(path: string): Promise<Run | undefined> {
   try {
-    return RunSchema.safeParse(JSON.parse(await readFile(path, "utf8"))).data;
-  } catch {
-    return undefined;
+    const parsed = RunSchema.safeParse(JSON.parse(await readFile(path, "utf8")));
+    if (parsed.success) return parsed.data;
+    console.error(`Orchestrator: skipping run file ${path}`, formatIssues(parsed.error.issues));
+  } catch (error) {
+    console.error(`Orchestrator: skipping run file ${path}`, errorMessage(error));
   }
+  return undefined;
 }
 
 function markInterrupted(run: Run): void {
   run.status = "interrupted";
-  run.error = "Le plugin s'est arrêté pendant l'exécution.";
-  for (const task of run.tasks) {
-    task.waitingPermission = false;
-    if (!["done", "failed", "blocked", "cancelled"].includes(task.status)) task.status = "cancelled";
-  }
+  run.error = SERVER_TEXT[run.locale].pluginStopped();
+  stopUnfinishedTasks(run);
 }
 
 /** Writes the run's state at write time, so the last write in the chain always holds the latest state. */

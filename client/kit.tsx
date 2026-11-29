@@ -1,5 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Pressable, Text, View } from "react-native";
+import { ROLES, type Role } from "../shared/settings";
+import { useText } from "./i18n";
 
 /** Small building blocks shared by the panel and the timeline card, all drawn from theme tokens. */
 
@@ -21,6 +23,64 @@ export function Chip({ theme, label, value }: { theme: PluginTheme; label: strin
     >
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{label}</Text>
       <Text style={{ color: theme.colors.foreground, fontSize: 12 }}>{value}</Text>
+    </View>
+  );
+}
+
+/** One choice among a few, such as a provider filter or a mode; the danger tone flags a risky one. */
+export function ChoiceChip({
+  label,
+  selected,
+  theme,
+  onPress,
+  tone = "neutral",
+  disabled = false,
+}: {
+  label: string;
+  selected: boolean;
+  theme: PluginTheme;
+  onPress(): void;
+  tone?: "neutral" | "danger";
+  disabled?: boolean;
+}) {
+  const color = tone === "danger" ? theme.colors.statusDanger : theme.colors.accent;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ selected, disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => ({
+        paddingHorizontal: 10,
+        paddingVertical: 5,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: selected || tone === "danger" ? color : theme.colors.border,
+        backgroundColor: selected ? color : pressed ? theme.colors.surface2 : "transparent",
+        opacity: disabled ? 0.5 : 1,
+      })}
+    >
+      <Text
+        style={{
+          fontSize: 12,
+          fontWeight: "600",
+          color: selected ? theme.colors.accentForeground : tone === "danger" ? color : theme.colors.foregroundMuted,
+        }}
+      >
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+/** Who plays each role of a run, as `roleLabel` names them. */
+export function RoleChips({ theme, roles }: { theme: PluginTheme; roles: Record<Role, string> }) {
+  const { t } = useText();
+  return (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+      {ROLES.map((role) => (
+        <Chip key={role} theme={theme} label={t(`roleShort.${role}`)} value={roles[role]} />
+      ))}
     </View>
   );
 }

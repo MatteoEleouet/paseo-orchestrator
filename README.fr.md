@@ -1,0 +1,90 @@
+# Orchestrateur pour Paseo
+
+[English](README.md)
+
+Un plugin [Paseo](https://paseo.sh) qui transforme une demande en changement relu : un **planificateur** conçoit le plan, des **implémenteurs** codent ses tâches en parallèle, chacun dans son propre worktree git, et un **relecteur neuf** vérifie chaque tâche avant qu'elle soit fusionnée dans une branche d'intégration.
+
+Chaque rôle prend le modèle que tu choisis, avec son niveau de réflexion : Claude Opus ou Sonnet, Gemini, Codex, n'importe quel modèle OpenCode, Mistral Vibe… L'orchestration est du code qui tourne dans le daemon Paseo, pas un modèle à qui l'on demande de suivre des étapes : le plan est validé, les tâches partent selon leurs dépendances, la relecture et la fusion sont imposées.
+
+![La fenêtre Équipe : le modèle, l'effort et le mode de chaque rôle](docs/media/team-dialog.fr.png)
+
+## Ce que le plugin ajoute
+
+- **Orchestrer depuis le composer.** Active **Orchestrer** à côté du choix de modèle : le modèle et la réflexion choisis deviennent le planificateur, passé en lecture seule. **Équipe** ouvre les trois rôles : pour chacun, un menu de tous les modèles enregistrés dans Paseo, avec recherche, un curseur d'effort, et pour l'implémenteur son mode.
+- **Des plans que tu valides.** Le planificateur peut d'abord poser des questions, puis propose un plan affiché dans une carte. **Lancer l'implémentation** l'exécute ; répondre au planificateur produit un nouveau plan qui remplace celui en attente.
+- **Tâches en parallèle, relecture neuve.** Les tâches prêtes tournent en même temps, chacune dans son worktree. Chaque tâche finie passe chez un nouveau relecteur en lecture seule qui ne voit que le diff et la tâche ; les constats bloquants repartent chez l'implémenteur, pour un nombre limité de tours.
+- **Suivi en direct.** Une carte dans la conversation du planificateur, un panneau Orchestrateur avec l'historique du dépôt, et une entrée de barre latérale dont le badge compte les exécutions qui t'attendent.
+- **L'équipe à trois niveaux.** Une équipe par défaut dans les réglages du plugin, une équipe commitée dans le dépôt (`.agents/orchestrator.json`), et une équipe choisie pour une exécution.
+- **Français et anglais.** L'interface suit la langue de Paseo. Les consignes aux agents sont en anglais ; ils écrivent dans la langue de ta demande.
+
+## Prérequis
+
+- Paseo 0.18.1 ou plus, plugins activés (Réglages → Plugins).
+- Un dépôt git sur une branche, avec `user.name` et `user.email` configurés : l'orchestrateur commite chaque tâche relue.
+- Au moins un fournisseur avec un mode lecture seule (plan) pour le planificateur et le relecteur : Claude, Antigravity et OpenCode en ont un. Codex n'en a pas : il peut implémenter, pas planifier ni relire.
+
+## Installer
+
+```sh
+paseo plugin add git:MatteoEleouet/paseo-orchestrator
+```
+
+Ou colle `git:MatteoEleouet/paseo-orchestrator` dans **Réglages → Plugins → Source du plugin**. Ajoute `--ref v0.1.0` pour figer une version ; `paseo plugin update orchestrator` passe à la dernière. Le plugin n'a aucune dépendance à installer : Paseo fournit React, React Native, react-query et zod.
+
+Première fois ? Suis le [guide de démarrage](docs/getting-started.fr.md).
+
+## Déroulé d'une exécution
+
+1. **Plan.** Le planificateur, en lecture seule, rend un plan : objectif, décisions, tâches (fichiers, consignes, commande de vérification, dépendances) et critères d'acceptation. Depuis le composer, il le remet avec l'outil `propose_plan`, validé par Paseo ; sinon en bloc JSON. Un plan illisible ou circulaire lui est renvoyé une fois pour correction.
+2. **Branche d'intégration.** `orchestrator/<demande>-<id>` part de la branche courante, dans son propre worktree.
+3. **Tâches en parallèle.** Chaque tâche prête tourne dans un worktree branché sur l'intégration. Une tâche dont une dépendance échoue est bloquée.
+4. **Relecture.** L'orchestrateur calcule lui-même le diff et le donne à un relecteur neuf, en lecture seule, qui rend un verdict JSON.
+5. **Corrections.** Les constats bloquants repartent chez le même implémenteur, au plus N tours, chacun suivi d'une nouvelle relecture.
+6. **Fusion.** Une tâche validée est commitée dans sa branche puis fusionnée, une à la fois, dans l'intégration. Un conflit fait échouer la tâche proprement.
+
+La branche d'intégration est à toi de relire et de fusionner. **Ranger les espaces de travail** archive les worktrees laissés par une exécution finie ; les branches restent.
+
+## Rôles, modèles et modes
+
+- Un rôle prend n'importe quel modèle enregistré dans Paseo, écrit `fournisseur/modèle` comme dans Paseo (`claude/claude-opus-5-5`, `opencode/opencode/hy4-flash-free`), ou un profil nommé des réglages.
+- Le planificateur et le relecteur tournent toujours dans le mode lecture seule de leur fournisseur ; leurs demandes de permission sont refusées. Dans le composer, le choix de mode est celui du planificateur : c'est pour ça qu'il reste sur Plan.
+- L'implémenteur prend par défaut un mode auto relu (Claude auto, Codex auto-review, Antigravity auto, OpenCode build). Tu peux choisir un autre mode de son fournisseur, y compris l'accès complet : l'implémenteur lance alors des commandes sans demander de permission.
+- Avant de démarrer, chaque rôle est vérifié : fournisseur disponible, modèle proposé, niveau de réflexion et mode existants pour ce modèle, mode lecture seule pour le planificateur et le relecteur, identité git configurée.
+
+## Équipe du dépôt
+
+Un dépôt peut commiter sa propre équipe dans `.agents/orchestrator.json`. Elle passe devant les réglages du plugin ; un profil du même id remplace celui des réglages.
+
+```json
+{
+  "profiles": [{ "id": "local", "label": "Modèle local", "provider": "opencode", "model": "lmstudio/qwen3.8-27b" }],
+  "roles": { "implementer": "local", "reviewer": "claude/claude-sonnet-5-5" },
+  "thinking": { "reviewer": "high" },
+  "modes": { "implementer": "build" },
+  "parallel": 2,
+  "fixRounds": 1,
+  "timeoutMinutes": { "review": 10 }
+}
+```
+
+## Données
+
+- L'historique des exécutions est dans `<dossier git commun>/orchestrator/runs/` ; rien n'est écrit dans un worktree.
+- Ta demande, le code lu par les agents et les diffs partent chez les fournisseurs des rôles choisis, et consomment leur quota.
+- Les commits de tâche et de fusion utilisent ton identité git.
+
+## Développer
+
+```sh
+npm install
+npm run typecheck
+npm test
+paseo plugin install /chemin/absolu/vers/paseo-orchestrator
+paseo plugin reload orchestrator
+```
+
+`client/` tourne dans l'application Paseo (bureau, web, mobile), `server/` dans un sous-processus du daemon, `shared/` contient les contrats et valeurs communs aux deux. Voir [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Licence
+
+[MIT](LICENSE)
