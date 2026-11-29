@@ -1,0 +1,14 @@
+# Changelog
+
+## 0.1.0
+
+First public release.
+
+- **Orchestrate from the composer.** An Orchestrate toggle turns the agent being created into the planner, in its provider's read-only mode; a Team dialog sets each role's model, effort and, for the implementer, its mode. Phones get one picker per setting.
+- **Any Paseo model in any role.** A role points to a named profile or straight to a model registered in Paseo (`provider/model`). The model menu searches every available provider, filters by provider, and lists the profiles first.
+- **Plan, parallel implementation, fresh review.** Plans are validated (dependencies, cycles), tasks run in parallel in their own worktrees, a new read-only reviewer judges each diff, blocking findings get bounded fix rounds, approved tasks merge one at a time into `orchestrator/<request>-<id>`.
+- **Plans you approve.** Composer plans wait as a card with Start implementation and Cancel; a newer plan from the same planner replaces the waiting one.
+- **Implementer mode.** Automatic (a reviewed auto mode) by default, or any writing mode of its provider, full access included, from the Team dialog, the panel, the settings or `.agents/orchestrator.json` (`modes`).
+- **Teams at three levels.** Plugin settings, a repository's `.agents/orchestrator.json`, and per run; reasoning level per role at each level.
+- **English and French.** The interface follows Paseo's language; run errors, notes and agent titles use the language of whoever started the run. Prompts are in English and agents write in the language of the request.
+- **Live tracking.** Run card in the planner's conversation, Orchestrator panel with the repository history, sidebar badge for runs waiting on you, recent runs across repositories.

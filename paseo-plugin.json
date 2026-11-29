@@ -1,7 +1,14 @@
 {
   "id": "orchestrator",
-  "name": "Orchestrateur",
-  "media": [],
+  "name": "Orchestrator",
+  "description": "A planner designs, implementers code in parallel worktrees and a fresh reviewer checks each task, with any Paseo model in any role.",
+  "media": ["docs/media/team-dialog.png", "docs/media/model-menu.png"],
+  "translations": {
+    "fr": {
+      "name": "Orchestrateur",
+      "description": "Un planificateur conçoit, des implémenteurs codent en parallèle dans leurs worktrees et un relecteur neuf vérifie chaque tâche, avec n'importe quel modèle de Paseo dans chaque rôle."
+    }
+  },
   "requirements": {
     "paseo": ">=0.18.1"
   }
