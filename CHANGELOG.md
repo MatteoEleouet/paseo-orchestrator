@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
 
 - The reviewer can be given a mode that runs commands, full access included, for instance to run the tests, from the Team dialog, the panel, the settings or `.agents/orchestrator.json`. After each review the task's worktree is put back exactly as the reviewer was shown it (branch tip, staged tree, files), so nothing it changed reaches the commit; a reviewer that switched branches or changed git's configuration or hooks stops the task. Full access is not a sandbox: the agent can still act anywhere on the machine. The planner always stays read-only.
 - The planner is told not to launch agents itself: the team picked for the conversation runs once the plan is approved. The one-time role reminder is no longer sent after a turn that used tools.
