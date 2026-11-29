@@ -65,9 +65,10 @@ export function selectRoles(settings: OrchestratorSettings, choices: Partial<Rec
       throw new UserError((t) => t.notAProfileOrModel(t.role[role], ref));
     }
     const thinking = choice ? choice.thinking : settings.thinking[role];
-    // Only the implementer writes; the planner and the reviewer keep their read-only mode.
-    const mode = ROLE_ACCESS[role] === "write" ? (choice ? choice.mode : settings.modes[role]) : null;
-    selected[role] = { ...profile, ...(thinking ? { thinking } : {}), ...(mode ? { writeMode: mode } : {}) };
+    // The planner always plans read-only; the implementer and the reviewer may run in a mode picked for them.
+    const mode = role === "planner" ? null : choice ? choice.mode : settings.modes[role];
+    const modeField = ROLE_ACCESS[role] === "write" ? "writeMode" : "readMode";
+    selected[role] = { ...profile, ...(thinking ? { thinking } : {}), ...(mode ? { [modeField]: mode } : {}) };
   }
   return selected;
 }

@@ -10,7 +10,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
 import { errorMessage } from "../shared/format";
-import { isReadOnlyMode, pickMode } from "../shared/provider";
+import { isDangerousMode, isReadOnlyMode, pickMode } from "../shared/provider";
 import {
   COMPOSER_TEAM_KEY,
   composerTeamOf,
@@ -262,32 +262,38 @@ function CompactThinkingSelect({ role, layout }: { role: TeamRole; layout: Plugi
   );
 }
 
-/** Phones: the implementer's mode, as a row of the composer's overflow sheet. */
-export function CompactImplementerMode({ layout }: PluginComposerItemProps) {
+/** Phones: the implementer's or reviewer's mode, as a row of the composer's overflow sheet. */
+function CompactModeSelect({ role, layout }: { role: TeamRole; layout: PluginComposerItemProps["layout"] }) {
   const { t } = useText();
   const paseo = usePaseo();
-  const { team, choice, profile, update } = useCompactRole("implementer");
+  const { team, choice, profile, update } = useCompactRole(role);
   const modes = useQuery({ ...hostQueries.modes(paseo, profile?.provider ?? ""), enabled: Boolean(profile) });
-  const writing = (modes.data ?? []).filter((mode) => !isReadOnlyMode(mode));
-  if (!team || !choice || !layout.compact || writing.length === 0) return null;
-  const auto = profile?.writeMode ?? pickMode(modes.data ?? [], "write");
+  const acting = (modes.data ?? []).filter((mode) => !isReadOnlyMode(mode));
+  if (!team || !choice || !layout.compact || acting.length === 0) return null;
+  const access = ROLE_ACCESS[role];
+  const auto = (access === "write" ? profile?.writeMode : profile?.readMode) ?? pickMode(modes.data ?? [], access);
+  const dangerNote = role === "reviewer" ? t("editor.reviewerModeDangerous") : t("editor.modeDangerous");
+  const note = role === "reviewer" ? t("editor.reviewerModeNote") : undefined;
   return (
     <Select
-      title={t("roleMode.implementer")}
+      title={t(`roleMode.${role}`)}
       icon="ShieldAlert"
       value={choice.mode ?? ""}
       options={[
         { value: "", label: auto ? t("editor.modeAutoWith", { mode: auto }) : t("editor.modeAuto") },
-        ...writing.map((mode) => ({
+        ...acting.map((mode) => ({
           value: mode.id,
           label: mode.label,
-          description: mode.colorTier === "dangerous" ? t("editor.modeDangerous") : undefined,
+          description: isDangerousMode(mode) ? dangerNote : note,
         })),
       ]}
       onValueChange={({ value }) => update({ ...choice, mode: value || null })}
     />
   );
 }
+
+export const CompactImplementerMode = ({ layout }: PluginComposerItemProps) => <CompactModeSelect role="implementer" layout={layout} />;
+export const CompactReviewerMode = ({ layout }: PluginComposerItemProps) => <CompactModeSelect role="reviewer" layout={layout} />;
 
 export const CompactImplementerSelect = ({ layout }: PluginComposerItemProps) => (
   <CompactProfileSelect role="implementer" layout={layout} />

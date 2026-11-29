@@ -14,12 +14,24 @@ export function isReadOnlyMode(mode: ModeInfo): boolean {
   return mode.colorTier === "planning" || mode.id === "plan" || /read[-_ ]?only/i.test(`${mode.id} ${mode.label}`);
 }
 
-/** The order Paseo Agent Team uses for unattended work: a reviewed auto mode first. */
+/**
+ * A mode that lets the agent act without asking. Providers flag it with the dangerous tier; some, such
+ * as Mistral Vibe's "auto-approve", only say it in the name.
+ */
+export function isDangerousMode(mode: ModeInfo): boolean {
+  return mode.colorTier === "dangerous" || /bypass|full[-_ ]?access|auto[-_ ]?approve|yolo/i.test(`${mode.id} ${mode.label}`);
+}
+
+/**
+ * The order Paseo Agent Team uses for unattended work: a reviewed auto mode first, such as Codex's
+ * auto-review or Vibe's smart-approve, and never a mode that approves everything.
+ */
 const WRITE_PREFERENCES: ((mode: ModeInfo) => boolean)[] = [
   (mode) => mode.id === "auto-review",
   (mode) => mode.id === "auto",
-  (mode) => /\bauto/i.test(`${mode.id} ${mode.label}`),
-  (mode) => !isReadOnlyMode(mode) && mode.colorTier !== "dangerous",
+  (mode) => /smart[-_ ]?approve/i.test(`${mode.id} ${mode.label}`),
+  (mode) => /\bauto/i.test(`${mode.id} ${mode.label}`) && !isDangerousMode(mode),
+  (mode) => !isReadOnlyMode(mode) && !isDangerousMode(mode),
 ];
 
 /**

@@ -1,6 +1,6 @@
 import { usePaseo } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
-import { isReadOnlyMode, pickMode } from "../shared/provider";
+import { isDangerousMode, isReadOnlyMode, pickMode } from "../shared/provider";
 import { resolveProfile, ROLE_ACCESS, type Profile, type Role, type RoleChoice } from "../shared/settings";
 import { hostQueries, useThinkingLevels, type ModelCatalog } from "./catalog";
 import { useText } from "./i18n";
@@ -23,9 +23,11 @@ export function useRoleRow(role: Role, { profiles, catalog, choice, onChange }: 
   const profile = choice ? resolveProfile(profiles, choice.profile) : undefined;
   const levels = useThinkingLevels(profile?.provider, profile?.model);
   const access = ROLE_ACCESS[role];
-  // Only the implementer writes, so only it picks a mode, among the modes that can write.
-  const modes = useQuery({ ...hostQueries.modes(paseo, profile?.provider ?? ""), enabled: access === "write" && Boolean(profile) });
-  const writing = (modes.data ?? []).filter((mode) => !isReadOnlyMode(mode));
+  // The planner always plans read-only. The implementer and the reviewer may get a mode that acts, the
+  // reviewer to run checks such as the tests: what it changes is undone before the merge.
+  const pickable = role !== "planner";
+  const modes = useQuery({ ...hostQueries.modes(paseo, profile?.provider ?? ""), enabled: pickable && Boolean(profile) });
+  const acting = (modes.data ?? []).filter((mode) => !isReadOnlyMode(mode));
   return {
     key: role,
     title: t(`role.${role}`),
@@ -42,11 +44,13 @@ export function useRoleRow(role: Role, { profiles, catalog, choice, onChange }: 
     levelIsDefault: !choice?.thinking,
     onLevel: (level) => (choice ? onChange({ ...choice, thinking: level }) : undefined),
     modes:
-      access === "write" && choice
-        ? writing.map((mode) => ({ id: mode.id, label: mode.label, dangerous: mode.colorTier === "dangerous" }))
+      pickable && choice
+        ? acting.map((mode) => ({ id: mode.id, label: mode.label, dangerous: isDangerousMode(mode) }))
         : undefined,
     mode: choice?.mode ?? null,
-    autoMode: profile?.writeMode ?? pickMode(modes.data ?? [], "write"),
+    autoMode: (access === "write" ? profile?.writeMode : profile?.readMode) ?? pickMode(modes.data ?? [], access),
+    modeNote: role === "reviewer" ? t("editor.reviewerModeNote") : undefined,
+    modeDangerNote: role === "reviewer" ? t("editor.reviewerModeDangerous") : t("editor.modeDangerous"),
     onMode: (mode) => (choice ? onChange({ ...choice, mode }) : undefined),
   };
 }

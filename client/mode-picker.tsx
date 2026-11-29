@@ -11,11 +11,13 @@ export interface ModeChoice {
   dangerous: boolean;
 }
 
-/** The implementer's mode: automatic by default, or one of its provider's writing modes. */
+/** A role's mode: automatic by default, or one of its provider's modes that can act. */
 export function ModePicker({
   modes,
   mode,
   autoMode,
+  note,
+  dangerNote,
   theme,
   disabled,
   onMode,
@@ -25,6 +27,10 @@ export function ModePicker({
   mode: string | null;
   /** What the automatic mode resolves to on this provider, when known. */
   autoMode: string | undefined;
+  /** Shown under a mode picked by hand. */
+  note?: string;
+  /** Shown, in red, under a mode that acts without asking. */
+  dangerNote: string;
   theme: PluginTheme;
   disabled: boolean;
   onMode(mode: string | null): void;
@@ -55,8 +61,9 @@ export function ModePicker({
           />
         ))}
       </View>
-      {picked?.dangerous ? (
-        <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{t("editor.modeDangerous")}</Text>
+      {picked?.dangerous ? <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{dangerNote}</Text> : null}
+      {picked && !picked.dangerous && note ? (
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{note}</Text>
       ) : null}
     </View>
   );

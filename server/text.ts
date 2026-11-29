@@ -54,6 +54,10 @@ const en = {
   missingIdentity: () => "The orchestrator commits each task: set git user.name and user.email for this repository.",
   mergeConflict: (branch: string, files: string[]) => `Merge conflict with ${branch} in: ${files.join(", ")}`,
   mergeFailed: (branch: string, reason: string) => `Merging ${branch} failed: ${reason}`,
+  reviewerChangedGitSetup: () =>
+    "The reviewer changed the repository's git configuration or hooks; the task is stopped so nothing unreviewed is committed.",
+  reviewerLeftBranch: (expected: string, actual: string) =>
+    `The reviewer switched the worktree from ${expected} to ${actual}; the task is stopped so nothing unreviewed is merged.`,
   noteRepoTeam: (path: string) => `Team read from ${path}.`,
   noteDirty: () => "Uncommitted changes in the workspace are not included: the run starts from the last commit.",
   planTitle: (request: string) => `Plan · ${request}`,
@@ -111,6 +115,10 @@ const fr: ServerText = {
   missingIdentity: () => "L'orchestrateur commite chaque tâche : configure git user.name et user.email pour ce dépôt.",
   mergeConflict: (branch, files) => `Conflit de fusion avec ${branch} sur : ${files.join(", ")}`,
   mergeFailed: (branch, reason) => `La fusion de ${branch} a échoué : ${reason}`,
+  reviewerChangedGitSetup: () =>
+    "Le relecteur a modifié la configuration ou les hooks git du dépôt ; la tâche s'arrête pour que rien de non relu ne soit commité.",
+  reviewerLeftBranch: (expected, actual) =>
+    `Le relecteur a fait passer le worktree de ${expected} à ${actual} ; la tâche s'arrête pour que rien de non relu ne soit fusionné.`,
   noteRepoTeam: (path) => `Équipe lue dans ${path}.`,
   noteDirty: () =>
     "Les changements non commités de l'espace de travail ne sont pas inclus : l'exécution part du dernier commit.",
