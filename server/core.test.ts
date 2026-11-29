@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parsePlan } from "../shared/plan";
 import { RunSchema, type TaskState } from "../shared/run";
-import { pickMode, type ModeInfo } from "../shared/provider";
+import { isDangerousMode, pickMode, type ModeInfo } from "../shared/provider";
 import {
   composerTeamOf,
   DEFAULT_PROFILES,
@@ -136,6 +136,20 @@ describe("pickMode", () => {
     assert.equal(pickMode(MODES.opencode, "write"), "build");
     assert.equal(pickMode([{ id: "auto-review", label: "Auto-review" }, { id: "auto", label: "Auto" }], "write"), "auto-review");
     assert.equal(pickMode([{ id: "yolo", label: "Yolo", colorTier: "dangerous" }], "write"), undefined);
+  });
+
+  it("gives Mistral Vibe smart approval, and knows auto-approve approves everything", () => {
+    // As Paseo lists Vibe's modes: no tiers, the risk is only in the names.
+    const vibe = [
+      { id: "ask", label: "Ask" },
+      { id: "accept-edits", label: "Accept Edits" },
+      { id: "smart-approve", label: "Smart Approve" },
+      { id: "auto-approve", label: "Auto Approve" },
+    ];
+    assert.equal(pickMode(vibe, "write"), "smart-approve");
+    assert.equal(pickMode(vibe, "read"), undefined);
+    assert.deepEqual(vibe.filter(isDangerousMode).map((mode) => mode.id), ["auto-approve"]);
+    assert.equal(pickMode(vibe.filter((mode) => mode.id !== "smart-approve"), "write"), "ask");
   });
 
   it("finds no read-only mode where the provider has none", () => {

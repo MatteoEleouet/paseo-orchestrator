@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Mistral Vibe: the implementer's automatic mode is now smart-approve, which asks before risky actions, rather than auto-approve, which approves everything. Modes that approve everything (auto-approve, bypass, full access) are flagged as risky even when the provider does not mark them.
+
 ## 0.1.0
 
 First public release.

@@ -1,6 +1,6 @@
 import { usePaseo } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
-import { isReadOnlyMode, pickMode } from "../shared/provider";
+import { isDangerousMode, isReadOnlyMode, pickMode } from "../shared/provider";
 import { resolveProfile, ROLE_ACCESS, type Profile, type Role, type RoleChoice } from "../shared/settings";
 import { hostQueries, useThinkingLevels, type ModelCatalog } from "./catalog";
 import { useText } from "./i18n";
@@ -43,7 +43,7 @@ export function useRoleRow(role: Role, { profiles, catalog, choice, onChange }: 
     onLevel: (level) => (choice ? onChange({ ...choice, thinking: level }) : undefined),
     modes:
       access === "write" && choice
-        ? writing.map((mode) => ({ id: mode.id, label: mode.label, dangerous: mode.colorTier === "dangerous" }))
+        ? writing.map((mode) => ({ id: mode.id, label: mode.label, dangerous: isDangerousMode(mode) }))
         : undefined,
     mode: choice?.mode ?? null,
     autoMode: profile?.writeMode ?? pickMode(modes.data ?? [], "write"),

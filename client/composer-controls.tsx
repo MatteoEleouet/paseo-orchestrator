@@ -10,7 +10,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
 import { errorMessage } from "../shared/format";
-import { isReadOnlyMode, pickMode } from "../shared/provider";
+import { isDangerousMode, isReadOnlyMode, pickMode } from "../shared/provider";
 import {
   COMPOSER_TEAM_KEY,
   composerTeamOf,
@@ -281,7 +281,7 @@ export function CompactImplementerMode({ layout }: PluginComposerItemProps) {
         ...writing.map((mode) => ({
           value: mode.id,
           label: mode.label,
-          description: mode.colorTier === "dangerous" ? t("editor.modeDangerous") : undefined,
+          description: isDangerousMode(mode) ? t("editor.modeDangerous") : undefined,
         })),
       ]}
       onValueChange={({ value }) => update({ ...choice, mode: value || null })}
