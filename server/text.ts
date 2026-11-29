@@ -56,6 +56,8 @@ const en = {
   mergeFailed: (branch: string, reason: string) => `Merging ${branch} failed: ${reason}`,
   reviewerChangedGitSetup: () =>
     "The reviewer changed the repository's git configuration or hooks; the task is stopped so nothing unreviewed is committed.",
+  implementerLeftBranch: (expected: string, actual: string) =>
+    `The implementer switched the worktree from ${expected} to ${actual}; the task is stopped so nothing unreviewed is merged.`,
   reviewerLeftBranch: (expected: string, actual: string) =>
     `The reviewer switched the worktree from ${expected} to ${actual}; the task is stopped so nothing unreviewed is merged.`,
   runStillActive: () => "This run is still in progress.",
@@ -129,6 +131,8 @@ const fr: ServerText = {
   mergeFailed: (branch, reason) => `La fusion de ${branch} a échoué : ${reason}`,
   reviewerChangedGitSetup: () =>
     "Le relecteur a modifié la configuration ou les hooks git du dépôt ; la tâche s'arrête pour que rien de non relu ne soit commité.",
+  implementerLeftBranch: (expected, actual) =>
+    `L'implémenteur a fait passer le worktree de ${expected} à ${actual} ; la tâche s'arrête pour que rien de non relu ne soit fusionné.`,
   reviewerLeftBranch: (expected, actual) =>
     `Le relecteur a fait passer le worktree de ${expected} à ${actual} ; la tâche s'arrête pour que rien de non relu ne soit fusionné.`,
   runStillActive: () => "Cette exécution est encore en cours.",

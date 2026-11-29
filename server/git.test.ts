@@ -5,7 +5,15 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { filesWithConflictMarkers, mergeBranch, replayOnto, restoreReviewedState, reviewedState, stagedChanges } from "./git";
+import {
+  filesWithConflictMarkers,
+  mergeBranch,
+  replayOnto,
+  requireBranch,
+  restoreReviewedState,
+  reviewedState,
+  stagedChanges,
+} from "./git";
 
 const roots: string[] = [];
 after(() => Promise.all(roots.map((root) => rm(root, { recursive: true, force: true }))));
@@ -199,6 +207,27 @@ describe("replayOnto, on a conflict markers cannot show", () => {
   });
 });
 
+describe("replayOnto, on a file with a non-ASCII name", () => {
+  it("leaves markers to resolve rather than redoing the task", async () => {
+    // Both sides add the file, with different content.
+    const dir = await committedTask({ "café.txt": "one\nmine\nthree\n" });
+    advanceIntegration(dir, "café.txt", "one\ntheirs\nthree\n");
+
+    const replay = await replayOnto(dir, "int");
+    assert.equal(replay.redo, false);
+    assert.deepEqual(replay.redo ? [] : replay.conflicts, ["café.txt"]);
+  });
+});
+
+describe("requireBranch", () => {
+  it("stops a task whose implementer switched branches", async () => {
+    const dir = await committedTask({ "task.txt": "task\n" });
+    await requireBranch(dir, "task");
+    git(dir, "checkout", "--quiet", "-b", "wip");
+    await assert.rejects(requireBranch(dir, "task"), /switched the worktree from task to wip/);
+  });
+});
+
 describe("stagedChanges from a task's base", () => {
   it("shows a commit the implementer made on its own, not only what is staged", async () => {
     const dir = await committedTask({ "task.txt": "task\n" });
@@ -240,8 +269,13 @@ describe("filesWithConflictMarkers", () => {
       "--- a/app.ts",
       "+++ b/app.ts",
       "+>>>>>>> theirs",
+      "diff --git a/long.md b/long.md",
+      "--- a/long.md",
+      "+++ b/long.md",
+      "+<<<<<<<<< ours",
     ].join("\n");
-    assert.deepEqual(filesWithConflictMarkers(diff), ["app.ts"]);
+    // A conflict-marker-size attribute makes markers longer than seven characters.
+    assert.deepEqual(filesWithConflictMarkers(diff), ["app.ts", "long.md"]);
   });
 });
 

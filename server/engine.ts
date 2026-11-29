@@ -42,6 +42,7 @@ import {
   mergeBranch,
   pushBranch,
   replayOnto,
+  requireBranch,
   repoRoot,
   requireIdentity,
   restoreReviewedState,
@@ -539,15 +540,16 @@ export class Engine {
         await this.save(run, paseo);
       },
     };
+    // Everything after this commit is the task's work, commits the implementer makes on its own included.
+    // Read before the implementer starts, which its creation does.
+    let base = await headOf(directory);
+    let replayed: string[] = [];
     const implementer = await this.createWorker(run, workspace, "implementer", {
       title: textOf(run).implementationTitle(task.id),
       prompt: implementerPrompt(plan, planTask, task.previousAttempt),
     });
     task.implementerAgentId = implementer.id;
     await this.save(run, paseo);
-    // Everything after this commit is the task's work, commits the implementer makes on its own included.
-    let base = await headOf(directory);
-    let replayed: string[] = [];
     await this.turn(run, implementer, (ms) => implementer.waitForFinish(ms), turn, (t) => t.implementation());
 
     for (let replays = 0; ; replays += 1) {
@@ -555,6 +557,8 @@ export class Engine {
         this.checkpoint(run);
         task.status = "reviewing";
         await this.save(run, paseo);
+        // The review must judge the branch that merges.
+        await requireBranch(directory, branch);
         const verdict = await this.review(run, task, planTask, workspace, directory, limits, { base, replayed });
         task.verdict = verdict;
         if (!isBlocking(verdict)) break;
@@ -568,6 +572,7 @@ export class Engine {
       this.checkpoint(run);
       task.status = "merging";
       await this.save(run, paseo);
+      await requireBranch(directory, branch);
       await commitReviewed(directory, `orchestrator: ${task.title}`);
       const conflicts = await this.serial.run(run.id, () =>
         mergeBranch(integration.directory, branch, `Merge ${branch} (orchestrator: ${task.title})`),

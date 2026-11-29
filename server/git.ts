@@ -11,7 +11,8 @@ const READ_TIMEOUT_MS = 2 * 60_000;
 const WRITE_TIMEOUT_MS = 5 * 60_000;
 
 async function git(cwd: string, args: string[], timeout = READ_TIMEOUT_MS): Promise<string> {
-  const { stdout } = await execCommand("git", args, { cwd, maxBuffer: MAX_BUFFER, timeout });
+  // Paths as they are, not quoted with octal escapes, so a non-ASCII file name reads back as a path.
+  const { stdout } = await execCommand("git", ["-c", "core.quotePath=false", ...args], { cwd, maxBuffer: MAX_BUFFER, timeout });
   return stdout.trim();
 }
 
@@ -214,7 +215,7 @@ function changedFiles(dir: string, from: string, to: string): Promise<string[]> 
 /** Conflicted files with no marker to resolve: binary, or deleted on one side. */
 async function filesWithoutMarkers(dir: string, files: string[]): Promise<string[]> {
   const marked = await Promise.all(
-    files.map((file) => readFile(join(dir, file), "utf8").then((content) => /^<{7}(\s|$)/m.test(content), () => false)),
+    files.map((file) => readFile(join(dir, file), "utf8").then((content) => /^<{7,}(\s|$)/m.test(content), () => false)),
   );
   return files.filter((_, index) => !marked[index]);
 }
@@ -224,15 +225,27 @@ async function unmergedFiles(dir: string): Promise<string[]> {
   return files ? files.split(/\r?\n/) : [];
 }
 
-/** Files whose changes add a conflict marker line: a conflict left unresolved. */
+/**
+ * Files whose changes add a conflict marker line: a conflict left unresolved. Markers are seven characters
+ * or more, as a `conflict-marker-size` attribute may make them.
+ */
 export function filesWithConflictMarkers(diff: string): string[] {
   const files = new Set<string>();
   let file = "";
   for (const line of diff.split("\n")) {
     if (line.startsWith("+++ ")) file = line.slice(4).replace(/^b\//, "").trimEnd();
-    else if (/^\+(<{7}|>{7})(\s|$)/.test(line)) files.add(file);
+    else if (/^\+(<{7,}|>{7,})(\s|$)/.test(line)) files.add(file);
   }
   return [...files];
+}
+
+/**
+ * Stops a task whose implementer moved its worktree to another branch: what it reviewed would not be what
+ * merges, since the orchestrator commits on the checked-out branch and merges the task's own.
+ */
+export async function requireBranch(dir: string, branch: string): Promise<void> {
+  const current = await git(dir, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  if (current !== branch) throw new UserError((t) => t.implementerLeftBranch(branch, current));
 }
 
 /** Pushes `branch` to the remote that `base` tracks, origin when it tracks none. */
