@@ -1,7 +1,7 @@
 import { usePaseo } from "@getpaseo/plugin/client";
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { pickMode } from "../shared/modes";
-import type { Profile } from "../shared/settings";
+import { pickMode, type Access } from "../shared/modes";
+import { modelRef, parseModelRef, type Profile } from "../shared/settings";
 import type { ModelOption } from "./team-editor";
 
 const CATALOG_STALE_MS = 5 * 60_000;
@@ -86,14 +86,93 @@ export function useReadOnlyModes(providers: readonly string[]): Map<string, stri
   );
 }
 
-/** A profile as the team editor shows it: listed under its provider's name. */
-export function profileOption(profile: Profile, providers: Providers): ModelOption {
-  const runnable = canRun(providers, profile.provider);
+type ModelEntry = NonNullable<ReturnType<typeof useModels>["data"]>[number];
+
+/** Named profiles gather under this name, above the host's models. */
+export const PROFILES_GROUP = "Profils";
+
+/** The profiles and models of this host as the team editor offers them to a role. */
+export interface ModelCatalog {
+  /**
+   * The named profiles, then every selectable model of an available provider. Read-only roles keep
+   * the providers with a read-only mode, and the profiles that set one.
+   */
+  options(access: Access): ModelOption[];
+  /** Why providers are missing from a read-only role's menu, when some are. */
+  note(access: Access): string | undefined;
+  /** How a profile reads in the editor; its id is what a role stores: the profile's, or `provider/model`. */
+  describe(profile: Profile): ModelOption;
+}
+
+export function useModelCatalog(profiles: readonly Profile[]): ModelCatalog {
+  const paseo = usePaseo();
+  const providers = useProviders();
+  const ids = providers.available ? [...providers.available] : [];
+  // Same keys as useModels, so the menus and the reasoning sliders share one cache.
+  const lists = useQueries({
+    queries: ids.map((provider) => ({
+      queryKey: ["orchestrator", "models", provider],
+      staleTime: CATALOG_STALE_MS,
+      queryFn: async () => (await paseo.providers.listModels(provider)).models ?? [],
+    })),
+  });
+  const readOnly = useReadOnlyModes(ids);
+  const models = new Map<string, ModelEntry[]>(
+    ids.map((provider, index) => [provider, (lists[index]?.data ?? []).filter((entry) => entry.isSelectable !== false)]),
+  );
+  const group = (provider: string) => providers.labels.get(provider) ?? provider;
+  const fits = (provider: string, access: Access) => access === "write" || Boolean(readOnly.get(provider));
+  const describe = (profile: Profile): ModelOption => {
+    const runnable = canRun(providers, profile.provider);
+    const named = !parseModelRef(profile.id);
+    const listed = models
+      .get(profile.provider)
+      ?.find((entry) => entry.id === profile.model || entry.aliases?.includes(profile.model));
+    const model = runnable ? profile.model : `${profile.model} · indisponible sur cet hôte`;
+    return named
+      ? {
+          id: profile.id,
+          label: profile.label,
+          detail: [group(profile.provider), model, profile.thinking && `réflexion ${profile.thinking}`].filter(Boolean).join(" · "),
+          group: PROFILES_GROUP,
+          disabled: !runnable,
+        }
+      : {
+          id: modelRef(profile.provider, listed?.id ?? profile.model),
+          label: listed?.label ?? profile.model,
+          detail: model,
+          group: group(profile.provider),
+          disabled: !runnable,
+        };
+  };
+
   return {
-    id: profile.id,
-    label: profile.label,
-    detail: runnable ? profile.model : `${profile.model} · indisponible sur cet hôte`,
-    group: providers.labels.get(profile.provider) ?? profile.provider,
-    disabled: !runnable,
+    options: (access) => [
+      // A profile of an unavailable provider stays listed, greyed, so the user sees why it is not there.
+      ...profiles
+        .filter((profile) => fits(profile.provider, access) || profile.readMode || !canRun(providers, profile.provider))
+        .map(describe),
+      ...ids
+        .filter((provider) => fits(provider, access))
+        .flatMap((provider) =>
+          (models.get(provider) ?? []).map((entry) => ({
+            id: modelRef(provider, entry.id),
+            label: entry.label,
+            detail: entry.id,
+            group: group(provider),
+          })),
+        ),
+    ],
+    note: (access) => {
+      if (access === "write") return undefined;
+      // Null once the host answered that the provider has no read-only mode.
+      const missing = ids.filter((provider) => readOnly.get(provider) === null && (models.get(provider)?.length ?? 0) > 0);
+      if (missing.length === 0) return undefined;
+      const names = missing.map(group).join(", ");
+      return missing.length === 1
+        ? `${names} n'a pas de mode lecture seule : il ne peut ni planifier ni relire.`
+        : `${names} n'ont pas de mode lecture seule : ils ne peuvent ni planifier ni relire.`;
+    },
+    describe,
   };
 }

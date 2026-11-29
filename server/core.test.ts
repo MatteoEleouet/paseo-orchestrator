@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parsePlan } from "../shared/plan";
-import type { TaskState } from "../shared/run";
+import { RunSchema, type TaskState } from "../shared/run";
 import { pickMode, type ModeInfo } from "../shared/modes";
 import {
   composerTeamOf,
   DEFAULT_PROFILES,
   migrateSettings,
   orchestratorSettings,
+  parseModelRef,
+  resolveProfile,
   withRepoConfig,
   type OrchestratorSettings,
   type Profile,
@@ -164,7 +166,48 @@ describe("withRepoConfig", () => {
   });
 });
 
+describe("model references", () => {
+  it("splits provider and model at the first slash, the model keeping its own", () => {
+    assert.deepEqual(parseModelRef("opencode/opencode/hy4-flash-free"), { provider: "opencode", model: "opencode/hy4-flash-free" });
+    assert.equal(parseModelRef("hy4"), null);
+    assert.equal(parseModelRef("/model"), null);
+    assert.equal(parseModelRef("claude/"), null);
+  });
+
+  it("prefers a profile of that id, then reads the reference as a host model", () => {
+    assert.equal(resolveProfile(DEFAULT_PROFILES, "opus")?.label, "Claude Opus 5.5");
+    assert.deepEqual(resolveProfile(DEFAULT_PROFILES, "codex/gpt-6.2-sol"), {
+      id: "codex/gpt-6.2-sol",
+      label: "gpt-6.2-sol",
+      provider: "codex",
+      model: "gpt-6.2-sol",
+    });
+    assert.equal(resolveProfile(DEFAULT_PROFILES, "absent"), undefined);
+  });
+
+  it("lets a run freeze a role that runs straight on a host model", () => {
+    const roles = {
+      planner: DEFAULT_PROFILES[0],
+      implementer: resolveProfile(DEFAULT_PROFILES, "opencode/opencode/hy4-flash-free"),
+      reviewer: DEFAULT_PROFILES[1],
+    };
+    assert.equal(RunSchema.shape.roles.safeParse(roles).success, true);
+  });
+});
+
 describe("selectRoles", () => {
+  it("runs a role straight on a host model, from a run's choice or the settings", () => {
+    const roles = selectRoles(hostSettings({ roles: { planner: "claude/claude-opus-5-5", implementer: "hy4", reviewer: "hy4" } }), {
+      implementer: { profile: "codex/gpt-6.2-sol", thinking: "high" },
+    });
+    assert.deepEqual([roles.planner.provider, roles.planner.model], ["claude", "claude-opus-5-5"]);
+    assert.deepEqual([roles.implementer.provider, roles.implementer.model, roles.implementer.thinking], ["codex", "gpt-6.2-sol", "high"]);
+  });
+
+  it("names a reference that is neither a profile nor a model", () => {
+    assert.throws(() => selectRoles(hostSettings(), { reviewer: { profile: "absent", thinking: null } }), /ni un profil ni un modèle/);
+  });
+
   it("uses the configured profiles and this run's overrides", () => {
     const roles = selectRoles(hostSettings(), { implementer: { profile: "opus", thinking: null } });
     assert.deepEqual([roles.planner.id, roles.implementer.id, roles.reviewer.id], ["neon", "opus", "hy4"]);
@@ -180,10 +223,6 @@ describe("selectRoles", () => {
     assert.equal(roles.implementer.thinking, "high");
     // A run choice without a level keeps the profile's own, not the level set for the configured profile.
     assert.equal(roles.reviewer.thinking, undefined);
-  });
-
-  it("refuses an unknown profile", () => {
-    assert.throws(() => selectRoles(hostSettings(), { planner: { profile: "absent", thinking: null } }), /n'existe pas/);
   });
 });
 
@@ -265,6 +304,12 @@ describe("prepareRoles", () => {
     });
     assert.equal(agentConfig(roles.implementer, "implementer").modeId, "auto");
     assert.equal(agentConfig(roles.reviewer, "reviewer").modeId, "plan");
+  });
+
+  it("labels a role on a host model with the model's name", async () => {
+    const roles = await prepareRoles(paseo, team({ reviewer: resolveProfile([], "claude/claude-sonnet-5-5") as Profile }));
+    assert.equal(roles.reviewer.label, "Sonnet 5.5");
+    assert.equal(roles.implementer.label, "Hy4 Flash (gratuit)");
   });
 
   it("refuses an unavailable provider, an unknown model and a reasoning level the model lacks", async () => {

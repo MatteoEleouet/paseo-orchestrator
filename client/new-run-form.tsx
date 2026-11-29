@@ -12,12 +12,12 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Text, View } from "react-native";
 import { getTeam, startRun } from "../shared/run";
-import { orchestratorSettings, ROLE_LABELS, type Profile, type Role, type RoleChoice } from "../shared/settings";
-import { canRun, profileOption, useProviders, useReadOnlyModes, useThinkingLevels, type Providers } from "./catalog";
+import { orchestratorSettings, type Role, type RoleChoice } from "../shared/settings";
+import { useModelCatalog } from "./catalog";
 import { Button } from "./kit";
-import { TeamEditor, type TeamRow } from "./team-editor";
+import { useRoleRow } from "./role-row";
+import { TeamEditor } from "./team-editor";
 
-const ROLE_ICONS: Record<Role, string> = { planner: "Map", implementer: "Hammer", reviewer: "ScanSearch" };
 const ROLE_HINTS: Record<Role, string> = {
   planner: "Conçoit le plan",
   implementer: "Code chaque tâche dans son worktree",
@@ -49,12 +49,11 @@ export function NewRunForm({ theme, workspaceId, compact }: { theme: PluginTheme
   });
 
   const profiles = team.data?.profiles ?? [];
-  const providers = useProviders();
-  const readOnlyModes = useReadOnlyModes([...new Set(profiles.map((profile) => profile.provider))]);
+  const catalog = useModelCatalog(profiles);
   const rowInput = (role: Role) => ({
+    hint: ROLE_HINTS[role],
     profiles,
-    providers,
-    readOnly: role === "implementer" ? null : readOnlyModes,
+    catalog,
     choice: choices[role] ?? (team.data ? { profile: team.data.roles[role], thinking: team.data.thinking[role] ?? null } : null),
     onChange: (choice: RoleChoice) => setChoices((current) => ({ ...current, [role]: choice })),
   });
@@ -109,45 +108,4 @@ export function NewRunForm({ theme, workspaceId, compact }: { theme: PluginTheme
       />
     </View>
   );
-}
-
-/** One role of the run form: the menu picks the profile, the slider sets this run's reasoning level. */
-function useRoleRow(
-  role: Role,
-  {
-    profiles,
-    providers,
-    readOnly,
-    choice,
-    onChange,
-  }: {
-    profiles: Profile[];
-    providers: Providers;
-    /** For the planner and the reviewer: providers' read-only modes, since only those can fill the role. */
-    readOnly: Map<string, string | null> | null;
-    choice: RoleChoice | null;
-    onChange(choice: RoleChoice): void;
-  },
-): TeamRow {
-  const profile = profiles.find((candidate) => candidate.id === choice?.profile);
-  const levels = useThinkingLevels(profile?.provider, profile?.model);
-  const fits = (candidate: Profile) =>
-    canRun(providers, candidate.provider) && (!readOnly || Boolean(readOnly.get(candidate.provider)));
-  return {
-    key: role,
-    title: ROLE_LABELS[role],
-    hint: ROLE_HINTS[role],
-    icon: ROLE_ICONS[role],
-    access: role === "implementer" ? "write" : "read",
-    options: profiles.filter(fits).map((candidate) => profileOption(candidate, providers)),
-    current: profile ? profileOption(profile, providers) : null,
-    // A level belongs to a model: a new profile starts from its own.
-    onSelect: (option) => onChange({ profile: option.id, thinking: null }),
-    levels,
-    level: choice?.thinking ?? profile?.thinking ?? null,
-    levelIsDefault: !choice?.thinking,
-    onLevel: (level) => {
-      if (choice) onChange({ profile: choice.profile, thinking: level });
-    },
-  };
 }

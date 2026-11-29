@@ -1,7 +1,7 @@
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 import { PlanSchema } from "./plan";
-import { ProfileSchema, RoleChoiceSchema, RoleThinkingSchema, type Profile } from "./settings";
+import { ProfileSchema, RoleChoiceSchema, RoleProfileSchema, RoleThinkingSchema, type Profile } from "./settings";
 import { VerdictSchema } from "./verdict";
 
 export const RunStatusSchema = z.enum([
@@ -66,7 +66,7 @@ export const RunSchema = z.object({
   origin: z.enum(["orchestrator", "composer"]).default("orchestrator"),
   status: RunStatusSchema,
   /** Profiles frozen when the run started, so a plan approved later runs with the same roles. */
-  roles: z.object({ planner: ProfileSchema, implementer: ProfileSchema, reviewer: ProfileSchema }),
+  roles: z.object({ planner: RoleProfileSchema, implementer: RoleProfileSchema, reviewer: RoleProfileSchema }),
   plannerAgentId: z.string().nullable(),
   plan: PlanSchema.nullable(),
   baseRef: z.string(),

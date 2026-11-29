@@ -2,8 +2,10 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pickMode, type ModeInfo } from "../shared/modes";
 import {
+  parseModelRef,
   REPO_CONFIG_PATH,
   RepoConfigSchema,
+  resolveProfile,
   ROLE_ACCESS,
   ROLE_LABELS,
   ROLES,
@@ -52,9 +54,11 @@ export function selectRoles(settings: OrchestratorSettings, choices: Partial<Rec
   const selected = {} as Record<Role, Profile>;
   for (const role of ROLES) {
     const choice = choices[role];
-    const profileId = choice?.profile ?? settings.roles[role];
-    const profile = settings.profiles.find((candidate) => candidate.id === profileId);
-    if (!profile) throw new Error(`${ROLE_LABELS[role]} : le profil « ${profileId} » n'existe pas.`);
+    const ref = choice?.profile ?? settings.roles[role];
+    const profile = resolveProfile(settings.profiles, ref);
+    if (!profile) {
+      throw new Error(`${ROLE_LABELS[role]} : « ${ref} » n'est ni un profil ni un modèle (fournisseur/modèle).`);
+    }
     const thinking = choice ? choice.thinking : settings.thinking[role];
     selected[role] = thinking ? { ...profile, thinking } : profile;
   }
@@ -83,9 +87,7 @@ export async function prepareRoles(
       throw new Error(`${who} : le fournisseur ${profile.provider} n'est pas disponible sur cet hôte${reason}.`);
     }
 
-    const model = (await catalog.models(profile.provider)).find(
-      (entry) => entry.id === profile.model || entry.aliases?.includes(profile.model),
-    );
+    const model = findModel(await catalog.models(profile.provider), profile.model);
     if (!model) throw new Error(`${who} : ${profile.provider} ne propose pas le modèle ${profile.model}.`);
     const levels = (model.thinkingOptions ?? []).map((option) => option.id);
     if (profile.thinking && !levels.includes(profile.thinking)) {
@@ -102,9 +104,25 @@ export async function prepareRoles(
     if (access === "read" && !mode) {
       throw new Error(`${who} : ${profile.provider} n'a pas de mode lecture seule, ce profil ne peut ni planifier ni relire.`);
     }
-    prepared[role] = access === "read" ? { ...profile, readMode: mode } : { ...profile, writeMode: mode };
+    const named = { ...profile, label: modelLabel(profile, model) };
+    prepared[role] = access === "read" ? { ...named, readMode: mode } : { ...named, writeMode: mode };
   }
   return prepared;
+}
+
+/** A role pointing straight at a host model reads as the model's name, as the host lists it. */
+export async function withModelLabel(catalog: ProviderCatalog, profile: Profile): Promise<Profile> {
+  if (!parseModelRef(profile.id)) return profile;
+  const listed = findModel(await catalog.models(profile.provider).catch(() => []), profile.model);
+  return { ...profile, label: modelLabel(profile, listed) };
+}
+
+function modelLabel(profile: Profile, listed: ModelEntry | undefined): string {
+  return parseModelRef(profile.id) && listed ? listed.label : profile.label;
+}
+
+function findModel(models: readonly ModelEntry[], model: string): ModelEntry | undefined {
+  return models.find((entry) => entry.id === model || entry.aliases?.includes(model));
 }
 
 /** The read-only mode a provider offers, which an orchestrating agent must run in. */

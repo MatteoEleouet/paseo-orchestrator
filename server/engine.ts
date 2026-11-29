@@ -52,7 +52,7 @@ import {
   plannerPrompt,
   reviewerPrompt,
 } from "./prompts";
-import { effectiveSettings, prepareRoles, ProviderCatalog, selectRoles } from "./roles";
+import { effectiveSettings, prepareRoles, ProviderCatalog, selectRoles, withModelLabel } from "./roles";
 import { blockedTasks, readyTasks } from "./schedule";
 import type { RunStore } from "./store";
 
@@ -640,9 +640,14 @@ async function composerRoles(
     implementer: planner.team.implementer ?? undefined,
     reviewer: planner.team.reviewer ?? undefined,
   });
+  const catalog = new ProviderCatalog(paseo);
+  const [implementer, reviewer] = await Promise.all([
+    withModelLabel(catalog, team.implementer),
+    withModelLabel(catalog, team.reviewer),
+  ]);
   const model = planner.model ?? "default";
   const listed = planner.model
-    ? (await new ProviderCatalog(paseo).models(planner.provider).catch(() => [])).find((entry) => entry.id === model)
+    ? (await catalog.models(planner.provider).catch(() => [])).find((entry) => entry.id === model)
     : undefined;
   const plannerProfile: Profile = {
     id: "composer",
@@ -652,7 +657,7 @@ async function composerRoles(
     thinking: planner.thinking ?? undefined,
     readMode: planner.mode ?? undefined,
   };
-  return { ...team, planner: plannerProfile };
+  return { planner: plannerProfile, implementer, reviewer };
 }
 
 /** A new run's shared fields; the base branch and the dirty-checkout note come from the repository. */

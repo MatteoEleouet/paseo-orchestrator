@@ -8,7 +8,7 @@ The orchestration is plugin code in the daemon. The planner returns a JSON plan 
 
 ## Setup
 
-Each role points to a profile: a provider, a model, an optional reasoning level and optional modes. Profiles for Claude Opus and Sonnet, Gemini 4 Neon (Antigravity), free OpenCode models and Mistral Vibe models are included. Edit roles and profiles under Settings, Plugins, Orchestrateur, override them for one run in the Orchestrateur panel, or pick the whole team from the composer's Équipe button. Requires Paseo 0.18.1 or later and a git repository with a checked-out branch.
+Each role runs any model registered in Paseo, written `provider/model`, or a profile: a provider, a model, an optional reasoning level and optional modes. Profiles for Claude Opus and Sonnet, Gemini 4 Neon (Antigravity), free OpenCode models and Mistral Vibe models are included. Edit roles and profiles under Settings, Plugins, Orchestrateur, override them for one run in the Orchestrateur panel, or pick the whole team from the composer's Équipe button. Requires Paseo 0.18.1 or later and a git repository with a checked-out branch.
 
 ## Capabilities and data
 

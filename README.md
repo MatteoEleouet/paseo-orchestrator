@@ -6,13 +6,13 @@ L'orchestration est du code qui tourne dans le daemon Paseo, pas un modèle à q
 
 ## Ce que le plugin ajoute à Paseo
 
-- **Bouton « Orchestrer » dans le composer** (nouvel espace de travail, nouvel agent) : le modèle et la réflexion choisis à côté deviennent le planificateur, passé en mode lecture seule. Le bouton « Équipe » ouvre les trois rôles : pour chacun, un menu des modèles rangés par fournisseur et un curseur d'effort. Sur téléphone, un sélecteur par réglage. Tu écris ta demande et l'envoies normalement ; le planificateur peut te poser des questions, puis propose son plan, qui s'affiche dans une carte avec « Lancer l'implémentation ». Pour changer le plan, réponds-lui : son nouveau plan remplace l'ancien.
+- **Bouton « Orchestrer » dans le composer** (nouvel espace de travail, nouvel agent) : le modèle et la réflexion choisis à côté deviennent le planificateur, passé en mode lecture seule. Le bouton « Équipe » ouvre les trois rôles : pour chacun, un menu de tous les modèles enregistrés dans Paseo, avec une recherche et un filtre par fournisseur, et un curseur d'effort. Le planificateur et le relecteur ne proposent que les fournisseurs qui ont un mode lecture seule (pas Codex). Sur téléphone, un sélecteur par réglage. Tu écris ta demande et l'envoies normalement ; le planificateur peut te poser des questions, puis propose son plan, qui s'affiche dans une carte avec « Lancer l'implémentation ». Pour changer le plan, réponds-lui : son nouveau plan remplace l'ancien.
 - **`/orchestrer <demande>`** dans le composer : tout le circuit. **`/planifier <demande>`** : le plan seul, à valider avant l'implémentation.
 - **Panneau « Orchestrateur »** (onglet d'espace de travail) : lancer une exécution en choisissant les rôles pour cette fois, suivre l'historique du dépôt, valider un plan, annuler, ouvrir la branche d'intégration, ranger les espaces de travail laissés par une exécution finie.
 - **Agents en direct** : chaque agent d'une exécution a sa pastille (? attend une permission, ! erreur, ● en cours, ✓ terminé) ; un appui l'ouvre.
 - **Entrée « Orchestrateur » dans la barre latérale**, avec un badge qui compte les exécutions qui t'attendent (plan à valider, permission demandée), et un écran des exécutions récentes de tous les dépôts.
 - **Carte de suivi en direct** sous le plan, dans la conversation du planificateur. Les implémenteurs et les relecteurs y apparaissent comme sous-agents.
-- **Réglages** (Réglages → Plugins → Orchestrateur) : profil et réflexion de chaque rôle, profils (fournisseur, modèle, réflexion, modes), tâches en parallèle, tours de correction, délais.
+- **Réglages** (Réglages → Plugins → Orchestrateur) : l'équipe par défaut (n'importe quel modèle de Paseo et sa réflexion, avec le même éditeur que le composer), profils (fournisseur, modèle, réflexion, modes), tâches en parallèle, tours de correction, délais.
 - **Command Center** (Ctrl+K) : « Orchestrateur : exécutions », « Orchestrateur : rôles et profils ».
 
 ## Déroulé d'une exécution
@@ -40,10 +40,12 @@ Au lancement, chaque rôle est vérifié : fournisseur disponible, modèle propo
 
 Un dépôt peut fixer sa propre équipe dans `.agents/orchestrator.json`, à commiter. Elle passe devant les réglages du plugin : un profil du même id remplace celui des réglages.
 
+Un rôle pointe vers un profil, par son id, ou directement vers un modèle de Paseo, écrit `fournisseur/modèle` comme dans Paseo (`claude/claude-opus-5-5`, `opencode/opencode/hy4-flash-free`). Un modèle pris directement tourne avec les modes de son fournisseur.
+
 ```json
 {
   "profiles": [{ "id": "local", "label": "Modèle local", "provider": "opencode", "model": "lmstudio/qwen3.8-27b" }],
-  "roles": { "implementer": "local", "reviewer": "sonnet" },
+  "roles": { "implementer": "local", "reviewer": "claude/claude-sonnet-5-5" },
   "thinking": { "reviewer": "high" },
   "parallel": 2,
   "fixRounds": 1,

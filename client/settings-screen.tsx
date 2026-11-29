@@ -5,10 +5,13 @@ import {
   SettingsSection,
   SettingsSelect,
 } from "@getpaseo/plugin/client/ui";
+import type { PluginTheme } from "@getpaseo/plugin";
 import { Text, View } from "react-native";
-import { orchestratorSettings, ROLES, type OrchestratorSettings, type Profile, type Role, type RoleChoice } from "../shared/settings";
+import { orchestratorSettings, type OrchestratorSettings, type Profile, type Role, type RoleChoice } from "../shared/settings";
+import { useModelCatalog } from "./catalog";
 import { ProfileForm } from "./profile-form";
-import { RoleFields } from "./role-fields";
+import { useRoleRow } from "./role-row";
+import { TeamEditor } from "./team-editor";
 
 const ROLE_HINTS: Record<Role, string> = {
   planner: "Conçoit le plan, en lecture seule.",
@@ -16,7 +19,7 @@ const ROLE_HINTS: Record<Role, string> = {
   reviewer: "Relit chaque tâche avec un contexte neuf, en lecture seule.",
 };
 
-export function SettingsScreen({ theme }: PluginSurfaceProps) {
+export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
   const settings = useSettings(orchestratorSettings);
   if (settings.status === "loading") return <Text style={{ color: theme.colors.foregroundMuted }}>Chargement…</Text>;
   if (settings.status === "error") return <Text style={{ color: theme.colors.statusDanger }}>{settings.error}</Text>;
@@ -48,21 +51,10 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
         <Text style={{ color: theme.colors.statusDanger }}>Réglage non enregistré : {settings.saveError}</Text>
       ) : null}
       <SettingsSection
-        title="Rôles"
-        info="Chaque rôle pointe vers un profil et un niveau de réflexion. Le composeur (bouton Équipe) et le panneau Orchestrateur permettent aussi de les changer pour une seule exécution."
+        title="Équipe par défaut"
+        info="Chaque rôle prend un modèle de Paseo et son niveau de réflexion. Le bouton Équipe du composeur et le panneau Orchestrateur les changent pour une seule exécution ; un dépôt peut fixer la sienne dans .agents/orchestrator.json."
       >
-        <SettingsCard>
-          {ROLES.map((role) => (
-            <RoleFields
-              key={role}
-              role={role}
-              hint={ROLE_HINTS[role]}
-              profiles={values.profiles}
-              choice={{ profile: values.roles[role], thinking: values.thinking[role] ?? null }}
-              onChange={(choice) => assign(role, choice)}
-            />
-          ))}
-        </SettingsCard>
+        <DefaultTeam theme={theme} compact={layout.compact} values={values} onAssign={assign} />
       </SettingsSection>
 
       <SettingsSection title="Exécution">
@@ -124,6 +116,34 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
       />
     </View>
   );
+}
+
+/** The team every run starts from, unless a repository or the run itself picks another. */
+function DefaultTeam({
+  theme,
+  compact,
+  values,
+  onAssign,
+}: {
+  theme: PluginTheme;
+  compact: boolean;
+  values: OrchestratorSettings;
+  onAssign(role: Role, choice: RoleChoice): void;
+}) {
+  const catalog = useModelCatalog(values.profiles);
+  const rowInput = (role: Role) => ({
+    hint: ROLE_HINTS[role],
+    profiles: values.profiles,
+    catalog,
+    choice: { profile: values.roles[role], thinking: values.thinking[role] ?? null },
+    onChange: (choice: RoleChoice) => onAssign(role, choice),
+  });
+  const rows = [
+    useRoleRow("planner", rowInput("planner")),
+    useRoleRow("implementer", rowInput("implementer")),
+    useRoleRow("reviewer", rowInput("reviewer")),
+  ];
+  return <TeamEditor rows={rows} theme={theme} compact={compact} />;
 }
 
 function NumberSelect({

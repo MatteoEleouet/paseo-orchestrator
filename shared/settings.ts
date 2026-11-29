@@ -30,6 +30,9 @@ export const ProfileSchema = z.object({
 });
 export type Profile = z.infer<typeof ProfileSchema>;
 
+/** A role's profile once resolved: a named profile, or a host model whose id is its `provider/model`. */
+export const RoleProfileSchema = ProfileSchema.extend({ id: z.string().min(1) });
+
 export const DEFAULT_PROFILES: Profile[] = [
   { id: "neon", label: "Gemini 4 Neon", provider: "antigravity", model: "gemini-4-neon", thinking: "high" },
   { id: "hy4", label: "Hy4 Flash (gratuit)", provider: "opencode", model: "opencode/hy4-flash-free" },
@@ -52,6 +55,28 @@ export const DEFAULT_PROFILES: Profile[] = [
   { id: "deepseek-vibe", label: "DeepSeek V4.1 Flash (Vibe)", provider: "mistral-vibe", model: "deepseek-v4-1-flash-1017" },
 ];
 
+/**
+ * A role points to a profile by its id, or straight to a host model as `provider/model`, the way
+ * Paseo names models. Profile ids never hold a slash, so the two never collide.
+ */
+export function parseModelRef(ref: string): { provider: string; model: string } | null {
+  const slash = ref.indexOf("/");
+  return slash > 0 && slash < ref.length - 1 ? { provider: ref.slice(0, slash), model: ref.slice(slash + 1) } : null;
+}
+
+export function modelRef(provider: string, model: string): string {
+  return `${provider}/${model}`;
+}
+
+/** The profile a role points to: a named one, or a host model run with its provider's own modes. */
+export function resolveProfile(profiles: readonly Profile[], ref: string): Profile | undefined {
+  const named = profiles.find((profile) => profile.id === ref);
+  if (named) return named;
+  const model = parseModelRef(ref);
+  return model ? { id: ref, label: model.model, ...model } : undefined;
+}
+
+/** Each role's profile id or `provider/model`. */
 export const RoleAssignmentSchema = z.object({
   planner: z.string().default("neon"),
   implementer: z.string().default("hy4"),
@@ -63,7 +88,10 @@ export type RoleAssignment = z.infer<typeof RoleAssignmentSchema>;
 export const RoleThinkingSchema = z.object({ planner: z.string(), implementer: z.string(), reviewer: z.string() }).partial();
 export type RoleThinking = z.infer<typeof RoleThinkingSchema>;
 
-/** One role's choice for a run: a profile, and a reasoning level that replaces the profile's when set. */
+/**
+ * One role's choice for a run: a profile id or `provider/model`, and a reasoning level that replaces
+ * the profile's when set.
+ */
 export const RoleChoiceSchema = z.object({ profile: z.string(), thinking: z.string().nullable().default(null) });
 export type RoleChoice = z.infer<typeof RoleChoiceSchema>;
 
