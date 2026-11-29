@@ -1,6 +1,6 @@
 import { defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
-import type { Access } from "./modes";
+import type { Access } from "./provider";
 
 export const ROLES = ["planner", "implementer", "reviewer"] as const;
 export type Role = (typeof ROLES)[number];
@@ -82,11 +82,9 @@ export const RoleAssignmentSchema = z.object({
   implementer: z.string().default("hy4"),
   reviewer: z.string().default("hy4"),
 });
-export type RoleAssignment = z.infer<typeof RoleAssignmentSchema>;
 
 /** A reasoning level per role, replacing the one of the role's profile; absent keeps the profile's. */
 export const RoleThinkingSchema = z.object({ planner: z.string(), implementer: z.string(), reviewer: z.string() }).partial();
-export type RoleThinking = z.infer<typeof RoleThinkingSchema>;
 
 /**
  * One role's choice for a run: a profile id or `provider/model`, and a reasoning level that replaces

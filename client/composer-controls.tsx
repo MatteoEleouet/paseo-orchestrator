@@ -8,7 +8,7 @@ import {
 import { Action, Modal, Select, Toggle } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
-import { pickMode } from "../shared/modes";
+import { pickMode } from "../shared/provider";
 import {
   COMPOSER_TEAM_KEY,
   composerTeamOf,
@@ -24,7 +24,8 @@ import {
 import { thinkingChoices, useModelCatalog, useReadOnlyModes, useThinkingLevels, type ModelCatalog } from "./catalog";
 import { Button } from "./kit";
 import { ROLE_ICONS, useRoleRow } from "./role-row";
-import { TeamEditor, type ModelOption, type TeamRow } from "./team-editor";
+import type { ModelOption } from "./catalog";
+import { TeamEditor, type TeamRow } from "./team-editor";
 
 type TeamRole = "implementer" | "reviewer";
 type MetadataValue = Parameters<PluginComposer["setMetadata"]>[0][string];

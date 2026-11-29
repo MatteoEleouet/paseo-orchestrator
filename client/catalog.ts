@@ -1,8 +1,19 @@
 import { usePaseo } from "@getpaseo/plugin/client";
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { pickMode, type Access } from "../shared/modes";
+import { pickMode, type Access } from "../shared/provider";
 import { modelRef, parseModelRef, type Profile } from "../shared/settings";
-import type { ModelOption } from "./team-editor";
+
+/** A model a role can switch to, as the team editor shows it. */
+export interface ModelOption {
+  id: string;
+  label: string;
+  /** Second line: the model id, what the option stands for, or why it cannot run. */
+  detail: string;
+  /** The provider's name, which the menu lists the option under. */
+  group?: string;
+  /** Listed but not selectable, such as a model whose provider this host cannot run. */
+  disabled?: boolean;
+}
 
 const CATALOG_STALE_MS = 5 * 60_000;
 

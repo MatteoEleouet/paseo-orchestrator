@@ -7,7 +7,6 @@ export const FindingSchema = z.object({
   problem: z.string().min(1),
   fix: z.string(),
 });
-export type Finding = z.infer<typeof FindingSchema>;
 
 export const VerdictSchema = z.object({
   verdict: z.enum(["OK", "A_CORRIGER"]),

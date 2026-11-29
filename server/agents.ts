@@ -1,6 +1,7 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
-import type { Access } from "../shared/modes";
-import { ROLE_ACCESS, type Profile, type Role } from "../shared/settings";
+import { errorMessage } from "../shared/format";
+import type { Access } from "../shared/provider";
+import { modelRef, ROLE_ACCESS, type Profile, type Role } from "../shared/settings";
 
 export type PaseoApi = PluginHandlerContext["paseo"];
 export type AgentHandle = Awaited<ReturnType<PaseoApi["agents"]["create"]>>;
@@ -11,10 +12,17 @@ export type TurnOutcome = { ok: true; text: string } | { ok: false; error: strin
 
 const PERMISSION_POLL_MS = 3_000;
 
+export interface AgentConfig {
+  /** `provider/model`, as Paseo names a model. */
+  provider: string;
+  modeId: string | undefined;
+  thinkingOptionId: string | undefined;
+}
+
 /** The agent configuration of a role whose profile `prepareRoles` already checked and froze. */
-export function agentConfig(profile: Profile, role: Role) {
+export function agentConfig(profile: Profile, role: Role): AgentConfig {
   return {
-    provider: `${profile.provider}/${profile.model}`,
+    provider: modelRef(profile.provider, profile.model),
     modeId: ROLE_ACCESS[role] === "read" ? profile.readMode : profile.writeMode,
     thinkingOptionId: profile.thinking,
   };
@@ -61,6 +69,7 @@ export async function finishTurn(
     } else {
       await setWaiting(true);
       await Promise.race([new Promise((resolve) => setTimeout(resolve, PERMISSION_POLL_MS)), cancelled]);
+      // A failed refresh keeps the last known state; the next poll tries again.
       await agent.refresh().catch(() => null);
       if (!agent.pendingPermissions?.length) await setWaiting(false);
     }
@@ -83,6 +92,7 @@ type TimelineItem = Awaited<ReturnType<AgentHandle["timeline"]["refetch"]>>["ent
 
 /** The conversation's opening request, which names a composer run; null when the history does not reach it. */
 export async function firstUserMessage(agent: AgentHandle): Promise<string | null> {
+  // Only a label: the plan's goal stands in when the history cannot be read.
   const page = await agent.timeline.refetch({ direction: "after", limit: 20 }).catch(() => null);
   const first = page?.entries.find(({ item }) => item.type === "user_message")?.item;
   return first?.type === "user_message" && first.text.trim() !== "" ? first.text.trim() : null;
@@ -103,11 +113,15 @@ export async function turnOutput(agent: AgentHandle, turnId: string | null): Pro
   };
 }
 
+/** Refuses a read-only agent's requests; one left pending holds the agent until its turn times out. */
 async function denyPendingPermissions(agent: AgentHandle): Promise<void> {
+  // A failed refresh keeps the last known requests; the turn loop comes back here on the next pause.
   await agent.refresh().catch(() => null);
   for (const request of agent.pendingPermissions ?? []) {
     await agent
       .respondToPermission({ requestId: request.id, response: { behavior: "deny", message: READ_ONLY_DENIAL } })
-      .catch(() => undefined);
+      .catch((error: unknown) =>
+        console.error(`Orchestrator: denying request ${request.id} of agent ${agent.id} failed`, errorMessage(error)),
+      );
   }
 }

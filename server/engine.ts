@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import type { PluginSettings } from "@getpaseo/plugin/server";
+import { errorMessage, stripAccents } from "../shared/format";
 import type { ParseResult } from "../shared/json";
 import { findGraphError, parsePlan, type Plan, type PlanTask } from "../shared/plan";
 import {
   RUN_CARD_KIND,
   RUN_CARD_VERSION,
+  stopUnfinishedTasks,
   TERMINAL_RUN_STATUSES,
   toRunCard,
   type getTeam,
@@ -13,15 +15,7 @@ import {
   type startRun,
   type TaskState,
 } from "../shared/run";
-import {
-  composerTeamOf,
-  orchestratorSettings,
-  ROLE_ACCESS,
-  type ComposerTeam,
-  type OrchestratorSettings,
-  type Profile,
-  type Role,
-} from "../shared/settings";
+import { orchestratorSettings, ROLE_ACCESS, type OrchestratorSettings, type Role } from "../shared/settings";
 import { isBlocking, parseVerdict, type Verdict } from "../shared/verdict";
 import {
   agentConfig,
@@ -36,7 +30,6 @@ import {
   commitReviewed,
   commonDir,
   currentBranch,
-  errorMessage,
   hasUncommittedChanges,
   mergeBranch,
   repoRoot,
@@ -52,7 +45,8 @@ import {
   plannerPrompt,
   reviewerPrompt,
 } from "./prompts";
-import { effectiveSettings, prepareRoles, ProviderCatalog, selectRoles, withModelLabel } from "./roles";
+import { KeyedQueue } from "./queue";
+import { composerRoles, effectiveSettings, plannerSnapshot, prepareRoles, selectRoles } from "./roles";
 import { blockedTasks, readyTasks } from "./schedule";
 import type { RunStore } from "./store";
 
@@ -77,11 +71,15 @@ interface ActiveRun {
 
 const IGNORE_PERMISSION = async () => undefined;
 
+/** The recent runs screen lists at most this many, newest first. */
+const RECENT_RUNS_LIMIT = 20;
+
 export class Engine {
   private readonly active = new Map<string, ActiveRun>();
-  private readonly mergeQueues = new Map<string, Promise<unknown>>();
+  /** One merge at a time per run into its integration branch. */
+  private readonly merges = new KeyedQueue();
   /** One plan at a time per composer planner, so two quick proposals cannot both stay launchable. */
-  private readonly proposals = new Map<string, Promise<unknown>>();
+  private readonly proposals = new KeyedQueue();
 
   constructor(
     private readonly settings: PluginSettings<typeof orchestratorSettings.schema>,
@@ -151,11 +149,7 @@ export class Engine {
    * planner still waiting is superseded: the conversation goes on, the newest plan is the one to run.
    */
   proposePlan(agentId: string, plan: Plan, paseo: PaseoApi): Promise<Run> {
-    const next = (this.proposals.get(agentId) ?? Promise.resolve())
-      .catch(() => undefined)
-      .then(() => this.recordPlan(agentId, plan, paseo));
-    this.proposals.set(agentId, next);
-    return next;
+    return this.proposals.run(agentId, () => this.recordPlan(agentId, plan, paseo));
   }
 
   private async recordPlan(agentId: string, plan: Plan, paseo: PaseoApi): Promise<Run> {
@@ -211,8 +205,12 @@ export class Engine {
 
   /** Whether a composer planner already produced a plan, so it needs no reminder of its role. */
   async hasPlanFrom(paseo: PaseoApi, agentId: string, workspaceId: string | null): Promise<boolean> {
-    // After a restart, a repository's history loads on first use.
-    if (workspaceId) await this.repoOf(paseo, workspaceId).catch(() => undefined);
+    // After a restart, a repository's history loads on first use; without it the answer is only less sure.
+    if (workspaceId) {
+      await this.repoOf(paseo, workspaceId).catch((error: unknown) =>
+        console.error(`Orchestrator: loading the history of ${workspaceId} failed`, errorMessage(error)),
+      );
+    }
     return this.store.all().some((run) => run.plannerAgentId === agentId);
   }
 
@@ -231,7 +229,7 @@ export class Engine {
     run.status = "cancelled";
     await this.save(run, paseo);
     const agents = [...active.workers, ...(wasPlanning && active.planner ? [active.planner] : [])];
-    await Promise.all(agents.map((agent) => agent.archive().catch(() => undefined)));
+    await Promise.all(agents.map(archiveAgent));
   }
 
   /** Archives the workspaces a finished run left behind (failed tasks, integration); branches stay. */
@@ -256,7 +254,7 @@ export class Engine {
     return this.store
       .all()
       .filter((run) => !TERMINAL_RUN_STATUSES.includes(run.status) || Date.parse(run.updatedAt) > since)
-      .slice(0, 20);
+      .slice(0, RECENT_RUNS_LIMIT);
   }
 
   /** Stops orchestrating; agents keep their history and the runs read as interrupted on next load. */
@@ -266,7 +264,7 @@ export class Engine {
 
   /** A run by id; after a restart its repository's history loads from the workspace the caller names. */
   private async runOf(runId: string, paseo: PaseoApi, workspaceId: string | undefined): Promise<Run> {
-    if (workspaceId) await this.repoOf(paseo, workspaceId).catch(() => undefined);
+    if (!this.store.has(runId) && workspaceId) await this.repoOf(paseo, workspaceId);
     return this.store.get(runId);
   }
 
@@ -287,16 +285,12 @@ export class Engine {
       .catch(async (error: unknown) => {
         run.status = signal.aborted ? "cancelled" : "failed";
         run.error = signal.aborted ? null : errorMessage(error);
-        for (const task of run.tasks) {
-          if (!["done", "failed", "blocked", "cancelled"].includes(task.status)) task.status = "cancelled";
-          task.waitingPermission = false;
-        }
+        stopUnfinishedTasks(run);
         await this.save(run, paseo);
       })
       .finally(() => {
         if (this.active.get(run.id) !== entry) return;
         this.active.delete(run.id);
-        this.mergeQueues.delete(run.id);
       });
   }
 
@@ -433,7 +427,7 @@ export class Engine {
     task.status = "merging";
     await this.save(run, paseo);
     await commitReviewed(directory, `orchestrator: ${task.title}`);
-    await this.serialMerge(run.id, () =>
+    await this.merges.run(run.id, () =>
       mergeBranch(integration.directory, branch, `Merge ${branch} (orchestrator: ${task.title})`),
     );
     task.status = "done";
@@ -483,7 +477,7 @@ export class Engine {
     const active = this.activeOf(run);
     // A cancel that landed while the agent was being created could not archive it.
     if (active.controller.signal.aborted) {
-      await agent.archive().catch(() => undefined);
+      await archiveAgent(agent);
       throw new Error("Exécution annulée.");
     }
     active.workers.add(agent);
@@ -500,7 +494,7 @@ export class Engine {
   ): Promise<string> {
     const outcome = await finishTurn(agent, start, { ...options, signal: this.signalOf(run) });
     if (outcome.ok) return outcome.text;
-    if (agent !== this.active.get(run.id)?.planner) await agent.archive().catch(() => undefined);
+    if (agent !== this.active.get(run.id)?.planner) await archiveAgent(agent);
     throw new Error(`${step} : ${outcome.error}`);
   }
 
@@ -533,13 +527,6 @@ export class Engine {
       await this.persist(run);
     }
     return archived;
-  }
-
-  /** Merges one task at a time into the integration branch. */
-  private serialMerge(runId: string, merge: () => Promise<void>): Promise<void> {
-    const next = (this.mergeQueues.get(runId) ?? Promise.resolve()).catch(() => undefined).then(merge);
-    this.mergeQueues.set(runId, next);
-    return next;
   }
 
   /**
@@ -588,6 +575,14 @@ export class Engine {
   }
 }
 
+/** Stops an agent. One that could not be archived keeps working, so the failure is logged. */
+function archiveAgent(agent: AgentHandle): Promise<void> {
+  return agent.archive().then(
+    () => undefined,
+    (error: unknown) => console.error(`Orchestrator: archiving agent ${agent.id} failed`, errorMessage(error)),
+  );
+}
+
 /** Archives a workspace; an archived worktree is removed and its branch stays. */
 function archiveWorkspace(paseo: PaseoApi, workspaceId: string): Promise<boolean> {
   return paseo.workspaces.archive(workspaceId).then(
@@ -597,67 +592,6 @@ function archiveWorkspace(paseo: PaseoApi, workspaceId: string): Promise<boolean
       return false;
     },
   );
-}
-
-/** A composer planner as the orchestrator needs it: where it works, the model it runs, the team it was given. */
-interface PlannerSnapshot {
-  id: string;
-  workspaceId: string;
-  provider: string;
-  model: string | null;
-  thinking: string | null;
-  mode: string | null;
-  team: ComposerTeam;
-}
-
-async function plannerSnapshot(paseo: PaseoApi, agentId: string): Promise<PlannerSnapshot> {
-  const agent = paseo.agents.ref(agentId);
-  await agent.refresh();
-  const snapshot = agent.current();
-  if (!snapshot) throw new Error("L'agent planificateur est introuvable.");
-  if (!snapshot.workspaceId) throw new Error("Le planificateur n'appartient à aucun espace de travail.");
-  const team = composerTeamOf(snapshot.metadata);
-  if (!team) throw new Error("L'orchestration n'est pas activée sur cet agent.");
-  return {
-    id: snapshot.id,
-    workspaceId: snapshot.workspaceId,
-    provider: snapshot.provider,
-    model: snapshot.model,
-    thinking: snapshot.thinkingOptionId ?? null,
-    mode: snapshot.currentModeId,
-    team,
-  };
-}
-
-/** The planner as the composer configured it, and the team its composer controls picked. */
-async function composerRoles(
-  paseo: PaseoApi,
-  settings: OrchestratorSettings,
-  planner: PlannerSnapshot,
-): Promise<Record<Role, Profile>> {
-  // A role left on default follows the repository's team, or the plugin settings.
-  const team = selectRoles(settings, {
-    implementer: planner.team.implementer ?? undefined,
-    reviewer: planner.team.reviewer ?? undefined,
-  });
-  const catalog = new ProviderCatalog(paseo);
-  const [implementer, reviewer] = await Promise.all([
-    withModelLabel(catalog, team.implementer),
-    withModelLabel(catalog, team.reviewer),
-  ]);
-  const model = planner.model ?? "default";
-  const listed = planner.model
-    ? (await catalog.models(planner.provider).catch(() => [])).find((entry) => entry.id === model)
-    : undefined;
-  const plannerProfile: Profile = {
-    id: "composer",
-    label: listed?.label ?? (planner.model ? model : planner.provider),
-    provider: planner.provider,
-    model,
-    thinking: planner.thinking ?? undefined,
-    readMode: planner.mode ?? undefined,
-  };
-  return { planner: plannerProfile, implementer, reviewer };
 }
 
 /** A new run's shared fields; the base branch and the dirty-checkout note come from the repository. */
@@ -753,9 +687,7 @@ function shorten(text: string, max: number): string {
 }
 
 function slugify(text: string): string {
-  const slug = text
-    .normalize("NFKD")
-    .replace(/[̀-ͯ]/g, "")
+  const slug = stripAccents(text)
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")

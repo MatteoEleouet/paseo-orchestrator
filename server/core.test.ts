@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parsePlan } from "../shared/plan";
 import { RunSchema, type TaskState } from "../shared/run";
-import { pickMode, type ModeInfo } from "../shared/modes";
+import { pickMode, type ModeInfo } from "../shared/provider";
 import {
   composerTeamOf,
   DEFAULT_PROFILES,

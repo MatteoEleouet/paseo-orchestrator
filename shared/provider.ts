@@ -1,3 +1,5 @@
+/** What a provider offers a role: its modes and its models. */
+
 /** What a role may do in its working tree. */
 export type Access = "read" | "write";
 
@@ -32,4 +34,12 @@ export function pickMode(modes: readonly ModeInfo[], access: Access): string | u
     if (mode) return mode.id;
   }
   return undefined;
+}
+
+/** A model as its provider lists it, found by its id or one of its aliases. */
+export function findModel<Model extends { id: string; aliases?: readonly string[] }>(
+  models: readonly Model[],
+  model: string,
+): Model | undefined {
+  return models.find((entry) => entry.id === model || entry.aliases?.includes(model));
 }

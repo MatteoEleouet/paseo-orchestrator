@@ -1,4 +1,5 @@
 import type { ZodType } from "zod";
+import { formatIssues } from "./format";
 
 export type ParseResult<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -49,7 +50,7 @@ export function parseAgentJson<T>(schema: ZodType<T>, text: string): ParseResult
     }
     const parsed = schema.safeParse(raw);
     if (parsed.success) return { ok: true, value: parsed.data };
-    error = parsed.error.issues.map((issue) => `${issue.path.join(".") || "racine"} : ${issue.message}`).join(" ; ");
+    error = formatIssues(parsed.error.issues);
   }
   return { ok: false, error };
 }

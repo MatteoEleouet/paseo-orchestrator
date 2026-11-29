@@ -1,7 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { pickMode, type ModeInfo } from "../shared/modes";
+import { formatIssues } from "../shared/format";
+import { findModel, pickMode, type ModeInfo } from "../shared/provider";
 import {
+  composerTeamOf,
   parseModelRef,
   REPO_CONFIG_PATH,
   RepoConfigSchema,
@@ -10,6 +12,7 @@ import {
   ROLE_LABELS,
   ROLES,
   withRepoConfig,
+  type ComposerTeam,
   type OrchestratorSettings,
   type Profile,
   type Role,
@@ -29,8 +32,10 @@ export async function effectiveSettings(host: OrchestratorSettings, repoDir: str
   let text: string;
   try {
     text = await readFile(path, "utf8");
-  } catch {
-    return { settings: host, repoConfigPath: null };
+  } catch (error) {
+    // Only a missing file means "no repository team"; an unreadable one must not be silently ignored.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { settings: host, repoConfigPath: null };
+    throw error;
   }
   let raw: unknown;
   try {
@@ -40,8 +45,7 @@ export async function effectiveSettings(host: OrchestratorSettings, repoDir: str
   }
   const parsed = RepoConfigSchema.safeParse(raw);
   if (!parsed.success) {
-    const issues = parsed.error.issues.map((issue) => `${issue.path.join(".")} : ${issue.message}`).join(" ; ");
-    throw new Error(`${REPO_CONFIG_PATH} est invalide : ${issues}`);
+    throw new Error(`${REPO_CONFIG_PATH} est invalide : ${formatIssues(parsed.error.issues)}`);
   }
   return { settings: withRepoConfig(host, parsed.data), repoConfigPath: path };
 }
@@ -113,6 +117,7 @@ export async function prepareRoles(
 /** A role pointing straight at a host model reads as the model's name, as the host lists it. */
 export async function withModelLabel(catalog: ProviderCatalog, profile: Profile): Promise<Profile> {
   if (!parseModelRef(profile.id)) return profile;
+  // The name is only a label: a provider that cannot list its models leaves the raw id.
   const listed = findModel(await catalog.models(profile.provider).catch(() => []), profile.model);
   return { ...profile, label: modelLabel(profile, listed) };
 }
@@ -121,9 +126,6 @@ function modelLabel(profile: Profile, listed: ModelEntry | undefined): string {
   return parseModelRef(profile.id) && listed ? listed.label : profile.label;
 }
 
-function findModel(models: readonly ModelEntry[], model: string): ModelEntry | undefined {
-  return models.find((entry) => entry.id === model || entry.aliases?.includes(model));
-}
 
 /** The read-only mode a provider offers, which an orchestrating agent must run in. */
 export async function readOnlyModeOf(paseo: PaseoApi, provider: string): Promise<string> {
@@ -158,4 +160,64 @@ export class ProviderCatalog {
     }
     return list;
   }
+}
+
+/** A composer planner as the orchestrator needs it: where it works, the model it runs, the team it was given. */
+export interface PlannerSnapshot {
+  id: string;
+  workspaceId: string;
+  provider: string;
+  model: string | null;
+  thinking: string | null;
+  mode: string | null;
+  team: ComposerTeam;
+}
+
+export async function plannerSnapshot(paseo: PaseoApi, agentId: string): Promise<PlannerSnapshot> {
+  const agent = paseo.agents.ref(agentId);
+  await agent.refresh();
+  const snapshot = agent.current();
+  if (!snapshot) throw new Error("L'agent planificateur est introuvable.");
+  if (!snapshot.workspaceId) throw new Error("Le planificateur n'appartient à aucun espace de travail.");
+  const team = composerTeamOf(snapshot.metadata);
+  if (!team) throw new Error("L'orchestration n'est pas activée sur cet agent.");
+  return {
+    id: snapshot.id,
+    workspaceId: snapshot.workspaceId,
+    provider: snapshot.provider,
+    model: snapshot.model,
+    thinking: snapshot.thinkingOptionId ?? null,
+    mode: snapshot.currentModeId,
+    team,
+  };
+}
+
+/** The planner as the composer configured it, and the team its composer controls picked. */
+export async function composerRoles(
+  paseo: PaseoApi,
+  settings: OrchestratorSettings,
+  planner: PlannerSnapshot,
+): Promise<Record<Role, Profile>> {
+  // A role left on default follows the repository's team, or the plugin settings.
+  const team = selectRoles(settings, {
+    implementer: planner.team.implementer ?? undefined,
+    reviewer: planner.team.reviewer ?? undefined,
+  });
+  const catalog = new ProviderCatalog(paseo);
+  const [implementer, reviewer] = await Promise.all([
+    withModelLabel(catalog, team.implementer),
+    withModelLabel(catalog, team.reviewer),
+  ]);
+  const model = planner.model ?? "default";
+  // The name is only a label: a provider that cannot list its models leaves the raw id.
+  const listed = planner.model ? findModel(await catalog.models(planner.provider).catch(() => []), model) : undefined;
+  const plannerProfile: Profile = {
+    id: "composer",
+    label: listed?.label ?? (planner.model ? model : planner.provider),
+    provider: planner.provider,
+    model,
+    thinking: planner.thinking ?? undefined,
+    readMode: planner.mode ?? undefined,
+  };
+  return { planner: plannerProfile, implementer, reviewer };
 }

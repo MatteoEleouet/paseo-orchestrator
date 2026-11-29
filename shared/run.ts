@@ -83,6 +83,16 @@ export type Run = z.infer<typeof RunSchema>;
 
 export const TERMINAL_RUN_STATUSES: readonly RunStatus[] = ["done", "failed", "cancelled", "interrupted", "superseded"];
 
+export const TERMINAL_TASK_STATUSES: readonly TaskStatus[] = ["done", "failed", "blocked", "cancelled"];
+
+/** A run that stopped leaves no task in progress, and none waiting on a permission. */
+export function stopUnfinishedTasks(run: Run): void {
+  for (const task of run.tasks) {
+    task.waitingPermission = false;
+    if (!TERMINAL_TASK_STATUSES.includes(task.status)) task.status = "cancelled";
+  }
+}
+
 /** A run waits on the user when a task waits on a permission or the plan waits for approval. */
 export function needsAttention(run: Run): boolean {
   return run.status === "plan_ready" || run.tasks.some((task) => task.waitingPermission);

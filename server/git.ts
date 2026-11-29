@@ -1,4 +1,5 @@
 import { execCommand } from "@getpaseo/plugin/server";
+import { errorMessage } from "../shared/format";
 
 const MAX_BUFFER = 64 * 1024 * 1024;
 /** Reads answer fast; commits and merges can run hooks. A hung hook or signing prompt must not hang a run. */
@@ -71,8 +72,4 @@ export async function mergeBranch(dir: string, branch: string, message: string):
         : `La fusion de ${branch} a échoué : ${errorMessage(error)}`,
     );
   }
-}
-
-export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
