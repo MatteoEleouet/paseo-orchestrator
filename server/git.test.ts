@@ -14,6 +14,7 @@ import {
   restoreReviewedState,
   reviewedState,
   stagedChanges,
+  treeChanges,
 } from "./git";
 
 const roots: string[] = [];
@@ -257,19 +258,26 @@ describe("stagedChanges from a task's base", () => {
     assert.doesNotMatch((await stagedChanges(dir)).diff, /sneaky/);
   });
 
-  it("from the tree a reviewer judged, shows only the fixes made since, a self-commit included", async () => {
+});
+
+describe("treeChanges", () => {
+  it("between the tree a reviewer judged and the one it is shown, holds only the fixes, a self-commit included", async () => {
     const { dir, shown } = await taskUnderReview();
     await writeFile(join(dir, "feature.txt"), "fixed\n");
     git(dir, "add", "-A");
     git(dir, "commit", "--quiet", "-m", "self commit");
     await writeFile(join(dir, "fix.txt"), "added by the fix\n");
+    await stagedChanges(dir);
+    const now = await reviewedState(dir);
+    // Written after the snapshot: not in what is shown, nor in what will be committed.
+    await writeFile(join(dir, "late.txt"), "after the snapshot\n");
 
-    const { stat, diff } = await stagedChanges(dir, shown.tree);
+    const { stat, diff } = await treeChanges(dir, shown.tree, now.tree);
     assert.match(diff, /-new\n\+fixed/);
     assert.match(diff, /\+\+\+ b\/fix\.txt/);
-    assert.doesNotMatch(diff, /app\.txt/);
+    assert.doesNotMatch(diff, /app\.txt|late\.txt/);
     assert.match(stat, /2 files changed/);
-    assert.equal((await stagedChanges(dir, (await reviewedState(dir)).tree)).diff, "");
+    assert.equal((await treeChanges(dir, now.tree, now.tree)).diff, "");
   });
 });
 

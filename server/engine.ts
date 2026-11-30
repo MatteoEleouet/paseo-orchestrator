@@ -50,6 +50,7 @@ import {
   restoreReviewedState,
   reviewedState,
   stagedChanges,
+  treeChanges,
 } from "./git";
 import {
   conflictMarkersVerdict,
@@ -91,10 +92,15 @@ interface Limits {
 
 /** What a task's reviews carry from one round to the next. */
 interface ReviewThread {
-  /** The reviewer that goes on, and the staged tree it judged last; null before its first review or with a fresh reviewer per round. */
-  reviewer: { agent: AgentHandle; tree: string } | null;
-  /** Why the work changed since the last verdict, with the implementer's summary; null until it changes. */
-  since: { reason: "fix" | "replay"; summary: string } | null;
+  /**
+   * The reviewer that goes on, with the staged tree it judged last and the base that tree was taken from;
+   * null before its first review or with a fresh reviewer per round.
+   */
+  reviewer: { agent: AgentHandle; tree: string; base: string } | null;
+  /** The implementer's summaries since the last verdict; null until the work changes. */
+  since: { summary: string } | null;
+  /** The last verdict a reviewer gave, not one the orchestrator made up (no changes, markers left). */
+  verdict: Verdict | null;
 }
 
 /** A run in progress: its cancel switch and the agents a cancel must stop. */
@@ -570,7 +576,11 @@ export class Engine {
     await this.save(run, paseo);
     await this.turn(run, implementer, "implementer", (ms) => implementer.waitForFinish(ms), turn, (t) => t.implementation());
 
-    const thread: ReviewThread = { reviewer: null, since: null };
+    const thread: ReviewThread = { reviewer: null, since: null, verdict: null };
+    // A review can end without a reviewer (markers left, nothing changed): summaries add up until one reads them.
+    const changed = (summary: string) => {
+      thread.since = { summary: [thread.since?.summary, summary].filter(Boolean).join("\n") };
+    };
     for (let replays = 0; ; replays += 1) {
       for (;;) {
         this.checkpoint(run);
@@ -585,8 +595,7 @@ export class Engine {
         task.round += 1;
         task.status = "fixing";
         await this.save(run, paseo);
-        const summary = await this.turn(run, implementer, "implementer", (ms) => implementer.run(fixPrompt(verdict), { timeoutMs: ms }), turn, (t) => t.fix());
-        thread.since = { reason: "fix", summary };
+        changed(await this.turn(run, implementer, "implementer", (ms) => implementer.run(fixPrompt(verdict), { timeoutMs: ms }), turn, (t) => t.fix()));
       }
 
       this.checkpoint(run);
@@ -612,10 +621,11 @@ export class Engine {
         : replay.conflicts.length > 0
           ? conflictPrompt(integration.branch, replay.conflicts)
           : null;
-      const summary = prompt
-        ? await this.turn(run, implementer, "implementer", (ms) => implementer.run(prompt, { timeoutMs: ms }), turn, (t) => t.conflictResolution())
-        : "";
-      thread.since = { reason: "replay", summary };
+      changed(
+        prompt
+          ? await this.turn(run, implementer, "implementer", (ms) => implementer.run(prompt, { timeoutMs: ms }), turn, (t) => t.conflictResolution())
+          : "",
+      );
     }
     task.status = "done";
     await this.save(run, paseo);
@@ -652,16 +662,18 @@ export class Engine {
     const { reviewer, since } = thread;
     let verdict: Verdict;
     if (reviewer && since) {
-      // After fixes, what changed since the last verdict, unless that is no smaller than the whole change;
-      // after a replay the base moved, so the whole change again.
-      const delta = since.reason === "fix" ? await stagedChanges(directory, reviewer.tree) : null;
+      // On the same base, the trees it judged and is shown now: what changed since its verdict, unless that is
+      // no smaller than the whole change. A replay moved the base: the whole change again.
+      const replayed = reviewer.base !== scope.base;
+      const delta = replayed ? null : await treeChanges(directory, reviewer.tree, shown.tree).catch(() => null);
       const changes = delta && delta.diff.length < diff.length ? { ...delta, whole: false } : { stat, diff, whole: true };
-      const prompt = reviewFollowUpPrompt(since.reason, since.summary, changes);
+      const prompt = reviewFollowUpPrompt(replayed ? "replay" : "fix", since.summary, changes);
       verdict = await this.askJson(run, reviewer.agent, "reviewer", (ms) => reviewer.agent.run(prompt, { timeoutMs: ms }), parseVerdict, answer);
-      reviewer.tree = shown.tree;
+      Object.assign(reviewer, { tree: shown.tree, base: scope.base });
     } else {
-      // A fresh reviewer after fixes is told what the last review asked for, so it checks that first.
-      const earlier = since?.reason === "fix" && task.verdict ? { findings: task.verdict.findings, summary: since.summary } : null;
+      // A fresh reviewer after fixes is told what the last reviewer asked for, so it checks that first.
+      const asked = thread.verdict && isBlocking(thread.verdict) ? thread.verdict : null;
+      const earlier = since && asked ? { findings: asked.findings, summary: since.summary } : null;
       const agent = await this.createWorker(run, workspace, "reviewer", {
         title: textOf(run).reviewTitle(task.id, task.reviewerAgentIds.length + 1),
         prompt: reviewerPrompt(requirePlan(run), planTask, stat, diff, earlier),
@@ -669,9 +681,10 @@ export class Engine {
       task.reviewerAgentIds.push(agent.id);
       await this.persist(run);
       verdict = await this.askJson(run, agent, "reviewer", (ms) => agent.waitForFinish(ms), parseVerdict, answer);
-      thread.reviewer = limits.freshReviewer ? null : { agent, tree: shown.tree };
+      thread.reviewer = limits.freshReviewer ? null : { agent, tree: shown.tree, base: scope.base };
     }
     thread.since = null;
+    thread.verdict = verdict;
     // A reviewer given a mode that runs commands may have changed the worktree; only what it judged is kept.
     await restoreReviewedState(directory, shown);
     return verdict;
