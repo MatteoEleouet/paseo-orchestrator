@@ -458,6 +458,8 @@ describe("careful workflow", () => {
 
   it("keeps the careful workflow's id for itself", () => {
     assert.equal(presetIdFor("careful", new Set()), "careful-2");
+    assert.equal(presetIdFor("Express", new Set()), "express-2");
+    assert.equal(presetIdFor("One at a time", new Set()), "one-at-a-time-2");
   });
 });
 

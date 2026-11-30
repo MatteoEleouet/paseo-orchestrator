@@ -211,8 +211,27 @@ export const CAREFUL_WORKFLOW: WorkflowPreset = {
   workflow: { planReview: true, finalReview: true },
 };
 
+/** Launch and leave: the plan starts at once, the whole change is reviewed, then a pull request opens. */
+export const AUTONOMOUS_WORKFLOW: WorkflowPreset = {
+  ...DEFAULT_WORKFLOW,
+  id: "autonomous",
+  workflow: { autoStart: true, finalReview: true, delivery: "pull_request" },
+};
+
+/** As fast as it gets: the plan starts at once and tasks merge without review. */
+export const EXPRESS_WORKFLOW: WorkflowPreset = { ...DEFAULT_WORKFLOW, id: "express", workflow: { autoStart: true, review: false } };
+
+/** One task at a time, for a repository where parallel work keeps colliding. */
+export const ONE_AT_A_TIME_WORKFLOW: WorkflowPreset = { ...DEFAULT_WORKFLOW, id: "one-at-a-time", workflow: { parallel: 1 } };
+
 /** The workflows every user has, before the ones they saved; their names come from the app's language. */
-export const BUILT_IN_WORKFLOWS: readonly WorkflowPreset[] = [DEFAULT_WORKFLOW, CAREFUL_WORKFLOW];
+export const BUILT_IN_WORKFLOWS: readonly WorkflowPreset[] = [
+  DEFAULT_WORKFLOW,
+  CAREFUL_WORKFLOW,
+  AUTONOMOUS_WORKFLOW,
+  EXPRESS_WORKFLOW,
+  ONE_AT_A_TIME_WORKFLOW,
+];
 
 /** A preset id from a name people typed, unique among the ones taken. */
 export function presetIdFor(label: string, taken: ReadonlySet<string>): string {

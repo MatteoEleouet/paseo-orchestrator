@@ -49,6 +49,24 @@ export function statusColor(theme: PluginTheme, status: RunStatus | TaskStatus, 
   }
 }
 
+/** A built-in workflow's name and what it does, in the app's language; undefined for one the user saved. */
+export function builtInWorkflowText(t: Translate, id: string): { name: string; hint: string } | undefined {
+  switch (id) {
+    case "plan-and-delegate":
+      return { name: t("workflow.defaultName"), hint: t("workflow.defaultHint") };
+    case "careful":
+      return { name: t("workflow.carefulName"), hint: t("workflow.carefulHint") };
+    case "autonomous":
+      return { name: t("workflow.autonomousName"), hint: t("workflow.autonomousHint") };
+    case "express":
+      return { name: t("workflow.expressName"), hint: t("workflow.expressHint") };
+    case "one-at-a-time":
+      return { name: t("workflow.oneAtATimeName"), hint: t("workflow.oneAtATimeHint") };
+    default:
+      return undefined;
+  }
+}
+
 const DELIVERY_TEXT = {
   manual: { label: "workflow.deliveryManual", hint: "workflow.deliveryManualHint", chip: "workflow.chipDeliveryManual" },
   pull_request: {

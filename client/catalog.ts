@@ -64,8 +64,16 @@ export function useModels(provider: string | null | undefined) {
 /** The reasoning levels a model offers on this host; empty while loading and for a model without levels. */
 export function useThinkingLevels(provider: string | null | undefined, model: string | null | undefined): ThinkingLevel[] {
   const models = useModels(provider);
-  return (model && findModel(models.data ?? [], model)?.thinkingOptions) || [];
+  const { t } = useText();
+  const levels = (model && findModel(models.data ?? [], model)?.thinkingOptions) || [];
+  // Providers name their levels in English; the common ones read in the app's language.
+  return levels.map((level) => {
+    const known = KNOWN_LEVELS.find((id) => id === level.id.toLowerCase());
+    return known ? { ...level, label: t(`level.${known}`) } : level;
+  });
 }
+
+const KNOWN_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "auto"] as const;
 
 /** Options of a reasoning picker; the empty value keeps the profile's own level. */
 export function useThinkingChoices(levels: ThinkingLevel[], profileLevel: string | undefined): { value: string; label: string }[] {
