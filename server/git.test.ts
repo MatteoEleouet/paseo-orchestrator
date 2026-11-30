@@ -16,6 +16,7 @@ import {
   reviewedState,
   stagedChanges,
   treeChanges,
+  uncommitSince,
 } from "./git";
 
 const roots: string[] = [];
@@ -279,6 +280,23 @@ describe("treeChanges", () => {
     assert.doesNotMatch(diff, /app\.txt|late\.txt/);
     assert.match(stat, /2 files changed/);
     assert.equal((await treeChanges(dir, now.tree, now.tree)).diff, "");
+  });
+});
+
+describe("uncommitSince", () => {
+  it("takes a fixer's own commits off the branch and keeps all its changes staged, unreviewed", async () => {
+    const { dir } = await taskUnderReview();
+    git(dir, "commit", "--quiet", "-m", "reviewed");
+    const before = git(dir, "rev-parse", "HEAD");
+    await writeFile(join(dir, "fix.txt"), "committed by the fixer\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "--quiet", "-m", "fixer commit");
+    await writeFile(join(dir, "other.txt"), "left uncommitted\n");
+    assert.match((await stagedChanges(dir, before)).stat, /2 files changed/);
+
+    await uncommitSince(dir, before);
+    assert.equal(git(dir, "rev-parse", "HEAD"), before);
+    assert.deepEqual(git(dir, "diff", "--cached", "--name-only").split(/\r?\n/), ["fix.txt", "other.txt"]);
   });
 });
 

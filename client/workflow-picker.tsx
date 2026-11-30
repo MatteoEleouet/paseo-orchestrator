@@ -2,7 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { TextInput } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Text, View } from "react-native";
-import { DEFAULT_WORKFLOW_ID, sameLabel, type WorkflowPreset } from "../shared/settings";
+import { CAREFUL_WORKFLOW, DEFAULT_WORKFLOW_ID, sameLabel, type WorkflowPreset } from "../shared/settings";
 import { useText } from "./i18n";
 import { Button, ChoiceChip } from "./kit";
 
@@ -31,10 +31,14 @@ export function WorkflowPicker({
   const { t } = useText();
   const [name, setName] = useState("");
   const label = name.trim();
-  const nameOf = (preset: WorkflowPreset) => (preset.id === DEFAULT_WORKFLOW_ID ? t("workflow.defaultName") : preset.label);
-  const replaces = presets.some((preset) => preset.id !== DEFAULT_WORKFLOW_ID && sameLabel(preset.label, label));
-  // The default follows the settings: a saved workflow cannot take its name.
-  const savable = label !== "" && !saving && !sameLabel(label, t("workflow.defaultName"));
+  const builtIn = new Map<string, { name: string; hint: string }>([
+    [DEFAULT_WORKFLOW_ID, { name: t("workflow.defaultName"), hint: t("workflow.defaultHint") }],
+    [CAREFUL_WORKFLOW.id, { name: t("workflow.carefulName"), hint: t("workflow.carefulHint") }],
+  ]);
+  const nameOf = (preset: WorkflowPreset) => builtIn.get(preset.id)?.name ?? preset.label;
+  const replaces = presets.some((preset) => !builtIn.has(preset.id) && sameLabel(preset.label, label));
+  // A built-in workflow keeps its name: a saved one cannot take it.
+  const savable = label !== "" && !saving && ![...builtIn.values()].some((entry) => sameLabel(label, entry.name));
   const submit = () => {
     if (!savable) return;
     onSave(label);
@@ -67,7 +71,7 @@ export function WorkflowPicker({
         ))}
       </View>
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-        {current === DEFAULT_WORKFLOW_ID ? t("workflow.defaultHint") : t("workflow.presetHint")}
+        {builtIn.get(current)?.hint ?? t("workflow.presetHint")}
       </Text>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <TextInput

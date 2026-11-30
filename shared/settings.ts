@@ -117,6 +117,12 @@ export const WorkflowSchema = z.object({
   fixRounds: FixRoundsSchema,
   freshReviewer: z.boolean(),
   delivery: DeliverySchema,
+  /** Each task is reviewed before it merges. Off, a task merges once it changed something, unreviewed. */
+  review: z.boolean(),
+  /** A reviewer checks the plan before any code, and the planner corrects it once if asked. More tokens. */
+  planReview: z.boolean(),
+  /** A reviewer judges the whole change once every task merged, before delivery. More tokens. */
+  finalReview: z.boolean(),
 });
 export type Workflow = z.infer<typeof WorkflowSchema>;
 export const WorkflowOverridesSchema = WorkflowSchema.partial();
@@ -124,8 +130,8 @@ export type WorkflowOverrides = z.infer<typeof WorkflowOverridesSchema>;
 
 /** The workflow of the settings, with a conversation's own options on top. */
 export function workflowOf(settings: OrchestratorSettings, overrides: WorkflowOverrides = {}): Workflow {
-  const { autoStart, parallel, fixRounds, freshReviewer, delivery } = settings;
-  return { autoStart, parallel, fixRounds, freshReviewer, delivery, ...overrides };
+  const { autoStart, parallel, fixRounds, freshReviewer, delivery, review, planReview, finalReview } = settings;
+  return { autoStart, parallel, fixRounds, freshReviewer, delivery, review, planReview, finalReview, ...overrides };
 }
 
 /**
@@ -206,6 +212,16 @@ export function sameLabel(a: string, b: string): boolean {
   return a.trim().toLocaleLowerCase() === b.trim().toLocaleLowerCase();
 }
 
+/** The careful workflow: the default one, with the plan reviewed before any code and the whole change after. */
+export const CAREFUL_WORKFLOW: WorkflowPreset = {
+  ...DEFAULT_WORKFLOW,
+  id: "careful",
+  workflow: { planReview: true, finalReview: true },
+};
+
+/** The workflows every user has, before the ones they saved; their names come from the app's language. */
+export const BUILT_IN_WORKFLOWS: readonly WorkflowPreset[] = [DEFAULT_WORKFLOW, CAREFUL_WORKFLOW];
+
 /** A preset id from a name people typed, unique among the ones taken. */
 export function presetIdFor(label: string, taken: ReadonlySet<string>): string {
   const base =
@@ -215,7 +231,8 @@ export function presetIdFor(label: string, taken: ReadonlySet<string>): string {
       .replace(/^-+|-+$/g, "")
       .slice(0, 40) || "workflow";
   let id = base;
-  for (let count = 2; taken.has(id) || id === DEFAULT_WORKFLOW_ID; count += 1) id = `${base}-${count}`;
+  const reserved = (candidate: string) => taken.has(candidate) || BUILT_IN_WORKFLOWS.some((preset) => preset.id === candidate);
+  for (let count = 2; reserved(id); count += 1) id = `${base}-${count}`;
   return id;
 }
 
@@ -291,6 +308,9 @@ export const orchestratorSettings = defineSettings({
     autoStart: z.boolean().default(false),
     /** What a run that finished with every task merged does with its integration branch. */
     delivery: DeliverySchema.default("manual"),
+    review: z.boolean().default(true),
+    planReview: z.boolean().default(false),
+    finalReview: z.boolean().default(false),
     /**
      * Workflows the user saved under a name, offered in the composer's Workflow dialog. One a later version can
      * no longer read is dropped, rather than make every setting unreadable.
@@ -317,6 +337,9 @@ export const RepoConfigSchema = z.object({
   parallel: ParallelSchema.optional(),
   fixRounds: FixRoundsSchema.optional(),
   freshReviewer: z.boolean().optional(),
+  review: z.boolean().optional(),
+  planReview: z.boolean().optional(),
+  finalReview: z.boolean().optional(),
   // No `autoStart` nor `delivery`: whether a plan waits for approval and whether a run pushes or merges are the
   // user's own choice, which a repository someone cloned must not turn on.
   timeoutMinutes: TimeoutsSchema.partial().optional(),
@@ -347,6 +370,9 @@ export function withRepoConfig(host: OrchestratorSettings, repo: RepoConfig): Or
     parallel: repo.parallel ?? host.parallel,
     fixRounds: repo.fixRounds ?? host.fixRounds,
     freshReviewer: repo.freshReviewer ?? host.freshReviewer,
+    review: repo.review ?? host.review,
+    planReview: repo.planReview ?? host.planReview,
+    finalReview: repo.finalReview ?? host.finalReview,
     autoStart: host.autoStart,
     delivery: host.delivery,
     workflows: host.workflows,

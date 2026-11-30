@@ -29,6 +29,7 @@ const en = {
   stepFailed: (step: string, reason: string) => `${step}: ${reason}`,
   implementation: () => "Implementation",
   fix: () => "Fix",
+  finalFix: () => "Final fixes",
   answer: () => "Answer",
   correctedAnswer: () => "Corrected answer",
   unusableAnswer: (reason: string) => `Unusable answer after a correction: ${reason}`,
@@ -91,6 +92,16 @@ const en = {
   taskTitle: (title: string) => `Task · ${title}`,
   implementationTitle: (taskId: string) => `${taskId} · implementation`,
   reviewTitle: (taskId: string, round: number) => `${taskId} · review ${round}`,
+  planReviewTitle: () => "Plan review",
+  finalReviewTitle: () => "Final review",
+  finalFixTitle: () => "Final fixes",
+  planNotRevised: () => "the planner sent no corrected plan",
+  finalReviewNoBase: () => "this run started before the final review existed",
+  notePlanRevised: (count: number) => `The plan was corrected after its review: ${count} task(s).`,
+  notePlanReviewFailed: (reason: string) => `The plan's review did not complete (${reason}): the run goes on with the plan as it was.`,
+  noteFinalRemaining: () =>
+    "The final review still has blocking findings after one fix round: its fixes are left uncommitted in the integration worktree, and nothing was delivered. Decide from this card.",
+  noteFinalReviewFailed: (reason: string) => `The final review did not complete (${reason}).`,
 };
 
 export type ServerText = typeof en;
@@ -118,6 +129,7 @@ const fr: ServerText = {
   stepFailed: (step, reason) => `${step} : ${reason}`,
   implementation: () => "Implémentation",
   fix: () => "Correction",
+  finalFix: () => "Corrections finales",
   answer: () => "Réponse",
   correctedAnswer: () => "Réponse corrigée",
   unusableAnswer: (reason) => `Réponse inexploitable après correction : ${reason}`,
@@ -178,6 +190,16 @@ const fr: ServerText = {
   taskTitle: (title) => `Tâche · ${title}`,
   implementationTitle: (taskId) => `${taskId} · implémentation`,
   reviewTitle: (taskId, round) => `${taskId} · relecture ${round}`,
+  planReviewTitle: () => "Revue du plan",
+  finalReviewTitle: () => "Relecture finale",
+  finalFixTitle: () => "Corrections finales",
+  planNotRevised: () => "le planificateur n'a pas envoyé de plan corrigé",
+  finalReviewNoBase: () => "cette exécution a commencé avant que la relecture finale existe",
+  notePlanRevised: (count) => `Le plan a été corrigé après sa revue : ${count} tâche(s).`,
+  notePlanReviewFailed: (reason) => `La revue du plan n'a pas abouti (${reason}) : l'exécution continue avec le plan tel quel.`,
+  noteFinalRemaining: () =>
+    "La relecture finale a encore des remarques bloquantes après un tour de correction : ses corrections restent non commitées dans la worktree d'intégration, et rien n'a été livré. Décide depuis cette carte.",
+  noteFinalReviewFailed: (reason) => `La relecture finale n'a pas abouti (${reason}).`,
 };
 
 export const SERVER_TEXT: Record<Locale, ServerText> = { en, fr };

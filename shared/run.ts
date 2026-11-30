@@ -58,6 +58,20 @@ export const TaskStateSchema = z.object({
 });
 export type TaskState = z.infer<typeof TaskStateSchema>;
 
+/** A review of the whole run: the plan before any code, or the whole change at the end. */
+export const CheckSchema = z.object({
+  status: z.enum(["running", "passed", "revised", "fixed", "remaining", "failed"]),
+  findings: z.array(FindingSchema).default([]),
+});
+export type Check = z.infer<typeof CheckSchema>;
+
+/** A run's workflow as stored: runs saved before an option existed read it as off. */
+const StoredWorkflowSchema = WorkflowSchema.extend({
+  review: z.boolean().default(true),
+  planReview: z.boolean().default(false),
+  finalReview: z.boolean().default(false),
+});
+
 export const RunSchema = z.object({
   id: z.string(),
   workspaceId: z.string(),
@@ -78,11 +92,23 @@ export const RunSchema = z.object({
   /** Profiles frozen when the run started, so a plan approved later runs with the same roles. */
   roles: z.object({ planner: RoleProfileSchema, implementer: RoleProfileSchema, reviewer: RoleProfileSchema }),
   /** The step options, frozen with the roles; absent on runs started before the workflow had them. */
-  workflow: WorkflowSchema.optional(),
+  workflow: StoredWorkflowSchema.optional(),
   plannerAgentId: z.string().nullable(),
   plan: PlanSchema.nullable(),
   baseRef: z.string(),
-  integration: z.object({ workspaceId: z.string(), branch: z.string(), directory: z.string() }).nullable(),
+  integration: z
+    .object({
+      workspaceId: z.string(),
+      branch: z.string(),
+      directory: z.string(),
+      /** The commit the branch started from: the final review judges everything after it. */
+      base: z.string().optional(),
+    })
+    .nullable(),
+  /** The plan's review before any code, when the workflow asks for it. */
+  planReview: CheckSchema.nullable().default(null),
+  /** The whole change's review once every task merged, when the workflow asks for it. */
+  finalReview: CheckSchema.nullable().default(null),
   tasks: z.array(TaskStateSchema),
   error: z.string().nullable(),
   notes: z.array(z.string()),
@@ -248,7 +274,7 @@ export const RunCardSchema = z.object({
   status: RunStatusSchema,
   roles: z.object({ planner: z.string(), implementer: z.string(), reviewer: z.string() }),
   /** Absent on cards written before runs had a workflow. */
-  workflow: WorkflowSchema.optional(),
+  workflow: StoredWorkflowSchema.optional(),
   goal: z.string().nullable(),
   tasks: z.array(
     z.object({ id: z.string(), title: z.string(), status: TaskStatusSchema, round: z.number(), waitingPermission: z.boolean() }),
@@ -263,6 +289,8 @@ export const RunCardSchema = z.object({
   error: z.string().nullable(),
   /** What the run tells its user, such as a plan held back or a delivery that failed; absent on older cards. */
   notes: z.array(z.string()).optional(),
+  /** Where the plan's review and the final review stand; absent when the workflow has none. */
+  checks: z.object({ plan: CheckSchema.shape.status.optional(), final: CheckSchema.shape.status.optional() }).optional(),
 });
 export type RunCard = z.infer<typeof RunCardSchema>;
 export const RUN_CARD_KIND = "orchestrator-run";
@@ -290,6 +318,7 @@ export function toRunCard(run: Run): RunCard {
     remote: run.remote,
     error: run.error?.slice(0, 2_000) ?? null,
     notes: run.notes.slice(-5).map((note) => note.slice(0, 500)),
+    checks: { plan: run.planReview?.status, final: run.finalReview?.status },
   };
 }
 

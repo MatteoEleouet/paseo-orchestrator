@@ -22,6 +22,8 @@ import {
 import {
   COMPOSER_TEAM_KEY,
   applyPreset,
+  BUILT_IN_WORKFLOWS,
+  CAREFUL_WORKFLOW,
   composerTeamOf,
   DEFAULT_WORKFLOW,
   holdsPreset,
@@ -154,8 +156,11 @@ export function WorkflowButton({ theme, layout }: PluginComposerItemProps) {
   const workflow = workflowOf(settings.values, team.workflow);
   const steps = workflowSteps(t, workflow);
   const named = settings.values.workflows.find((preset) => preset.id === team.preset);
-  const title = named
-    ? t("workflow.buttonNamed", { name: holdsPreset(named, team, plannerOf(composer)) ? named.label : `${named.label}*`, steps })
+  const careful = team.preset === CAREFUL_WORKFLOW.id ? CAREFUL_WORKFLOW : null;
+  const shown = named ?? careful;
+  const label = named?.label ?? t("workflow.carefulName");
+  const title = shown
+    ? t("workflow.buttonNamed", { name: holdsPreset(shown, team, plannerOf(composer)) ? label : `${label}*`, steps })
     : t("workflow.button", { steps });
   return (
     <>
@@ -225,7 +230,7 @@ function ComposerWorkflowEditor({
 
   // The named workflows: the default one, which follows the settings, then the ones saved under a name.
   const saved = settings.status === "ready" ? settings.values.workflows : [];
-  const presets = [DEFAULT_WORKFLOW, ...saved];
+  const presets = [...BUILT_IN_WORKFLOWS, ...saved];
   const current = presets.find((preset) => preset.id === team.preset) ?? DEFAULT_WORKFLOW;
   // Planner switches run one after the other: a quick second pick must not interleave with the first.
   const switching = useRef<Promise<void>>(Promise.resolve());
@@ -268,9 +273,14 @@ function ComposerWorkflowEditor({
       badge: t("access.read"),
       row: planner,
       options: (
-        <OptionRow {...option("autoStart")} label={t("workflow.autoStart")} hint={t("workflow.autoStartHint")}>
-          <OptionSwitch theme={theme} value={workflow.autoStart} onChange={(value) => set("autoStart", value)} />
-        </OptionRow>
+        <>
+          <OptionRow {...option("autoStart")} label={t("workflow.autoStart")} hint={t("workflow.autoStartHint")}>
+            <OptionSwitch theme={theme} value={workflow.autoStart} onChange={(value) => set("autoStart", value)} />
+          </OptionRow>
+          <OptionRow {...option("planReview")} label={t("workflow.planReview")} hint={t("workflow.planReviewHint")}>
+            <OptionSwitch theme={theme} value={workflow.planReview} onChange={(value) => set("planReview", value)} />
+          </OptionRow>
+        </>
       ),
     },
     {
@@ -302,6 +312,9 @@ function ComposerWorkflowEditor({
       row: reviewer,
       options: (
         <>
+          <OptionRow {...option("review")} label={t("workflow.reviewTasks")} hint={workflow.review ? undefined : t("workflow.reviewOffHint")}>
+            <OptionSwitch theme={theme} value={workflow.review} onChange={(value) => set("review", value)} />
+          </OptionRow>
           <OptionRow {...option("fixRounds")} label={t("workflow.fixRounds")} hint={t("workflow.fixRoundsHint")}>
             <Stepper
               theme={theme}
@@ -314,6 +327,9 @@ function ComposerWorkflowEditor({
           </OptionRow>
           <OptionRow {...option("freshReviewer")} label={t("workflow.freshReviewer")} hint={t("workflow.freshReviewerHint")}>
             <OptionSwitch theme={theme} value={workflow.freshReviewer} onChange={(value) => set("freshReviewer", value)} />
+          </OptionRow>
+          <OptionRow {...option("finalReview")} label={t("workflow.finalReview")} hint={t("workflow.finalReviewHint")}>
+            <OptionSwitch theme={theme} value={workflow.finalReview} onChange={(value) => set("finalReview", value)} />
           </OptionRow>
         </>
       ),
