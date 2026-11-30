@@ -6,7 +6,7 @@ Un plugin [Paseo](https://paseo.sh) qui transforme une demande en changement rel
 
 Chaque rôle prend le modèle que tu choisis, avec son niveau de réflexion : Claude Opus ou Sonnet, Gemini, Codex, n'importe quel modèle OpenCode, Mistral Vibe… L'orchestration est du code qui tourne dans le daemon Paseo, pas un modèle à qui l'on demande de suivre des étapes : le plan est validé, les tâches partent selon leurs dépendances, la relecture et la fusion sont imposées.
 
-![La fenêtre Équipe : le modèle, l'effort et le mode de chaque rôle](assets/team-dialog.fr.png)
+![Le dialogue Workflow : chaque étape dans l'ordre, avec le modèle, l'effort et le mode de son rôle, et ses options](assets/workflow-dialog.fr.png)
 
 ## Ce que le plugin ajoute
 

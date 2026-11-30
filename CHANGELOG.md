@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - **No model picked for you.** A new install has no profile and no team: the planner is the composer's model, and the implementer and the reviewer take the planner's until you pick another. Settings saved by earlier versions keep the profiles and team they had.
 - **Any provider can review.** Only the planner needs a read-only mode, since it works in your checkout; a reviewer without one runs in the mode it has, its changes undone before the merge.
