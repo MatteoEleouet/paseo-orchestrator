@@ -2,7 +2,7 @@ import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 import { LocaleSchema } from "./locale";
 import { PlanSchema } from "./plan";
-import { PerRoleSchema, ProfileSchema, RoleChoiceSchema, RoleProfileSchema, type Profile } from "./settings";
+import { PerRoleSchema, ProfileSchema, RoleChoiceSchema, RoleProfileSchema, WorkflowSchema, type Profile } from "./settings";
 import { RunUsageSchema } from "./usage";
 import { FindingSchema, VerdictSchema } from "./verdict";
 
@@ -77,6 +77,8 @@ export const RunSchema = z.object({
   status: RunStatusSchema,
   /** Profiles frozen when the run started, so a plan approved later runs with the same roles. */
   roles: z.object({ planner: RoleProfileSchema, implementer: RoleProfileSchema, reviewer: RoleProfileSchema }),
+  /** The step options, frozen with the roles; absent on runs started before the workflow had them. */
+  workflow: WorkflowSchema.optional(),
   plannerAgentId: z.string().nullable(),
   plan: PlanSchema.nullable(),
   baseRef: z.string(),
@@ -245,6 +247,8 @@ export const RunCardSchema = z.object({
   request: z.string(),
   status: RunStatusSchema,
   roles: z.object({ planner: z.string(), implementer: z.string(), reviewer: z.string() }),
+  /** Absent on cards written before runs had a workflow. */
+  workflow: WorkflowSchema.optional(),
   goal: z.string().nullable(),
   tasks: z.array(
     z.object({ id: z.string(), title: z.string(), status: TaskStatusSchema, round: z.number(), waitingPermission: z.boolean() }),
@@ -274,6 +278,7 @@ export function toRunCard(run: Run): RunCard {
       implementer: roleLabel(run.roles.implementer),
       reviewer: roleLabel(run.roles.reviewer),
     },
+    workflow: run.workflow,
     goal: run.plan?.goal.slice(0, 1_000) ?? null,
     tasks: run.tasks.map(({ id, title, status, round, waitingPermission }) => ({ id, title, status, round, waitingPermission })),
     integrationBranch: run.integration?.branch ?? null,

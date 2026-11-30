@@ -3,10 +3,12 @@ import { type PluginSurfaceProps, useSettings } from "@getpaseo/plugin/client";
 import { SettingsAction, SettingsCard, SettingsSection, SettingsSelect, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { Text, View } from "react-native";
 import {
+  DELIVERIES,
   MAX_FIX_ROUNDS,
   MAX_PARALLEL,
   orchestratorSettings,
   REPO_CONFIG_PATH,
+  type Delivery,
   type OrchestratorSettings,
   type Profile,
   type Role,
@@ -14,6 +16,7 @@ import {
 } from "../shared/settings";
 import { useModelCatalog } from "./catalog";
 import { useText, type Translate } from "./i18n";
+import { deliveryLabel } from "./presentation";
 import { ProfileForm } from "./profile-form";
 import { useRoleRows } from "./role-row";
 import { TeamEditor } from "./team-editor";
@@ -79,6 +82,18 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
             hint={t("settings.freshReviewerHint")}
             value={values.freshReviewer}
             onValueChange={(freshReviewer) => save({ ...values, freshReviewer })}
+          />
+          <SettingsSwitch
+            label={t("settings.autoStart")}
+            hint={t("settings.autoStartHint")}
+            value={values.autoStart}
+            onValueChange={(autoStart) => save({ ...values, autoStart })}
+          />
+          <SettingsSelect
+            label={t("settings.delivery")}
+            value={values.delivery}
+            options={DELIVERIES.map((delivery) => ({ label: deliveryLabel(t, delivery), value: delivery }))}
+            onValueChange={(delivery) => save({ ...values, delivery: delivery as Delivery })}
           />
           <NumberSelect
             label={t("settings.planTimeout")}

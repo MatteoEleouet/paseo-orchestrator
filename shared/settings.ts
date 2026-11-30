@@ -93,6 +93,40 @@ export const RoleChoiceSchema = z.object({
 });
 export type RoleChoice = z.infer<typeof RoleChoiceSchema>;
 
+/** At most this many tasks run at once, and this many correction rounds follow a review. */
+export const MAX_PARALLEL = 8;
+export const MAX_FIX_ROUNDS = 5;
+
+const ParallelSchema = z.number().int().min(1).max(MAX_PARALLEL);
+const FixRoundsSchema = z.number().int().min(0).max(MAX_FIX_ROUNDS);
+
+/**
+ * What a finished run does with its integration branch: nothing until the user picks on the run card, open a
+ * pull request, or merge it into the branch the run started from.
+ */
+export const DELIVERIES = ["manual", "pull_request", "merge"] as const;
+export const DeliverySchema = z.enum(DELIVERIES);
+export type Delivery = z.infer<typeof DeliverySchema>;
+
+/** The options of a run's steps, beside the model of each role. None adds an agent. */
+export const WorkflowSchema = z.object({
+  /** A plan the composer's planner proposes starts at once, without waiting for approval. */
+  autoStart: z.boolean(),
+  parallel: ParallelSchema,
+  fixRounds: FixRoundsSchema,
+  freshReviewer: z.boolean(),
+  delivery: DeliverySchema,
+});
+export type Workflow = z.infer<typeof WorkflowSchema>;
+export const WorkflowOverridesSchema = WorkflowSchema.partial();
+export type WorkflowOverrides = z.infer<typeof WorkflowOverridesSchema>;
+
+/** The workflow of the settings, with a conversation's own options on top. */
+export function workflowOf(settings: OrchestratorSettings, overrides: WorkflowOverrides = {}): Workflow {
+  const { autoStart, parallel, fixRounds, freshReviewer, delivery } = settings;
+  return { autoStart, parallel, fixRounds, freshReviewer, delivery, ...overrides };
+}
+
 /**
  * Agent metadata key the composer's orchestration controls write. The agent it sits on becomes the planner:
  * its own model and reasoning are the ones picked in the composer, the team below does the work.
@@ -103,6 +137,11 @@ export const ComposerTeamSchema = z.object({
   /** Null follows the team of the repository (`.agents/orchestrator.json`) or of the plugin settings. */
   implementer: RoleChoiceSchema.nullable().default(null),
   reviewer: RoleChoiceSchema.nullable().default(null),
+  /**
+   * The workflow options this conversation sets; an absent one follows the repository or the plugin settings.
+   * Unreadable options fall back to those, rather than turn the whole orchestration off.
+   */
+  workflow: WorkflowOverridesSchema.catch({}).default({}),
   /** The composer's mode before orchestration made it read-only, given back when it is turned off. */
   previousMode: z.string().nullable().default(null),
   /** The app's language when orchestration was turned on; the run speaks it. */
@@ -115,12 +154,6 @@ export function composerTeamOf(metadata: Readonly<Record<string, unknown>> | nul
   return ComposerTeamSchema.safeParse(metadata?.[COMPOSER_TEAM_KEY]).data ?? null;
 }
 
-/** At most this many tasks run at once, and this many correction rounds follow a review. */
-export const MAX_PARALLEL = 8;
-export const MAX_FIX_ROUNDS = 5;
-
-const ParallelSchema = z.number().int().min(1).max(MAX_PARALLEL);
-const FixRoundsSchema = z.number().int().min(0).max(MAX_FIX_ROUNDS);
 const TimeoutsSchema = z.object({
   plan: z.number().int().min(1).max(120).default(15),
   implement: z.number().int().min(1).max(240).default(30),
@@ -160,6 +193,10 @@ export const orchestratorSettings = defineSettings({
      * the provider reuses the conversation it has already read (prompt cache).
      */
     freshReviewer: z.boolean().default(false),
+    /** A plan proposed from the composer starts without waiting for approval. */
+    autoStart: z.boolean().default(false),
+    /** What a run that finished with every task merged does with its integration branch. */
+    delivery: DeliverySchema.default("manual"),
     timeoutMinutes: TimeoutsSchema.prefault({}),
   }),
 });
@@ -178,6 +215,8 @@ export const RepoConfigSchema = z.object({
   parallel: ParallelSchema.optional(),
   fixRounds: FixRoundsSchema.optional(),
   freshReviewer: z.boolean().optional(),
+  autoStart: z.boolean().optional(),
+  delivery: DeliverySchema.optional(),
   timeoutMinutes: TimeoutsSchema.partial().optional(),
 });
 export type RepoConfig = z.infer<typeof RepoConfigSchema>;
@@ -206,6 +245,8 @@ export function withRepoConfig(host: OrchestratorSettings, repo: RepoConfig): Or
     parallel: repo.parallel ?? host.parallel,
     fixRounds: repo.fixRounds ?? host.fixRounds,
     freshReviewer: repo.freshReviewer ?? host.freshReviewer,
+    autoStart: repo.autoStart ?? host.autoStart,
+    delivery: repo.delivery ?? host.delivery,
     timeoutMinutes: { ...host.timeoutMinutes, ...repo.timeoutMinutes },
   };
 }

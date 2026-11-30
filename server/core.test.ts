@@ -12,6 +12,7 @@ import {
   RepoConfigSchema,
   resolveProfile,
   withRepoConfig,
+  workflowOf,
   type OrchestratorSettings,
   type Profile,
 } from "../shared/settings";
@@ -321,6 +322,28 @@ describe("withRepoConfig", () => {
   });
 });
 
+describe("workflowOf", () => {
+  it("takes the settings' options, a repository's on top, and a conversation's last", () => {
+    const host = hostSettings({ parallel: 4, delivery: "pull_request" });
+    assert.deepEqual(workflowOf(host), { autoStart: false, parallel: 4, fixRounds: 2, freshReviewer: false, delivery: "pull_request" });
+    const repo = withRepoConfig(host, RepoConfigSchema.parse({ autoStart: true, delivery: "merge" }));
+    assert.deepEqual(workflowOf(repo), { autoStart: true, parallel: 4, fixRounds: 2, freshReviewer: false, delivery: "merge" });
+    const team = composerTeamOf({ "orchestrator.team": { workflow: { fixRounds: 0, delivery: "manual" } } });
+    assert.deepEqual(workflowOf(repo, team?.workflow), {
+      autoStart: true,
+      parallel: 4,
+      fixRounds: 0,
+      freshReviewer: false,
+      delivery: "manual",
+    });
+  });
+
+  it("falls back to the defaults on unreadable conversation options, and keeps orchestrating", () => {
+    assert.deepEqual(composerTeamOf({ "orchestrator.team": { workflow: { parallel: 99 } } })?.workflow, {});
+    assert.deepEqual(composerTeamOf({ "orchestrator.team": { workflow: { delivery: "deploy" } } })?.workflow, {});
+  });
+});
+
 describe("model references", () => {
   it("splits provider and model at the first slash, the model keeping its own", () => {
     assert.deepEqual(parseModelRef("opencode/opencode/hy4-flash-free"), { provider: "opencode", model: "opencode/hy4-flash-free" });
@@ -426,13 +449,20 @@ describe("composerTeamOf", () => {
     assert.deepEqual(team, {
       implementer: { profile: "glm", thinking: null, mode: null },
       reviewer: { profile: "hy4", thinking: "max", mode: null },
+      workflow: {},
       previousMode: null,
       locale: "en",
     });
   });
 
   it("leaves a role nobody picked to the default team", () => {
-    assert.deepEqual(composerTeamOf({ "orchestrator.team": {} }), { implementer: null, reviewer: null, previousMode: null, locale: "en" });
+    assert.deepEqual(composerTeamOf({ "orchestrator.team": {} }), {
+      implementer: null,
+      reviewer: null,
+      workflow: {},
+      previousMode: null,
+      locale: "en",
+    });
   });
 
   it("ignores agents without a composer team", () => {

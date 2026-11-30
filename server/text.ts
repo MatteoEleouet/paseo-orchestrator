@@ -74,6 +74,8 @@ const en = {
   pullRequestTasks: () => "Tasks",
   pullRequestAcceptance: () => "Acceptance criteria",
   noteRepoTeam: (path: string) => `Team read from ${path}.`,
+  autoStartFailed: (reason: string) => `The plan could not start on its own: ${reason} Start it from this card.`,
+  deliveryFailed: (reason: string) => `The automatic delivery failed: ${reason} Ship the run from this card.`,
   noteDirty: () => "Uncommitted changes in the workspace are not included: the run starts from the last commit.",
   planTitle: (request: string) => `Plan · ${request}`,
   integrationTitle: (request: string) => `Integration · ${request}`,
@@ -150,6 +152,8 @@ const fr: ServerText = {
   pullRequestTasks: () => "Tâches",
   pullRequestAcceptance: () => "Critères d'acceptation",
   noteRepoTeam: (path) => `Équipe lue dans ${path}.`,
+  autoStartFailed: (reason) => `Le plan n'a pas pu démarrer seul : ${reason} Lance-le depuis cette carte.`,
+  deliveryFailed: (reason) => `La livraison automatique a échoué : ${reason} Livre l'exécution depuis cette carte.`,
   noteDirty: () =>
     "Les changements non commités de l'espace de travail ne sont pas inclus : l'exécution part du dernier commit.",
   planTitle: (request) => `Plan · ${request}`,

@@ -94,6 +94,7 @@ export function RunView({
           implementer: roleLabel(run.roles.implementer),
           reviewer: roleLabel(run.roles.reviewer),
         }}
+        workflow={run.workflow}
       />
       {run.plannerAgentId ? (
         <View style={styles.wrap}>

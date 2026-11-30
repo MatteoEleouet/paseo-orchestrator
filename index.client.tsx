@@ -6,7 +6,7 @@ import {
   CompactReviewerMode,
   CompactReviewerSelect,
   CompactReviewerThinking,
-  TeamButton,
+  WorkflowButton,
   OrchestrateToggle,
 } from "./client/composer-controls";
 import { RunsSidebarItem, RECENT_RUNS_SCREEN, RecentRunsScreen } from "./client/recent-runs";
@@ -33,7 +33,7 @@ export default function contribute(client: PluginClientContext) {
   // In the composer: the model and reasoning picked there plan; "Team" opens the whole team.
   // Phones get one picker per setting instead, since a dialog cannot open from the overflow sheet.
   client.addComposerItem({ id: "orchestrate", Component: OrchestrateToggle });
-  client.addComposerItem({ id: "team", Component: TeamButton });
+  client.addComposerItem({ id: "team", Component: WorkflowButton });
   client.addComposerItem({ id: "implementer", Component: CompactImplementerSelect });
   client.addComposerItem({ id: "implementer-thinking", Component: CompactImplementerThinking });
   client.addComposerItem({ id: "implementer-mode", Component: CompactImplementerMode });

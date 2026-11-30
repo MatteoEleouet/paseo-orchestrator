@@ -10,7 +10,7 @@ Chaque rôle prend le modèle que tu choisis, avec son niveau de réflexion : Cl
 
 ## Ce que le plugin ajoute
 
-- **Orchestrer depuis le composer.** Active **Orchestrer** à côté du choix de modèle : le modèle et la réflexion choisis deviennent le planificateur, passé en lecture seule. **Équipe** ouvre les trois rôles : pour chacun, un menu de tous les modèles enregistrés dans Paseo, avec recherche, un curseur d'effort, et pour l'implémenteur son mode.
+- **Orchestrer depuis le composer.** Active **Orchestrer** à côté du choix de modèle : le modèle et la réflexion choisis deviennent le planificateur, passé en lecture seule. **Workflow** ouvre les étapes dans l'ordre, dans un dialogue large : plan, implémentation, relecture, livraison. Chaque rôle a un menu de tous les modèles enregistrés dans Paseo, avec recherche, un curseur d'effort et son mode ; chaque étape a ses options (lancer sans validation, tâches en même temps, tours de correction, relecteur neuf à chaque tour, que faire une fois toutes les tâches fusionnées). Le bouton résume le workflow d'un coup d'œil, par exemple `Plan → Code → Relecture → PR`, et la carte de l'exécution montre le modèle et les options de chaque étape.
 - **Des plans que tu valides.** Le planificateur peut d'abord poser des questions, puis propose un plan affiché dans une carte. **Lancer l'implémentation** l'exécute ; répondre au planificateur produit un nouveau plan qui remplace celui en attente.
 - **Tâches en parallèle, relecture neuve.** Les tâches prêtes tournent en même temps, chacune dans son worktree. Chaque tâche finie passe chez un nouveau relecteur en lecture seule qui ne voit que le diff et la tâche ; les constats bloquants repartent chez l'implémenteur, pour un nombre limité de tours.
 - **Relancer et livrer.** Une exécution arrêtée relance ses tâches inachevées d'un geste. Une exécution terminée ouvre une pull request ou fusionne dans la branche d'où elle est partie, depuis sa carte.
@@ -78,11 +78,13 @@ Un dépôt peut commiter sa propre équipe dans `.agents/orchestrator.json`. Ell
   "parallel": 2,
   "fixRounds": 1,
   "freshReviewer": false,
+  "autoStart": false,
+  "delivery": "pull_request",
   "timeoutMinutes": { "review": 10 }
 }
 ```
 
-Un mode est l'un des modes du fournisseur du rôle, ou `@full` pour l'accès complet, quel que soit le fournisseur du rôle.
+Un mode est l'un des modes du fournisseur du rôle, ou `@full` pour l'accès complet, quel que soit le fournisseur du rôle. `autoStart` lance un plan proposé depuis le composer sans attendre la validation ; `delivery` vaut `manual` (la carte de l'exécution propose les deux), `pull_request` ou `merge`.
 
 ## Données
 

@@ -1,5 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { RunStatus, TaskStatus } from "../shared/run";
+import type { Delivery, Workflow } from "../shared/settings";
 import type { Translate } from "./i18n";
 
 export function taskStatusLabel(t: Translate, task: { status: TaskStatus; round: number; waitingPermission: boolean }): string {
@@ -46,4 +47,45 @@ export function statusColor(theme: PluginTheme, status: RunStatus | TaskStatus, 
     default:
       return theme.colors.accent;
   }
+}
+
+const DELIVERY_TEXT = {
+  manual: { label: "workflow.deliveryManual", hint: "workflow.deliveryManualHint", chip: "workflow.chipDeliveryManual" },
+  pull_request: {
+    label: "workflow.deliveryPullRequest",
+    hint: "workflow.deliveryPullRequestHint",
+    chip: "workflow.chipDeliveryPullRequest",
+  },
+  merge: { label: "workflow.deliveryMerge", hint: "workflow.deliveryMergeHint", chip: "workflow.chipDeliveryMerge" },
+} as const satisfies Record<Delivery, Record<string, string>>;
+
+export function deliveryLabel(t: Translate, delivery: Delivery): string {
+  return t(DELIVERY_TEXT[delivery].label);
+}
+
+export function deliveryHint(t: Translate, delivery: Delivery): string {
+  return t(DELIVERY_TEXT[delivery].hint);
+}
+
+/** The workflow at a glance, as the composer's button reads: "Plan → Code → Review → PR". */
+export function workflowSteps(t: Translate, workflow: Workflow): string {
+  const steps = [
+    t(workflow.autoStart ? "workflow.stepPlanDirect" : "workflow.stepPlan"),
+    t("workflow.stepCode"),
+    t(workflow.freshReviewer ? "workflow.stepFreshReview" : "workflow.stepReview"),
+  ];
+  if (workflow.delivery === "pull_request") steps.push(t("workflow.stepPullRequest"));
+  if (workflow.delivery === "merge") steps.push(t("workflow.stepMerge"));
+  return steps.join(" → ");
+}
+
+/** What each step of a run does, beside the model of its role, as the run card shows it. */
+export function workflowChips(t: Translate, workflow: Workflow): Record<"planner" | "implementer" | "reviewer" | "delivery", string> {
+  const fixes = workflow.fixRounds === 0 ? t("workflow.chipNoFix") : t("workflow.chipFixRounds", { count: workflow.fixRounds });
+  return {
+    planner: t(workflow.autoStart ? "workflow.chipPlanDirect" : "workflow.chipPlanApproval"),
+    implementer: t("workflow.chipParallel", { count: workflow.parallel }),
+    reviewer: `${t(workflow.freshReviewer ? "workflow.chipFreshReviewer" : "workflow.chipSameReviewer")} · ${fixes}`,
+    delivery: t(DELIVERY_TEXT[workflow.delivery].chip),
+  };
 }

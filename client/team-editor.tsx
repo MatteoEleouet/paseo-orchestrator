@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { errorMessage } from "../shared/format";
 import type { ModelOption, ThinkingLevel } from "./catalog";
@@ -48,7 +48,7 @@ export interface TeamRow {
 }
 
 /** Below this width a model name beside the slider gets cut, so the two stack. */
-const SIDE_BY_SIDE_MIN_WIDTH = 620;
+export const SIDE_BY_SIDE_MIN_WIDTH = 620;
 
 /** The whole team on one surface: per role, a model menu and an effort slider over the model's levels. */
 export function TeamEditor({ rows, theme, compact }: { rows: TeamRow[]; theme: PluginTheme; compact: boolean }) {
@@ -89,8 +89,92 @@ function RoleCard({
   menuOpen: boolean;
   onMenuOpen(open: boolean): void;
 }) {
-  const toast = useToast();
   const { t } = useText();
+  return (
+    <StepCard theme={theme} compact={compact} icon={row.icon} title={row.title} hint={row.hint} badge={t(`access.${row.access}`)}>
+      <RoleControls row={row} theme={theme} compact={compact} sideBySide={sideBySide} menuOpen={menuOpen} onMenuOpen={onMenuOpen} />
+    </StepCard>
+  );
+}
+
+/** A card of the team or the workflow: an icon, a title, a one-line hint, an optional badge, then its content. */
+export function StepCard({
+  theme,
+  compact,
+  icon,
+  title,
+  hint,
+  badge,
+  number,
+  children,
+}: {
+  theme: PluginTheme;
+  compact: boolean;
+  icon: string;
+  title: string;
+  hint: string;
+  badge?: string;
+  /** The step's place in the workflow, shown before its title. */
+  number?: number;
+  children: ReactNode;
+}) {
+  return (
+    <View
+      style={{
+        gap: 14,
+        padding: compact ? 12 : 16,
+        borderRadius: 14,
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+        backgroundColor: theme.colors.surface1,
+      }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+        <View
+          style={{
+            width: 34,
+            height: 34,
+            borderRadius: 17,
+            alignItems: "center",
+            justifyContent: "center",
+            backgroundColor: theme.colors.surface2,
+          }}
+        >
+          <Icon name={icon} size={17} color={theme.colors.accent} />
+        </View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={{ color: theme.colors.foreground, fontWeight: "700", fontSize: 15 }}>
+            {number === undefined ? title : `${number}. ${title}`}
+          </Text>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }} numberOfLines={1}>
+            {hint}
+          </Text>
+        </View>
+        {badge ? <Badge theme={theme} label={badge} /> : null}
+      </View>
+      {children}
+    </View>
+  );
+}
+
+/** A role's model menu, effort slider and mode picker. */
+export function RoleControls({
+  row,
+  theme,
+  compact,
+  sideBySide,
+  menuOpen,
+  onMenuOpen,
+}: {
+  row: TeamRow;
+  theme: PluginTheme;
+  compact: boolean;
+  /** The model field and the slider on one line, for a wide enough room. */
+  sideBySide: boolean;
+  menuOpen: boolean;
+  onMenuOpen(open: boolean): void;
+}) {
+  const toast = useToast();
   const [pending, setPending] = useState(false);
   const run = (work: () => void | Promise<void>) => {
     setPending(true);
@@ -100,7 +184,7 @@ function RoleCard({
       .finally(() => setPending(false));
   };
   const { onSelect, onLevel, onMode } = row;
-  // Under its field when stacked; across the whole card when the field sits beside the slider.
+  // Under its field when stacked; across the whole width when the field sits beside the slider.
   const menu =
     menuOpen && onSelect ? (
       <ModelMenu
@@ -117,38 +201,7 @@ function RoleCard({
     ) : null;
 
   return (
-    <View
-      style={{
-        gap: 14,
-        padding: compact ? 12 : 16,
-        borderRadius: 14,
-        borderWidth: 1,
-        borderColor: theme.colors.border,
-        backgroundColor: theme.colors.surface1,
-        opacity: pending ? 0.6 : 1,
-      }}
-    >
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-        <View
-          style={{
-            width: 34,
-            height: 34,
-            borderRadius: 17,
-            alignItems: "center",
-            justifyContent: "center",
-            backgroundColor: theme.colors.surface2,
-          }}
-        >
-          <Icon name={row.icon} size={17} color={theme.colors.accent} />
-        </View>
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={{ color: theme.colors.foreground, fontWeight: "700", fontSize: 15 }}>{row.title}</Text>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }} numberOfLines={1}>
-            {row.hint}
-          </Text>
-        </View>
-        <Badge theme={theme} label={t(`access.${row.access}`)} />
-      </View>
+    <View style={{ gap: 14, opacity: pending ? 0.6 : 1 }}>
       <View
         style={{
           flexDirection: sideBySide ? "row" : "column",

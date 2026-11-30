@@ -90,7 +90,10 @@ ${ORCHESTRATOR_INSTRUCTIONS}
 
 If you are missing information, ask the user your question in one sentence and wait for the answer; otherwise, propose the plan now.`;
 
-export function planReceivedMessage(taskCount: number): string {
+export function planReceivedMessage(taskCount: number, started: boolean): string {
+  if (started) {
+    return `Plan recorded: ${taskCount} task(s). The user's workflow starts plans at once: the orchestrator is implementing it now. Do not start anything yourself.`;
+  }
   return `Plan recorded: ${taskCount} task(s). The user starts it from the run card, or asks you for changes; then propose the complete corrected plan. Do not start the implementation yourself.`;
 }
 
