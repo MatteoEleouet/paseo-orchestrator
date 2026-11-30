@@ -363,6 +363,9 @@ function ComposerWorkflowEditor({
               onChange={(value) => set("parallel", value)}
             />
           </OptionRow>
+          <OptionRow {...option("escalate")} label={t("workflow.escalate")} hint={t("workflow.escalateHint")}>
+            <OptionSwitch theme={theme} value={workflow.escalate} onChange={(value) => set("escalate", value)} />
+          </OptionRow>
           {instructionsField("implementer")}
         </>
       ),

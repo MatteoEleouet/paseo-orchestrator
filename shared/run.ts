@@ -68,6 +68,7 @@ export type Check = z.infer<typeof CheckSchema>;
 /** A run's workflow as stored: runs saved before an option existed read it as off. */
 const StoredWorkflowSchema = WorkflowSchema.extend({
   pattern: WorkflowSchema.shape.pattern.default("delegate"),
+  escalate: z.boolean().default(false),
   instructions: WorkflowSchema.shape.instructions.default({}),
   review: z.boolean().default(true),
   planReview: z.boolean().default(false),

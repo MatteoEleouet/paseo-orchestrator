@@ -96,6 +96,12 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
             onValueChange={(review) => save({ ...values, review })}
           />
           <SettingsSwitch
+            label={t("workflow.escalate")}
+            hint={t("workflow.escalateHint")}
+            value={values.escalate}
+            onValueChange={(escalate) => save({ ...values, escalate })}
+          />
+          <SettingsSwitch
             label={t("settings.planReview")}
             hint={t("settings.planReviewHint")}
             value={values.planReview}

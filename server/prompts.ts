@@ -338,6 +338,17 @@ ${verdict.findings.map((finding) => `- ${describeFinding(finding)}`).join("\n")}
 Fix the blocking findings, in any file they name. Run the verifications they concern again, do not commit, then summarise in one line what you changed.`;
 }
 
+/**
+ * Sent to the planner's model taking over a task its implementer could not get through review: the task as any
+ * implementer gets it, what the review still asks for, and what the implementer last said.
+ */
+export function escalationPrompt(plan: Plan, task: PlanTask, verdict: Verdict, said: string, instructions?: string): string {
+  return `${implementerPrompt(plan, task, null, instructions)}
+Another implementer, usually a less capable model, worked on this task in this worktree and could not get it through review. Its changes are in your worktree: keep what is right, fix or redo the rest.
+${bulletSection("The review still asks for", verdict.findings.map(describeFinding))}
+${implementerSaid(said)}`;
+}
+
 export function fixPrompt(verdict: Verdict): string {
   const findings = verdict.findings.map((finding) => `- ${describeFinding(finding)}`).join("\n");
   return `The reviewer asks for fixes:

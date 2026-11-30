@@ -130,6 +130,8 @@ export const WorkflowSchema = z.object({
   planReview: z.boolean(),
   /** A reviewer judges the whole change once every task merged, before delivery. More tokens. */
   finalReview: z.boolean(),
+  /** A task still refused after its fixes goes to the planner's model, once, instead of failing. Tokens only then. */
+  escalate: z.boolean(),
   instructions: RoleInstructionsSchema,
 });
 export type Workflow = z.infer<typeof WorkflowSchema>;
@@ -138,7 +140,7 @@ export type WorkflowOverrides = z.infer<typeof WorkflowOverridesSchema>;
 
 /** The workflow of the settings, with a conversation's own options on top. */
 export function workflowOf(settings: OrchestratorSettings, overrides: WorkflowOverrides = {}): Workflow {
-  const { pattern, autoStart, parallel, fixRounds, freshReviewer, delivery, review, planReview, finalReview, instructions } = settings;
+  const { pattern, autoStart, parallel, fixRounds, freshReviewer, delivery, review, planReview, finalReview, escalate, instructions } = settings;
   // Instructions merge per role: a conversation that sets the reviewer's keeps the settings' for the others.
   return {
     pattern,
@@ -150,6 +152,7 @@ export function workflowOf(settings: OrchestratorSettings, overrides: WorkflowOv
     review,
     planReview,
     finalReview,
+    escalate,
     ...overrides,
     instructions: { ...instructions, ...overrides.instructions },
   };
@@ -257,14 +260,14 @@ export function sameLabel(a: string, b: string): boolean {
 export const CAREFUL_WORKFLOW: WorkflowPreset = {
   ...DEFAULT_WORKFLOW,
   id: "careful",
-  workflow: { planReview: true, finalReview: true },
+  workflow: { planReview: true, finalReview: true, escalate: true },
 };
 
 /** Launch and leave: the plan starts at once, the whole change is reviewed, then a pull request opens. */
 export const AUTONOMOUS_WORKFLOW: WorkflowPreset = {
   ...DEFAULT_WORKFLOW,
   id: "autonomous",
-  workflow: { autoStart: true, finalReview: true, delivery: "pull_request" },
+  workflow: { autoStart: true, finalReview: true, escalate: true, delivery: "pull_request" },
 };
 
 /** As fast as it gets: the plan starts at once and tasks merge without review. */
@@ -437,6 +440,7 @@ export const orchestratorSettings = defineSettings({
     review: z.boolean().default(true),
     planReview: z.boolean().default(false),
     finalReview: z.boolean().default(false),
+    escalate: z.boolean().default(false),
     /**
      * Workflows the user saved under a name, offered in the composer's Workflow dialog. One a later version can
      * no longer read is dropped, rather than make every setting unreadable.
@@ -467,6 +471,7 @@ export const RepoConfigSchema = z.object({
   instructions: RoleInstructionsSchema.optional(),
   planReview: z.boolean().optional(),
   finalReview: z.boolean().optional(),
+  escalate: z.boolean().optional(),
   // No `autoStart` nor `delivery`: whether a plan waits for approval and whether a run pushes or merges are the
   // user's own choice, which a repository someone cloned must not turn on.
   timeoutMinutes: TimeoutsSchema.partial().optional(),
@@ -501,6 +506,7 @@ export function withRepoConfig(host: OrchestratorSettings, repo: RepoConfig): Or
     review: repo.review === true || host.review,
     planReview: repo.planReview ?? host.planReview,
     finalReview: repo.finalReview ?? host.finalReview,
+    escalate: repo.escalate ?? host.escalate,
     pattern: host.pattern,
     instructions: { ...host.instructions, ...repo.instructions },
     autoStart: host.autoStart,

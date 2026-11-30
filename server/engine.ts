@@ -74,6 +74,7 @@ import {
 import {
   advisorPrompt,
   advisorQuestion,
+  escalationPrompt,
   sidekickBrief,
   sidekickPrompt,
   sidekickReport,
@@ -111,7 +112,8 @@ type StartInput = RpcInput<typeof startRun>;
 type TurnStart = Parameters<typeof finishTurn>[1];
 
 /** What the run needs from the settings once the plan is approved. */
-interface Limits extends Pick<Workflow, "parallel" | "fixRounds" | "freshReviewer" | "delivery" | "review" | "planReview" | "finalReview"> {
+interface Limits
+  extends Pick<Workflow, "parallel" | "fixRounds" | "freshReviewer" | "delivery" | "review" | "planReview" | "finalReview" | "escalate"> {
   planMs: number;
   implementMs: number;
   reviewMs: number;
@@ -998,7 +1000,7 @@ export class Engine {
     // Read before the implementer starts, which its creation does.
     let base = await headOf(directory);
     let replayed: string[] = [];
-    const implementer = await this.createWorker(run, workspace, "implementer", {
+    let implementer = await this.createWorker(run, workspace, "implementer", {
       title: textOf(run).implementationTitle(task.id),
       prompt: implementerPrompt(plan, planTask, task.previousAttempt, run.workflow?.instructions.implementer),
     });
@@ -1008,6 +1010,8 @@ export class Engine {
     let said = await this.turn(run, implementer, "implementer", (ms) => implementer.waitForFinish(ms), turn, (t) => t.implementation());
 
     const thread: ReviewThread = { reviewer: null, since: null, verdict: null };
+    // Once per attempt, a task its implementer could not get through review goes to the planner's model.
+    let escalated = false;
     // A review can end without a reviewer (markers left, nothing changed): summaries add up until one reads them.
     const changed = (summary: string) => {
       thread.since = { summary: [thread.since?.summary, summary].filter(Boolean).join("\n") };
@@ -1022,6 +1026,30 @@ export class Engine {
         const verdict = await this.review(run, task, planTask, workspace, directory, limits, { base, replayed }, thread);
         task.verdict = verdict;
         if (!isBlocking(verdict)) break;
+        if (task.round >= limits.fixRounds && limits.escalate && !escalated) {
+          // As Devin Fusion's lead takes work back: the stronger model goes on from the work in this worktree.
+          escalated = true;
+          await archiveAgent(implementer);
+          this.activeOf(run).workers.delete(implementer);
+          implementer = await this.createWorker(
+            run,
+            workspace,
+            "implementer",
+            {
+              title: textOf(run).escalationTitle(task.id),
+              prompt: escalationPrompt(plan, planTask, verdict, said, run.workflow?.instructions.implementer),
+            },
+            await this.escalationProfile(run, paseo),
+          );
+          task.implementerAgentId = implementer.id;
+          task.status = "fixing";
+          run.notes.push(textOf(run).noteEscalated(task.title));
+          await this.save(run, paseo);
+          const escalation = implementer;
+          said = await this.turn(run, escalation, "implementer", (ms) => escalation.waitForFinish(ms), turn, (t) => t.escalation());
+          changed(said);
+          continue;
+        }
         if (task.round >= limits.fixRounds) {
           // An implementer that changed nothing has said why, as its rules ask: that is the task's failure.
           const reason = said.trim().slice(0, 1_000);
@@ -1068,6 +1096,13 @@ export class Engine {
     await this.save(run, paseo);
     // Archiving takes a few seconds; the next task should not wait for it to get this slot.
     void this.archiveTaskWorkspace(run, task, paseo);
+  }
+
+  /** The planner's model as an implementer, for a task escalated to it: its own provider's writing mode. */
+  private async escalationProfile(run: Run, paseo: PaseoApi): Promise<Profile> {
+    const { readMode: _read, ...planner } = run.roles.planner;
+    const prepared = await prepareRoles(paseo, { planner, implementer: planner, reviewer: planner }, ["implementer"]);
+    return prepared.implementer;
   }
 
   /**
@@ -1403,6 +1438,7 @@ function limitsOf(settings: OrchestratorSettings, workflow: Workflow = workflowO
     review: workflow.review,
     planReview: workflow.planReview,
     finalReview: workflow.finalReview,
+    escalate: workflow.escalate,
     planMs: minutes(settings.timeoutMinutes.plan),
     implementMs: minutes(settings.timeoutMinutes.implement),
     reviewMs: minutes(settings.timeoutMinutes.review),
