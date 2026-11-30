@@ -180,10 +180,12 @@ function ComposerWorkflowEditor({
   const profiles = settings.status === "ready" ? settings.values.profiles : [];
   const catalog = useModelCatalog(profiles);
   // Each change builds on the last one sent, not on the team of the last render: two quick changes both stick.
-  // The stored team takes over again once no save is on its way.
+  // The stored team takes over again when it changes and no save is on its way.
   const latest = useRef(team);
+  const stored = useRef(JSON.stringify(team));
   const pending = useRef(0);
-  if (pending.current === 0) latest.current = team;
+  if (pending.current === 0 && JSON.stringify(team) !== stored.current) latest.current = team;
+  stored.current = JSON.stringify(team);
   const change = (edit: (current: ComposerTeam) => ComposerTeam) => {
     const next = edit(latest.current);
     latest.current = next;

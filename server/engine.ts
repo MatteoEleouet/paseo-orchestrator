@@ -253,6 +253,8 @@ export class Engine {
     const busy = ownRuns.some((entry) => isActive(entry.status));
     const repeated = ownRuns.some((entry) => entry.integration !== null && JSON.stringify(entry.plan) === JSON.stringify(plan));
     if (busy || repeated) {
+      // It now waits for approval, and its card says so.
+      run.workflow = { ...run.workflow, autoStart: false };
       run.notes.push(textOf(run).autoStartHeld(busy));
       await this.save(run, paseo);
       return run;
@@ -266,6 +268,7 @@ export class Engine {
     try {
       await this.approve(run.id, paseo);
     } catch (error) {
+      if (run.workflow) run.workflow = { ...run.workflow, autoStart: false };
       run.notes.push(textOf(run).autoStartFailed(messageIn(run.locale, error)));
       await this.save(run, paseo);
     }
