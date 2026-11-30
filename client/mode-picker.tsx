@@ -48,7 +48,7 @@ export function ModePicker({
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
         <ChoiceChip
           label={autoMode ? t("editor.modeAutoWith", { mode: autoMode }) : t("editor.modeAuto")}
-          selected={mode === null || (fullIsDefault && mode === FULL_ACCESS)}
+          selected={mode === null || mode === autoModeId || (fullIsDefault && mode === FULL_ACCESS)}
           theme={theme}
           disabled={disabled}
           onPress={() => onMode(null)}
@@ -56,7 +56,7 @@ export function ModePicker({
         {fullIsDefault ? null : (
           <ChoiceChip
             label={fullMode ? t("editor.modeFullWith", { mode: fullMode }) : t("editor.modeFull")}
-            selected={mode === FULL_ACCESS || (mode !== null && mode === fullModeId)}
+            selected={mode === FULL_ACCESS || (mode !== null && mode === fullModeId && mode !== autoModeId)}
             theme={theme}
             disabled={disabled}
             onPress={() => onMode(FULL_ACCESS)}

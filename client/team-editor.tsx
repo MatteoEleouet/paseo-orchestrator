@@ -231,7 +231,7 @@ export function RoleControls({
         </View>
       </View>
       {sideBySide ? menu : null}
-      {row.modes && row.modes.length > 0 && onMode ? (
+      {row.modes && onMode ? (
         <ModePicker
           modes={row.modes}
           mode={row.mode ?? null}

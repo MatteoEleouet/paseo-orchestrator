@@ -72,10 +72,12 @@ export function selectRoles(
     const ref = choice?.profile ?? settings.roles[role];
     if (ref === UNSET_ROLE) {
       if (role === "planner") throw new UserError((t) => t.plannerNotChosen());
-      // Its model only: the planner's modes are read-only ones, the role picks its own.
+      // Its model only: the planner's modes are read-only ones, the role picks its own, as for any model.
       const { readMode: _read, writeMode: _write, ...model } = selected.planner;
       const thinking = choice ? choice.thinking : settings.thinking[role];
-      selected[role] = { ...model, ...(thinking ? { thinking } : {}) };
+      const mode = choice ? choice.mode : settings.modes[role];
+      const modeField = ROLE_ACCESS[role] === "write" ? "writeMode" : "readMode";
+      selected[role] = { ...model, ...(thinking ? { thinking } : {}), ...(mode ? { [modeField]: mode } : {}) };
       continue;
     }
     const profile = resolveProfile(settings.profiles, ref);
@@ -221,9 +223,11 @@ export async function composerRoles(
   planner: PlannerSnapshot,
 ): Promise<Record<Role, Profile>> {
   const catalog = new ProviderCatalog(paseo);
-  const model = planner.model ?? "default";
+  const models = await catalog.models(planner.provider).catch(() => []);
+  // A composer left on its provider's default model runs that one: the roles that follow it need its id.
+  const model = planner.model ?? models.find((entry) => entry.isDefault)?.id ?? "default";
   // The name is only a label: a provider that cannot list its models leaves the raw id.
-  const listed = planner.model ? findModel(await catalog.models(planner.provider).catch(() => []), model) : undefined;
+  const listed = findModel(models, model);
   const plannerProfile: Profile = {
     id: "composer",
     label: listed?.label ?? (planner.model ? model : planner.provider),

@@ -22,12 +22,15 @@ import {
 import {
   orchestratorSettings,
   ROLE_ACCESS,
+  ROLES,
   workflowOf,
   type OrchestratorSettings,
+  type Profile,
   type Role,
   type Delivery,
   type Workflow,
 } from "../shared/settings";
+import { pickMode } from "../shared/provider";
 import { addUsage, turnUsage, type UsageSnapshot } from "../shared/usage";
 import { isBlocking, parseVerdict, type Finding, type Verdict } from "../shared/verdict";
 import {
@@ -177,7 +180,7 @@ export class Engine {
     const { root, gitDir } = await this.repoOf(paseo, input.workspaceId);
     await requireIdentity(root);
     const { settings, repoConfigPath } = await effectiveSettings(await this.readSettings(), root);
-    const roles = await prepareRoles(paseo, selectRoles(settings, input.roles));
+    const roles = await prepareRoles(paseo, selectRoles(settings, input.roles), rolesAtWork(workflowOf(settings), ROLES));
     const run = await newRun({
       workspaceId: input.workspaceId,
       repoDir: root,
@@ -467,8 +470,9 @@ export class Engine {
   /** Checks the team the planner's composer holds right now, as a run started from the panel would be. */
   private async prepareComposerTeam(run: Run, paseo: PaseoApi, planner: PlannerSnapshot): Promise<void> {
     const { settings } = await effectiveSettings(await this.readSettings(), run.repoDir);
-    run.roles = await prepareRoles(paseo, await composerRoles(paseo, settings, planner), ["implementer", "reviewer"]);
-    run.workflow = { ...workflowOf(settings, planner.team.workflow), autoStart: run.workflow?.autoStart ?? false };
+    const workflow = { ...workflowOf(settings, planner.team.workflow), autoStart: run.workflow?.autoStart ?? false };
+    run.roles = await prepareRoles(paseo, await composerRoles(paseo, settings, planner), rolesAtWork(workflow, ["implementer", "reviewer"]));
+    run.workflow = workflow;
   }
 
   private launch(run: Run, paseo: PaseoApi, work: () => Promise<void>): void {
@@ -588,10 +592,13 @@ export class Engine {
     run.planReview = { status: "running", findings: [] };
     await this.save(run, paseo);
     try {
-      const critic = await this.createWorker(run, paseo.workspaces.ref(run.workspaceId), "reviewer", {
-        title: textOf(run).planReviewTitle(),
-        prompt: planReviewPrompt(run.request, plan),
-      });
+      const critic = await this.createWorker(
+        run,
+        paseo.workspaces.ref(run.workspaceId),
+        "reviewer",
+        { title: textOf(run).planReviewTitle(), prompt: planReviewPrompt(run.request, plan) },
+        await criticProfile(paseo, run),
+      );
       this.activeOf(run).critic = critic;
       const answer = { timeoutMs: limits.reviewMs, onPermission: IGNORE_PERMISSION };
       const verdict = await this.askJson(run, critic, "reviewer", (ms) => critic.waitForFinish(ms), parseVerdict, answer);
@@ -681,10 +688,13 @@ export class Engine {
         const prompt = finalReviewFollowUpPrompt(stat, diff);
         verdict = await this.askJson(run, reviewer, "reviewer", (ms) => reviewer.run(prompt, { timeoutMs: ms }), parseVerdict, answer);
       } else {
-        const reviewer = await this.createWorker(run, workspace, "reviewer", {
-          title: textOf(run).finalReviewTitle(),
-          prompt: finalReviewPrompt(plan, stat, diff),
-        });
+        const reviewer = await this.createWorker(
+          run,
+          workspace,
+          "reviewer",
+          { title: textOf(run).finalReviewTitle(), prompt: finalReviewPrompt(plan, stat, diff) },
+          await criticProfile(paseo, run),
+        );
         critic = reviewer;
         verdict = await this.askJson(run, reviewer, "reviewer", (ms) => reviewer.waitForFinish(ms), parseVerdict, answer);
       }
@@ -949,9 +959,10 @@ export class Engine {
     workspace: WorkspaceHandle,
     role: Extract<Role, "implementer" | "reviewer">,
     options: { title: string; prompt: string },
+    profile: Profile = run.roles[role],
   ): Promise<AgentHandle> {
     const agent = await workspace.agents.create({
-      config: agentConfig(run.roles[role], role),
+      config: agentConfig(profile, role),
       parent: run.plannerAgentId ?? undefined,
       labels: labels(run, role),
       metadata: { [WORKER_KEY]: run.id },
@@ -1128,6 +1139,24 @@ async function newRun(
     createdAt: now,
     updatedAt: now,
   };
+}
+
+/** The roles a run will start agents for: a workflow without any review never needs its reviewer. */
+function rolesAtWork(workflow: Workflow, roles: readonly Role[]): Role[] {
+  const reviewing = workflow.review || workflow.planReview || workflow.finalReview;
+  return roles.filter((role) => role !== "reviewer" || reviewing);
+}
+
+/**
+ * The reviewer that judges the plan and the whole change, always read-only: nothing undoes what it would change,
+ * in the planner's checkout or on the integration branch. The run's reviewer in its provider's read-only mode,
+ * or, when that provider has none, the planner, which always has one.
+ */
+async function criticProfile(paseo: PaseoApi, run: Run): Promise<Profile> {
+  const reviewer = run.roles.reviewer;
+  const modes = (await paseo.providers.listModes(reviewer.provider).catch(() => ({ modes: [] }))).modes ?? [];
+  const readOnly = pickMode(modes, "read");
+  return readOnly ? { ...reviewer, readMode: readOnly } : run.roles.planner;
 }
 
 /** The integration branch of a run that can ship. */

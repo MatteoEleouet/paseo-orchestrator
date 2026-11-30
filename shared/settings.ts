@@ -12,7 +12,9 @@ export const ROLE_ACCESS: Record<Role, Access> = { planner: "read", implementer:
 
 /**
  * The models a role's menu offers. Only the planner needs a read-only mode, since it works in the user's own
- * checkout; whatever a reviewer changes is undone before the merge, so any provider can review.
+ * checkout. Any provider can review a task: whatever the reviewer changes in the task's worktree is undone
+ * before the merge. The plan's and the whole change's reviews always run read-only, on the planner's model
+ * when the reviewer's provider has no read-only mode.
  */
 export const MENU_ACCESS: Record<Role, Access> = { planner: "read", implementer: "write", reviewer: "write" };
 
@@ -393,7 +395,8 @@ export function withRepoConfig(host: OrchestratorSettings, repo: RepoConfig): Or
     parallel: repo.parallel ?? host.parallel,
     fixRounds: repo.fixRounds ?? host.fixRounds,
     freshReviewer: repo.freshReviewer ?? host.freshReviewer,
-    review: repo.review ?? host.review,
+    // A repository can ask for reviews, never skip them: one someone cloned must not merge unreviewed code.
+    review: repo.review === true || host.review,
     planReview: repo.planReview ?? host.planReview,
     finalReview: repo.finalReview ?? host.finalReview,
     autoStart: host.autoStart,

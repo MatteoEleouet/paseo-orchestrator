@@ -40,6 +40,7 @@ import {
   MENU_ACCESS,
   ROLE_ACCESS,
   workflowOf,
+  UNSET_ROLE,
   type ComposerTeam,
   type Profile,
   type RoleChoice,
@@ -423,7 +424,8 @@ function useTeamRow(
   const fallback = teamDefault(t);
   return {
     ...row,
-    options: [fallback, ...row.options],
+    // The default team already stands for a role left unset: one entry per id.
+    options: [fallback, ...row.options.filter((option) => option.id !== UNSET_ROLE)],
     current: choice ? row.current : fallback,
     onSelect: (option) =>
       update(option.id === TEAM_DEFAULT_ID ? null : { profile: option.id, thinking: null, mode: modeForNewModel(choice?.mode) }),
@@ -504,17 +506,24 @@ function CompactModeSelect({ role, layout }: { role: TeamRole; layout: PluginCom
   const fullId = fullAccessMode(all);
   const auto = modeLabel(all, autoId);
   const full = modeLabel(all, fullId);
+  // The default's chip stands for the mode it resolves to; a stored mode no longer offered stays listed.
+  const value = choice.mode === autoId || (choice.mode === FULL_ACCESS && fullId === autoId) ? "" : (choice.mode ?? "");
+  const stored =
+    value !== "" && value !== FULL_ACCESS && !acting.some((mode) => mode.id === value)
+      ? [{ value, label: modeLabel(all, value) ?? value }]
+      : [];
   return (
     <Select
       title={t(`roleMode.${role}`)}
       icon="ShieldAlert"
-      value={choice.mode ?? ""}
+      value={value}
       options={[
         { value: "", label: auto ? t("editor.modeAutoWith", { mode: auto }) : t("editor.modeAuto") },
         ...(fullId !== undefined && fullId === autoId
           ? []
           : [{ value: FULL_ACCESS, label: full ? t("editor.modeFullWith", { mode: full }) : t("editor.modeFull") }]),
         ...acting.filter((mode) => mode.id !== autoId && mode.id !== fullId).map((mode) => ({ value: mode.id, label: mode.label })),
+        ...stored,
       ]}
       onValueChange={({ value }) => update({ ...choice, mode: value || null })}
     />

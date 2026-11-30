@@ -570,6 +570,18 @@ describe("migrateSettings", () => {
     assert.deepEqual(chosen.roles, { planner: "claude/claude-opus-5-5", implementer: "hy4", reviewer: "hy4" });
   });
 
+  it("keeps the mode picked for a role that follows the planner's model", () => {
+    const fresh = orchestratorSettings.schema.parse({ modes: { reviewer: "@full" } });
+    const planner = { id: "composer", label: "Opus", provider: "claude", model: "claude-opus-5-5", readMode: "plan" };
+    assert.equal(selectRoles(fresh, {}, planner).reviewer.readMode, "@full");
+  });
+
+  it("lets a repository ask for reviews, never skip them", () => {
+    assert.equal(withRepoConfig(hostSettings(), RepoConfigSchema.parse({ review: false })).review, true);
+    assert.equal(withRepoConfig(hostSettings({ review: false }), RepoConfigSchema.parse({ review: true })).review, true);
+    assert.equal(withRepoConfig(hostSettings({ review: false }), RepoConfigSchema.parse({})).review, false);
+  });
+
   it("gives a new install no model at all: roles follow the composer, then the planner", () => {
     const fresh = orchestratorSettings.schema.parse({});
     assert.deepEqual(fresh.profiles, []);
