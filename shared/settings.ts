@@ -181,7 +181,7 @@ export const WorkflowPresetSchema = z.object({
 });
 export type WorkflowPreset = z.infer<typeof WorkflowPresetSchema>;
 
-/** The workflow every conversation starts on: plan, implement in parallel, review each task, as the settings say. */
+/** Plan and delegate: a JSON plan, the team implements in parallel, each task reviewed. */
 export const DEFAULT_WORKFLOW_ID = "plan-and-delegate";
 export const DEFAULT_WORKFLOW: WorkflowPreset = {
   id: DEFAULT_WORKFLOW_ID,
@@ -191,7 +191,7 @@ export const DEFAULT_WORKFLOW: WorkflowPreset = {
   reviewer: null,
   advisor: null,
   sidekick: null,
-  workflow: {},
+  workflow: { pattern: "delegate" },
 };
 
 /** The planner a composer runs, as a workflow records it. */
@@ -260,23 +260,6 @@ export function sameLabel(a: string, b: string): boolean {
   return a.trim().toLocaleLowerCase() === b.trim().toLocaleLowerCase();
 }
 
-/** The careful workflow: the default one, with the plan reviewed before any code and the whole change after. */
-export const CAREFUL_WORKFLOW: WorkflowPreset = {
-  ...DEFAULT_WORKFLOW,
-  id: "careful",
-  workflow: { planReview: true, finalReview: true, escalate: true },
-};
-
-/** Launch and leave: the plan starts at once, the whole change is reviewed, then a pull request opens. */
-export const AUTONOMOUS_WORKFLOW: WorkflowPreset = {
-  ...DEFAULT_WORKFLOW,
-  id: "autonomous",
-  workflow: { autoStart: true, finalReview: true, escalate: true, delivery: "pull_request" },
-};
-
-/** As fast as it gets: the plan starts at once and tasks merge without review. */
-export const EXPRESS_WORKFLOW: WorkflowPreset = { ...DEFAULT_WORKFLOW, id: "express", workflow: { autoStart: true, review: false } };
-
 /**
  * Executor and advisor: the composer's model does the whole request, and asks a stronger model when it is stuck
  * or before a hard choice. The advisor is picked in the dialog.
@@ -289,19 +272,8 @@ export const ADVISOR_WORKFLOW: WorkflowPreset = { ...DEFAULT_WORKFLOW, id: "advi
  */
 export const LEAD_WORKFLOW: WorkflowPreset = { ...DEFAULT_WORKFLOW, id: "lead", workflow: { pattern: "lead" } };
 
-/** One task at a time, for a repository where parallel work keeps colliding. */
-export const ONE_AT_A_TIME_WORKFLOW: WorkflowPreset = { ...DEFAULT_WORKFLOW, id: "one-at-a-time", workflow: { parallel: 1 } };
-
 /** The workflows every user has, before the ones they saved; their names come from the app's language. */
-export const BUILT_IN_WORKFLOWS: readonly WorkflowPreset[] = [
-  DEFAULT_WORKFLOW,
-  LEAD_WORKFLOW,
-  ADVISOR_WORKFLOW,
-  CAREFUL_WORKFLOW,
-  AUTONOMOUS_WORKFLOW,
-  EXPRESS_WORKFLOW,
-  ONE_AT_A_TIME_WORKFLOW,
-];
+export const BUILT_IN_WORKFLOWS: readonly WorkflowPreset[] = [LEAD_WORKFLOW, DEFAULT_WORKFLOW, ADVISOR_WORKFLOW];
 
 /** A preset id from a name people typed, unique among the ones taken. */
 export function presetIdFor(label: string, taken: ReadonlySet<string>): string {
@@ -346,10 +318,14 @@ export const ComposerTeamSchema = z.object({
 export type ComposerTeam = z.infer<typeof ComposerTeamSchema>;
 
 /**
- * Agent metadata key holding the pattern an orchestrating agent was created with. Its instructions and mode
- * were set for that pattern then, so it keeps it whatever the dialog picks later.
+ * Agent metadata key holding the pattern an orchestrating agent works in. Set when it is created; only a switch,
+ * which reloads the conversation with the new pattern's instructions and tools, changes it.
  */
 export const PATTERN_KEY = "orchestrator.pattern";
+/** The pattern the agent was created with, whose instructions its saved system prompt holds. Set on a switch. */
+export const CREATED_PATTERN_KEY = "orchestrator.createdPattern";
+/** The mark the composer puts on its agent so the daemon finds it for a switch. */
+export const SWITCH_KEY = "orchestrator.switch";
 
 /** The pattern an orchestrating agent works in: the one it was created with, else the one its team picks now. */
 export function patternOf(metadata: Readonly<Record<string, unknown>> | null | undefined): Pattern {
@@ -400,8 +376,17 @@ const PROFILES_SINCE_V2 = ["mistral-large", "glm", "deepseek-vibe"];
  * saw them, while new installs start with none.
  */
 export function migrateSettings(values: unknown, fromVersion: number): unknown {
-  if (fromVersion >= 3 || typeof values !== "object" || values === null) return values;
-  const stored = { ...(values as { profiles?: unknown; roles?: unknown }) };
+  if (fromVersion >= 4 || typeof values !== "object" || values === null) return values;
+  const stored = { ...(values as Record<string, unknown> & { profiles?: unknown; roles?: unknown }) };
+  // Version 4 works like Devin Fusion by default: the lead and its sidekick, a plan that starts without approval, the
+  // planner that reviews and takes over a stuck task. Settings left on the old defaults move to the new ones.
+  if (fromVersion < 4) {
+    if (stored.pattern === "delegate") stored.pattern = "lead";
+    if (stored.autoStart === false) stored.autoStart = true;
+    if (stored.escalate === false) stored.escalate = true;
+    if (stored.reviewBy === "reviewer") stored.reviewBy = "planner";
+  }
+  if (fromVersion >= 3) return stored;
   if (!Array.isArray(stored.profiles)) stored.profiles = LEGACY_PROFILES;
   else if (fromVersion < 2) {
     const ids = new Set(stored.profiles.map((profile: { id?: unknown }) => profile?.id));
@@ -416,7 +401,7 @@ export function migrateSettings(values: unknown, fromVersion: number): unknown {
 export const orchestratorSettings = defineSettings({
   id: "orchestrator",
   scope: "host",
-  version: 3,
+  version: 4,
   migrate: migrateSettings,
   schema: z.object({
     /** The user's own shortcuts to models; every model of the host can be picked without one. */
@@ -435,17 +420,19 @@ export const orchestratorSettings = defineSettings({
      */
     freshReviewer: z.boolean().default(false),
     /** A plan proposed from the composer starts without waiting for approval. */
-    autoStart: z.boolean().default(false),
+    autoStart: z.boolean().default(true),
     /** What a run that finished with every task merged does with its integration branch. */
     delivery: DeliverySchema.default("manual"),
-    pattern: PatternSchema.default("delegate"),
+    /** Like Devin Fusion by default: the conversation's model leads and briefs a sidekick. */
+    pattern: PatternSchema.default("lead"),
     /** Words the user adds to each role's instructions, in every conversation unless one sets its own. */
     instructions: RoleInstructionsSchema.default({}),
     review: z.boolean().default(true),
     planReview: z.boolean().default(false),
     finalReview: z.boolean().default(false),
-    escalate: z.boolean().default(false),
-    reviewBy: z.enum(["reviewer", "planner"]).default("reviewer"),
+    escalate: z.boolean().default(true),
+    /** The lead reviews, like Devin Fusion's: its conversation already holds the plan, so the cache serves it. */
+    reviewBy: z.enum(["reviewer", "planner"]).default("planner"),
     /**
      * Workflows the user saved under a name, offered in the composer's Workflow dialog. One a later version can
      * no longer read is dropped, rather than make every setting unreadable.

@@ -2,7 +2,7 @@ import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 import { LocaleSchema } from "./locale";
 import { PlanSchema } from "./plan";
-import { PerRoleSchema, ProfileSchema, RoleChoiceSchema, RoleProfileSchema, WorkflowSchema, type Profile } from "./settings";
+import { PatternSchema, PerRoleSchema, ProfileSchema, RoleChoiceSchema, RoleProfileSchema, WorkflowSchema, type Profile } from "./settings";
 import { RunUsageSchema } from "./usage";
 import { FindingSchema, VerdictSchema } from "./verdict";
 
@@ -262,6 +262,17 @@ export const syncComposerTeam = defineRpc({
   name: "orchestrator.team.sync",
   input: z.object({ agentId: z.string(), locale: LocaleSchema.default("en") }),
   output: z.object({ runId: z.string().nullable() }),
+});
+
+/**
+ * Switches a started conversation to another way of working. The composer knows no agent id: it marks its agent
+ * with `nonce` in metadata first, and the daemon finds it by that mark, then reloads it with the new pattern's
+ * instructions and tools.
+ */
+export const switchPattern = defineRpc({
+  name: "orchestrator.pattern.switch",
+  input: z.object({ nonce: z.string().min(8), pattern: PatternSchema, locale: LocaleSchema.default("en") }),
+  output: z.object({ agentId: z.string() }),
 });
 
 /** Streams every run of the repository that owns the workspace, newest first. */

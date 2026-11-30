@@ -4,7 +4,8 @@ import { jsonCandidates } from "../shared/json";
 import { parsePlan, PlanSchema } from "../shared/plan";
 import { z } from "zod";
 import { isReadOnlyMode, pickMode } from "../shared/provider";
-import { composerTeamOf, PATTERN_KEY, patternOf } from "../shared/settings";
+import { switchPattern } from "../shared/run";
+import { composerTeamOf, CREATED_PATTERN_KEY, PATTERN_KEY, PatternSchema, patternOf, SWITCH_KEY } from "../shared/settings";
 import { ADVISOR_KEY, SIDEKICK_KEY, turnOutput, WORKER_KEY, type PaseoApi } from "./agents";
 import type { Engine } from "./engine";
 import {
@@ -23,7 +24,7 @@ import {
   PROPOSE_PLAN_TOOL,
 } from "./prompts";
 import { readOnlyModeOf } from "./roles";
-import { inLocale, messageIn } from "./text";
+import { inLocale, messageIn, UserError } from "./text";
 
 /**
  * A conversation whose composer model works itself, with an advisor or a sidekick, instead of planning for a
@@ -37,6 +38,32 @@ function advises(metadata: Readonly<Record<string, unknown>> | null | undefined)
 const WRITING_TOOL =
   /^(write|edit|multiedit|multi_edit|notebookedit|notebook_edit|str_replace|str_replace_editor|apply_patch|apply_diff|patch|create_file|write_file|edit_file|delete_file)$/i;
 const PLANNER_WRITE_DENIAL = "You are the planner: you do not modify files. Put this change in the plan instead.";
+
+/** Opens the instructions of a conversation switched to another way of working. */
+const SWITCHED_PREFACE =
+  "The user switched this conversation to another way of working. The orchestrator instructions below replace " +
+  "any earlier ones in this prompt about planning, delegating or asking an advisor; follow only these.\n\n";
+
+/** How many pages of active agents a switch looks through for the one the composer marked. */
+const SWITCH_PAGES = 5;
+
+/** The active agent the composer marked with `nonce`, or null; it was just updated, so it is near the top. */
+async function agentMarked(paseo: PaseoApi, nonce: string) {
+  let cursor: string | undefined;
+  for (let page = 0; page < SWITCH_PAGES; page += 1) {
+    const result = await paseo.agents.list({
+      scope: "active",
+      includeBackground: false,
+      sort: [{ key: "updated_at", direction: "desc" }],
+      page: { limit: 200, ...(cursor ? { cursor } : {}) },
+    });
+    const found = result.entries.find((entry) => entry.agent.metadata?.[SWITCH_KEY] === nonce);
+    if (found) return found.agent;
+    if (!result.pageInfo.hasMore || !result.pageInfo.nextCursor) return null;
+    cursor = result.pageInfo.nextCursor;
+  }
+  return null;
+}
 
 /** Set once the orchestrator reminded a planner of its role, so it never repeats it. */
 const REMINDED_KEY = "orchestrator.reminded";
@@ -173,8 +200,33 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     if (!team) return undefined;
     const pattern = patternOf(request.metadata);
     const tool = pattern === "advisor" ? askAdvisor : pattern === "lead" ? delegateTask : proposePlan;
-    return { ...request, tools: [...request.tools, tool] };
+    // A conversation switched to another way of working: its saved system prompt holds the first one's
+    // instructions, so the new ones come with each open and say they replace them.
+    const created = PatternSchema.safeParse(request.metadata[CREATED_PATTERN_KEY]).data;
+    if (!created || created === pattern) return { ...request, tools: [...request.tools, tool] };
+    const instructions =
+      pattern === "advisor"
+        ? EXECUTOR_INSTRUCTIONS
+        : pattern === "lead"
+          ? LEAD_INSTRUCTIONS
+          : ORCHESTRATOR_INSTRUCTIONS + userInstructions(await engine.plannerInstructions(team).catch(() => undefined));
+    const appendSystemPrompt = [...(request.appendSystemPrompt ?? []), SWITCHED_PREFACE + instructions];
+    return { ...request, tools: [...request.tools, tool], appendSystemPrompt };
   });
+
+  // A switch to another way of working: the composer marked its agent, which is found by that mark, given its new
+  // pattern and reloaded, so it opens again with that pattern's tools and instructions.
+  server.handle(switchPattern, ({ nonce, pattern, locale }, { paseo }) =>
+    inLocale(locale, async () => {
+      const agent = await agentMarked(paseo, nonce);
+      if (!agent) throw new UserError((t) => t.switchNotFound());
+      const handle = paseo.agents.ref(agent.id);
+      const created = PatternSchema.safeParse(agent.metadata?.[CREATED_PATTERN_KEY]).data ?? patternOf(agent.metadata);
+      await handle.setMetadata({ [PATTERN_KEY]: pattern, [CREATED_PATTERN_KEY]: created, [SWITCH_KEY]: null });
+      await handle.reload();
+      return { agentId: agent.id };
+    }),
+  );
 
   server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
     const team = composerTeamOf(agent.metadata);

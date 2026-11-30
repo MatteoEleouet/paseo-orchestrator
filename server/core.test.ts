@@ -395,12 +395,12 @@ describe("withRepoConfig", () => {
 describe("workflowOf", () => {
   it("takes the settings' options, a repository's on top, and a conversation's last", () => {
     const host = hostSettings({ parallel: 4, delivery: "pull_request" });
-    assert.deepEqual(workflowOf(host), { pattern: "delegate", autoStart: false, parallel: 4, fixRounds: 2, freshReviewer: false, delivery: "pull_request", review: true, planReview: false, finalReview: false, escalate: false, reviewBy: "reviewer", instructions: {} });
+    assert.deepEqual(workflowOf(host), { pattern: "lead", autoStart: true, parallel: 4, fixRounds: 2, freshReviewer: false, delivery: "pull_request", review: true, planReview: false, finalReview: false, escalate: true, reviewBy: "planner", instructions: {} });
     const repo = withRepoConfig(host, RepoConfigSchema.parse({ fixRounds: 1, freshReviewer: true }));
-    assert.deepEqual(workflowOf(repo), { pattern: "delegate", autoStart: false, parallel: 4, fixRounds: 1, freshReviewer: true, delivery: "pull_request", review: true, planReview: false, finalReview: false, escalate: false, reviewBy: "reviewer", instructions: {} });
+    assert.deepEqual(workflowOf(repo), { pattern: "lead", autoStart: true, parallel: 4, fixRounds: 1, freshReviewer: true, delivery: "pull_request", review: true, planReview: false, finalReview: false, escalate: true, reviewBy: "planner", instructions: {} });
     const team = composerTeamOf({ "orchestrator.team": { workflow: { fixRounds: 0, autoStart: true, delivery: "merge" } } });
     assert.deepEqual(workflowOf(repo, team?.workflow), {
-      pattern: "delegate",
+      pattern: "lead",
       autoStart: true,
       parallel: 4,
       fixRounds: 0,
@@ -409,14 +409,14 @@ describe("workflowOf", () => {
       review: true,
       planReview: false,
       finalReview: false,
-      escalate: false,
-      reviewBy: "reviewer",
+      escalate: true,
+      reviewBy: "planner",
       instructions: {},
     });
   });
 
   it("never lets a repository start a plan alone, push or merge", () => {
-    const repo = withRepoConfig(hostSettings(), RepoConfigSchema.parse({ autoStart: true, delivery: "merge" }));
+    const repo = withRepoConfig(hostSettings({ autoStart: false }), RepoConfigSchema.parse({ autoStart: true, delivery: "merge" }));
     assert.equal(workflowOf(repo).autoStart, false);
     assert.equal(workflowOf(repo).delivery, "manual");
   });
@@ -451,7 +451,7 @@ describe("named workflows", () => {
     // Key order does not count, and the default workflow leaves the planner free.
     assert.ok(holdsPreset(preset, { ...team, workflow: { delivery: "pull_request", parallel: 2 } }, planner));
     const reset = applyPreset(team, DEFAULT_WORKFLOW);
-    assert.deepEqual([reset.implementer, reset.reviewer, reset.workflow], [null, null, {}]);
+    assert.deepEqual([reset.implementer, reset.reviewer, reset.workflow], [null, null, { pattern: "delegate" }]);
     assert.ok(holdsPreset(DEFAULT_WORKFLOW, reset, { provider: null, model: null, thinking: null }));
   });
 
@@ -515,10 +515,9 @@ describe("careful workflow", () => {
     assert.ok(prompt.includes("do not call propose_plan"));
   });
 
-  it("keeps the careful workflow's id for itself", () => {
-    assert.equal(presetIdFor("careful", new Set()), "careful-2");
-    assert.equal(presetIdFor("Express", new Set()), "express-2");
-    assert.equal(presetIdFor("One at a time", new Set()), "one-at-a-time-2");
+  it("keeps the built-in workflows' ids for themselves", () => {
+    assert.equal(presetIdFor("Lead", new Set()), "lead-2");
+    assert.equal(presetIdFor("Advisor", new Set()), "advisor-2");
   });
 });
 
@@ -616,7 +615,16 @@ describe("migrateSettings", () => {
 
   it("leaves settings of the current version alone", () => {
     const saved = { profiles: [] };
-    assert.equal(migrateSettings(saved, 3), saved);
+    assert.equal(migrateSettings(saved, 4), saved);
+  });
+
+  it("moves settings left on the old defaults to the Devin Fusion ones, and keeps a real choice", () => {
+    const migrated = migrateSettings({ pattern: "delegate", autoStart: false, escalate: false, reviewBy: "reviewer", parallel: 5 }, 3) as Record<string, unknown>;
+    assert.deepEqual(
+      [migrated.pattern, migrated.autoStart, migrated.escalate, migrated.reviewBy, migrated.parallel],
+      ["lead", true, true, "planner", 5],
+    );
+    assert.equal((migrateSettings({ pattern: "advisor" }, 3) as Record<string, unknown>).pattern, "advisor");
   });
 
   it("keeps the profiles and team older settings relied on, now that new installs get none", () => {

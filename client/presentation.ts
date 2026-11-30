@@ -58,14 +58,6 @@ export function builtInWorkflowText(t: Translate, id: string): { name: string; h
       return { name: t("workflow.leadName"), hint: t("workflow.leadPatternHint") };
     case "advisor":
       return { name: t("workflow.advisorName"), hint: t("workflow.advisorPatternHint") };
-    case "careful":
-      return { name: t("workflow.carefulName"), hint: t("workflow.carefulHint") };
-    case "autonomous":
-      return { name: t("workflow.autonomousName"), hint: t("workflow.autonomousHint") };
-    case "express":
-      return { name: t("workflow.expressName"), hint: t("workflow.expressHint") };
-    case "one-at-a-time":
-      return { name: t("workflow.oneAtATimeName"), hint: t("workflow.oneAtATimeHint") };
     default:
       return undefined;
   }

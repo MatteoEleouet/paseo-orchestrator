@@ -3,8 +3,10 @@ import {
   type PluginComposerItemProps,
   useComposer,
   usePaseo,
+  useRpc,
   useSettings,
 } from "@getpaseo/plugin/client";
+import { switchPattern } from "../shared/run";
 import { Action, Select, Toggle, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -38,6 +40,7 @@ import {
   REPO_CONFIG_PATH,
   sameLabel,
   resolveProfile,
+  SWITCH_KEY,
   MENU_ACCESS,
   ROLE_ACCESS,
   workflowOf,
@@ -105,8 +108,11 @@ export function OrchestrateToggle() {
   const provider = composer.agent.provider;
   const readOnlyMode = useReadOnlyModes(provider ? [provider] : []).get(provider ?? "");
   const enabled = team !== null;
-  // The advisor pattern's executor writes code: only a planner is held to read-only.
-  const plans = enabled && patternOf(composer.agent.metadata) === "delegate";
+  // A chef or an executor writes code: only a planner is held to read-only. A draft that picks no way of working
+  // takes the settings'.
+  const defaultPattern = settings.status === "ready" ? settings.values.pattern : "lead";
+  const pattern = composer.context === "agent" ? patternOf(composer.agent.metadata) : (team?.workflow.pattern ?? defaultPattern);
+  const plans = enabled && pattern === "delegate";
 
   // Another model, or another mode picked by hand, must not leave the planner able to write.
   useEffect(() => {
@@ -134,17 +140,19 @@ export function OrchestrateToggle() {
         }
         if (settings.status !== "ready") return;
         if (!provider) throw new Error(t("team.pickPlannerFirst"));
-        // Any provider can plan: without a read-only mode, it plans in a mode that asks before acting.
+        // Any provider can plan: without a read-only mode, it plans in a mode that asks before acting. A chef or an
+        // executor keeps the mode it has.
         const modes = (await paseo.providers.listModes(provider)).modes ?? [];
-        const mode = pickMode(modes, "read") ?? askingModeOf(modes);
-        if (!mode) throw new Error(t("team.noReadOnlyMode", { provider }));
+        const planning = settings.values.pattern === "delegate";
+        const mode = planning ? (pickMode(modes, "read") ?? askingModeOf(modes)) : null;
+        if (planning && !mode) throw new Error(t("team.noReadOnlyMode", { provider }));
         // Both roles start on the default team, which a repository's team file can set.
         await saveTeam(
           composer,
           { implementer: null, reviewer: null, advisor: null, sidekick: null, workflow: {}, preset: null, previousMode: composer.agent.mode, locale },
           locale,
         );
-        await composer.setMode(mode);
+        if (mode) await composer.setMode(mode);
       }}
     />
   );
@@ -166,7 +174,7 @@ export function WorkflowButton({ theme, layout }: PluginComposerItemProps) {
   const steps = workflowSteps(t, workflow);
   // The default workflow's button reads its steps; any other picked one, its name first.
   const shown = [...BUILT_IN_WORKFLOWS, ...settings.values.workflows].find(
-    (preset) => preset.id === team.preset && preset.id !== DEFAULT_WORKFLOW.id,
+    (preset) => preset.id === team.preset,
   );
   const label = shown ? (builtInWorkflowText(t, shown.id)?.name ?? shown.label) : "";
   const title = shown
@@ -277,13 +285,51 @@ function ComposerWorkflowEditor({
   // The named workflows: the default one, which follows the settings, then the ones saved under a name.
   const saved = settings.status === "ready" ? settings.values.workflows : [];
   const presets = [...BUILT_IN_WORKFLOWS, ...saved];
-  const current = presets.find((preset) => preset.id === team.preset) ?? DEFAULT_WORKFLOW;
+  // None picked: the built-in one of the settings' way of working.
+  const current =
+    presets.find((preset) => preset.id === team.preset) ??
+    BUILT_IN_WORKFLOWS.find((preset) => preset.workflow.pattern === defaults.pattern) ??
+    DEFAULT_WORKFLOW;
   // Planner switches run one after the other: a quick second pick must not interleave with the first.
   const switching = useRef<Promise<void>>(Promise.resolve());
+  // A started conversation can switch to another way of working, once the user has read what it costs.
+  const [switchTo, setSwitchTo] = useState<WorkflowPreset | null>(null);
+  const [switchingPattern, setSwitchingPattern] = useState(false);
+  const switchRpc = useRpc(switchPattern);
+  const confirmSwitch = async (preset: WorkflowPreset) => {
+    const target = preset.workflow.pattern ?? "delegate";
+    setSwitchingPattern(true);
+    try {
+      await change((current) => applyPreset(current, preset));
+      // The mode goes with the role: a planner reads, an executor or a lead writes.
+      const provider = composer.agent.provider;
+      if (provider) {
+        const modes = (await paseo.providers.listModes(provider)).modes ?? [];
+        const previous = team.previousMode && modes.some((mode) => mode.id === team.previousMode) ? team.previousMode : null;
+        const mode =
+          target === "delegate"
+            ? (pickMode(modes, "read") ?? askingModeOf(modes))
+            : (previous ?? pickMode(modes, "write") ?? defaultModeOf(modes, "write"));
+        if (mode && mode !== composer.agent.mode) await composer.setMode(mode);
+      }
+      const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      await composer.setMetadata({ [SWITCH_KEY]: nonce });
+      await switchRpc({ nonce, pattern: target, locale });
+      setSwitchTo(null);
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setSwitchingPattern(false);
+    }
+  };
   const pick = (preset: WorkflowPreset) => {
     const pattern = preset.workflow.pattern ?? "delegate";
-    // A running conversation's instructions and tools were set for its pattern: the picker greys the others out.
-    if (running && pattern !== patternOf(composer.agent.metadata)) return;
+    // Another way of working in a started conversation: asked first, since the conversation loses its cache.
+    if (running && pattern !== patternOf(composer.agent.metadata)) {
+      setSwitchTo(preset);
+      return;
+    }
+    setSwitchTo(null);
     apply((current) => applyPreset(current, preset));
     // The executor writes: it gets back the mode the composer had, or its provider's writing mode.
     const provider = composer.agent.provider;
@@ -506,8 +552,31 @@ function ComposerWorkflowEditor({
         saving={settings.status === "ready" && settings.saving}
         onPick={pick}
         onSave={save}
-        locked={running ? (preset) => (preset.workflow.pattern ?? "delegate") !== patternOf(composer.agent.metadata) : undefined}
       />
+      {switchTo ? (
+        <View
+          style={{
+            gap: 10,
+            padding: 14,
+            borderRadius: 14,
+            borderWidth: 1,
+            borderColor: theme.colors.border,
+            backgroundColor: theme.colors.surface1,
+          }}
+        >
+          <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "700" }}>{t("workflow.switchTitle")}</Text>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.switchWarning")}</Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+            <Button
+              theme={theme}
+              label={t("workflow.switchConfirm")}
+              disabled={switchingPattern}
+              onPress={() => void confirmSwitch(switchTo)}
+            />
+            <Button theme={theme} tone="secondary" label={t("workflow.switchCancel")} disabled={switchingPattern} onPress={() => setSwitchTo(null)} />
+          </View>
+        </View>
+      ) : null}
       <WorkflowEditor steps={pattern === "advisor" ? advisorSteps : pattern === "lead" ? leadSteps : steps} theme={theme} />
     </>
   );

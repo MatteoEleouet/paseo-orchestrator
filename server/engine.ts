@@ -23,6 +23,7 @@ import {
 import {
   composerTeamOf,
   orchestratorSettings,
+  modelRef,
   resolveProfile,
   ROLE_ACCESS,
   ROLES,
@@ -423,10 +424,14 @@ export class Engine {
       await lead.refresh();
       const snapshot = lead.current();
       const team = composerTeamOf(snapshot?.metadata);
-      if (!team?.sidekick) throw new UserError((t) => t.noSidekick());
-      if (!snapshot?.workspaceId) throw new UserError((t) => t.executorWithoutWorkspace());
+      if (!team || !snapshot) throw new UserError((t) => t.noSidekick());
+      if (!snapshot.workspaceId) throw new UserError((t) => t.executorWithoutWorkspace());
       const settings = await this.readSettings();
-      const choice = JSON.stringify([team.sidekick.profile, team.sidekick.thinking, team.sidekick.mode]);
+      // The sidekick picked in the dialog, else the settings' implementer, else the lead's own model.
+      const own = snapshot.model ? modelRef(snapshot.provider, snapshot.model) : "";
+      const picked = team.sidekick ?? { profile: settings.roles.implementer || own, thinking: null, mode: null };
+      if (!picked.profile) throw new UserError((t) => t.noSidekick());
+      const choice = JSON.stringify([picked.profile, picked.thinking, picked.mode]);
       const known = AdvisorRefSchema.safeParse(snapshot.metadata?.[SIDEKICK_KEY]).data;
       let sidekick: AgentHandle | null = null;
       let start: TurnStart;
@@ -448,10 +453,10 @@ export class Engine {
         // Sent as the lead's message, so it waits for the sidekick's current task instead of cutting it off.
         start = (ms) => ongoing.run(sidekickBrief(brief), { timeoutMs: ms, sourceAgentId: leadId, activeTurnBehavior: "queue" });
       } else {
-        const profile = resolveProfile(settings.profiles, team.sidekick.profile);
-        if (!profile) throw new UserError((t) => t.notAProfileOrModel(t.sidekickTitle(), team.sidekick?.profile ?? ""));
-        const thinking = team.sidekick.thinking ?? profile.thinking;
-        const mode = team.sidekick.mode;
+        const profile = resolveProfile(settings.profiles, picked.profile);
+        if (!profile) throw new UserError((t) => t.notAProfileOrModel(t.sidekickTitle(), picked.profile));
+        const thinking = picked.thinking ?? profile.thinking;
+        const mode = picked.mode;
         const chosen = { ...profile, ...(thinking ? { thinking } : {}), ...(mode ? { writeMode: mode } : {}) };
         const prepared = await prepareRoles(paseo, { planner: chosen, implementer: chosen, reviewer: chosen }, ["implementer"]);
         const created = await paseo.workspaces.ref(snapshot.workspaceId).agents.create({
