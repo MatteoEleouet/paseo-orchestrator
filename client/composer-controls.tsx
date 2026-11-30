@@ -41,6 +41,7 @@ import {
   sameLabel,
   resolveProfile,
   SWITCH_KEY,
+  PATTERN_KEY,
   MENU_ACCESS,
   ROLE_ACCESS,
   workflowOf,
@@ -348,12 +349,16 @@ function ComposerWorkflowEditor({
         await composer.setMetadata({ [SWITCH_KEY]: null }).catch(() => undefined);
         throw error;
       }
+      // Switched: the panel closes now, whatever follows.
+      setSwitchTo(null);
+      toast.show(t("workflow.switched", { name: presetName(preset) }), { variant: "success" });
+      // The daemon changed the conversation's metadata, but the composer keeps its own copy: it is told too, so the
+      // dialog shows the new way of working instead of offering the switch again.
+      await composer.setMetadata({ [PATTERN_KEY]: target, [SWITCH_KEY]: null });
       await change((current) => applyPreset(current, preset));
       // A chef or an executor writes: a planner's read-only mode gives way to the mode it had, or a writing one.
       // A planner's read-only mode is set by the toggle once the conversation plans.
       if (target !== "delegate") await writingMode(paseo, composer, latest.current.previousMode);
-      setSwitchTo(null);
-      toast.show(t("workflow.switched", { name: presetName(preset) }), { variant: "success" });
     } catch (error) {
       toast.error(errorMessage(error));
     } finally {
@@ -606,6 +611,8 @@ function ComposerWorkflowEditor({
         theme={theme}
         presets={presets}
         current={current.id}
+        pattern={pattern}
+        active={running ? pattern : null}
         modified={modified}
         saving={settings.status === "ready" && settings.saving}
         onPick={pick}

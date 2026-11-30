@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Three workflows, Devin Fusion's by default.** The picker offers one workflow per way of working: **Lead + sidekick** (the default), **Plan and delegate** and **Executor + advisor**; the options the former Careful, Launch and leave, Express and One task at a time set are switches in the dialog. New defaults: a plan starts without approval, the plan is not reviewed, the planner reviews each task, and a task still stuck goes to the planner's model. Settings left on the old defaults move to the new ones. A sidekick left unset is the settings' implementer, else the lead's own model.
+- **Three workflows, Devin Fusion's by default.** The dialog shows the three ways of working as cards, each saying what it does and when it fits, with the saved workflows as chips under them: **Lead + sidekick** (the default), **Plan and delegate** and **Executor + advisor**; the options the former Careful, Launch and leave, Express and One task at a time set are switches in the dialog. New defaults: a plan starts without approval, the plan is not reviewed, the planner reviews each task, and a task still stuck goes to the planner's model. Settings left on the old defaults move to the new ones. A sidekick left unset is the settings' implementer, else the lead's own model.
 - **A running conversation's planner can change model** within its provider; the menu says why other providers are not offered there.
 - **Review off reads as off.** The review step's switch sits beside its title, and the step greys out when it is off. The final review moves to the delivery step, where it happens.
 - **Clearer words.** Reasoning levels read in the app's language, and the dialog's options say plainly what they do.
