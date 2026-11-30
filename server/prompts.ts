@@ -108,6 +108,7 @@ export function jsonCorrectionPrompt(error: string): string {
  */
 
 const IMPLEMENTER_RULES = `You implement one task of a plan designed by an architect. You work alone in your own git worktree, without seeing the other tasks.
+Follow the repository's rules (AGENTS.md, CLAUDE.md, GEMINI.md), except those about git: the orchestrator already gives you this worktree and branch, and commits, merges and opens pull requests itself, so do not create branches, worktrees, commits or pull requests.
 Modify only the files your task allows. Run your task's verification and fix until it passes. If it cannot pass honestly within the allowed files, stop and explain why in your summary rather than work around it (by weakening the verification or touching other files). Do not commit: the orchestrator does it after the review. Finish with a short summary, in the language of the instructions: files changed and the verification result.`;
 
 export function implementerPrompt(plan: Plan, task: PlanTask, previous: PreviousAttempt | null = null): string {

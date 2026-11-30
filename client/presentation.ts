@@ -71,6 +71,11 @@ export function builtInWorkflowText(t: Translate, id: string): { name: string; h
 
 const DELIVERY_TEXT = {
   manual: { label: "workflow.deliveryManual", hint: "workflow.deliveryManualHint", chip: "workflow.chipDeliveryManual" },
+  draft_pull_request: {
+    label: "workflow.deliveryDraftPullRequest",
+    hint: "workflow.deliveryDraftPullRequestHint",
+    chip: "workflow.chipDeliveryDraftPullRequest",
+  },
   pull_request: {
     label: "workflow.deliveryPullRequest",
     hint: "workflow.deliveryPullRequestHint",
@@ -98,6 +103,7 @@ export function workflowSteps(t: Translate, workflow: Workflow): string {
     ...(workflow.finalReview ? [t("workflow.stepFinalReview")] : []),
   ];
   if (workflow.delivery === "pull_request") steps.push(t("workflow.stepPullRequest"));
+  if (workflow.delivery === "draft_pull_request") steps.push(t("workflow.stepDraftPullRequest"));
   if (workflow.delivery === "merge") steps.push(t("workflow.stepMerge"));
   return steps.join(" → ");
 }

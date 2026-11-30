@@ -97,7 +97,7 @@ const FixRoundsSchema = z.number().int().min(0).max(MAX_FIX_ROUNDS);
  * What a finished run does with its integration branch: nothing until the user picks on the run card, open a
  * pull request, or merge it into the branch the run started from.
  */
-export const DELIVERIES = ["manual", "pull_request", "merge"] as const;
+export const DELIVERIES = ["manual", "draft_pull_request", "pull_request", "merge"] as const;
 export const DeliverySchema = z.enum(DELIVERIES);
 export type Delivery = z.infer<typeof DeliverySchema>;
 

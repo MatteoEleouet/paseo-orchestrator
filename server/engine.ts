@@ -469,6 +469,8 @@ export class Engine {
         head: integration.branch,
         title: shorten(run.plan?.goal ?? run.request, 72),
         body: pullRequestBody(run),
+        // A workflow that delivers drafts opens one by hand too.
+        draft: run.workflow?.delivery === "draft_pull_request",
       });
       await this.save(run, paseo);
       return run.pullRequestUrl;
@@ -810,7 +812,7 @@ export class Engine {
   private async deliver(run: Run, paseo: PaseoApi, delivery: Delivery): Promise<void> {
     if (delivery === "manual") return;
     try {
-      if (delivery === "pull_request") await this.openPullRequest(run.id, paseo);
+      if (delivery === "pull_request" || delivery === "draft_pull_request") await this.openPullRequest(run.id, paseo);
       else await this.mergeIntoBase(run.id, paseo);
     } catch (error) {
       run.notes.push(textOf(run).deliveryFailed(messageIn(run.locale, error)));

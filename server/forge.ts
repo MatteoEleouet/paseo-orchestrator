@@ -17,9 +17,10 @@ export async function requireGitHubCli(dir: string): Promise<void> {
  */
 export async function openGitHubPullRequest(
   dir: string,
-  request: { base: string; head: string; title: string; body: string },
+  request: { base: string; head: string; title: string; body: string; draft?: boolean },
 ): Promise<string> {
   const args = ["pr", "create", "--base", request.base, "--head", request.head, "--title", request.title, "--body", request.body];
+  if (request.draft) args.push("--draft");
   const created = await execCommand("gh", args, { cwd: dir, timeout: GH_TIMEOUT_MS }).then(
     ({ stdout }) => stdout.match(/https?:\/\/\S+/g)?.at(-1) ?? null,
     async (error: unknown) => {
