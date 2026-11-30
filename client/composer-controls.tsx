@@ -23,6 +23,7 @@ import {
 import {
   COMPOSER_TEAM_KEY,
   applyPreset,
+  patternOf,
   BUILT_IN_WORKFLOWS,
   composerTeamOf,
   DEFAULT_WORKFLOW,
@@ -103,7 +104,7 @@ export function OrchestrateToggle() {
   const readOnlyMode = useReadOnlyModes(provider ? [provider] : []).get(provider ?? "");
   const enabled = team !== null;
   // The advisor pattern's executor writes code: only a planner is held to read-only.
-  const plans = enabled && team.workflow.pattern !== "advisor";
+  const plans = enabled && patternOf(composer.agent.metadata) !== "advisor";
 
   // Another model, or another mode picked by hand, must not leave the planner able to write.
   useEffect(() => {
@@ -199,6 +200,7 @@ function ComposerWorkflowEditor({
 }) {
   const { t, locale } = useText();
   const toast = useToast();
+  const paseo = usePaseo();
   const settings = useSettings(orchestratorSettings);
   const profiles = settings.status === "ready" ? settings.values.profiles : [];
   const catalog = useModelCatalog(profiles);
@@ -217,7 +219,9 @@ function ComposerWorkflowEditor({
       pending.current -= 1;
     });
   };
-  const advising = { ...defaults, ...team.workflow }.pattern === "advisor";
+  // A running conversation keeps the pattern it was created with; a draft takes the one picked here.
+  const running = composer.context === "agent";
+  const advising = (running ? patternOf(composer.agent.metadata) : { ...defaults, ...team.workflow }.pattern) === "advisor";
   // The advisor pattern's executor writes code, so any provider can be it; a planner needs a read-only mode.
   const planner = usePlannerRow(composer, profiles, catalog, t, advising ? "write" : "read");
   const advisorChoice = useRoleRow("planner", {
@@ -249,10 +253,22 @@ function ComposerWorkflowEditor({
   // Planner switches run one after the other: a quick second pick must not interleave with the first.
   const switching = useRef<Promise<void>>(Promise.resolve());
   const pick = (preset: WorkflowPreset) => {
+    const pattern = preset.workflow.pattern ?? "delegate";
+    // A running conversation's instructions and mode were set for its pattern: another one needs a new conversation.
+    if (running && pattern !== patternOf(composer.agent.metadata)) {
+      toast.error(t("workflow.patternFixed"));
+      return;
+    }
     apply((current) => applyPreset(current, preset));
-    // The executor writes: it gets back the mode the composer had before orchestration made it read-only.
-    if (preset.workflow.pattern === "advisor" && team.previousMode && composer.context !== "agent") {
-      void composer.setMode(team.previousMode).catch((error: unknown) => toast.error(errorMessage(error)));
+    // The executor writes: it gets back the mode the composer had, or its provider's writing mode.
+    const provider = composer.agent.provider;
+    if (pattern === "advisor" && !running && provider) {
+      void (async () => {
+        const modes = (await paseo.providers.listModes(provider)).modes ?? [];
+        const previous = team.previousMode && modes.some((mode) => mode.id === team.previousMode) ? team.previousMode : null;
+        const mode = previous ?? defaultModeOf(modes, "write");
+        if (mode) await composer.setMode(mode);
+      })().catch((error: unknown) => toast.error(errorMessage(error)));
     }
     const picked = preset.planner ? resolveProfile(profiles, preset.planner.profile) : undefined;
     // A running agent keeps its model; a draft takes the workflow's planner, its reasoning included.
@@ -378,7 +394,7 @@ function ComposerWorkflowEditor({
       row: { ...planner, key: "executor", title: t("workflow.executor"), hint: t("workflow.executorHint"), access: "write" },
       options: (
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>
-          {composer.context === "agent" ? t("workflow.executorStartedAsPlanner") : t("workflow.executorNote")}
+          {t("workflow.executorNote")}
         </Text>
       ),
     },

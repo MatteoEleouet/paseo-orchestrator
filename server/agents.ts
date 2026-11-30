@@ -47,7 +47,7 @@ export interface TurnOptions {
 }
 
 const READ_ONLY_DENIAL =
-  "You are read-only: do not modify anything and answer directly with the requested json block.";
+  "You are read-only: do not modify anything, and answer directly with what you were asked for.";
 
 /**
  * Waits for a turn to end, or for the run to be cancelled. A permission request does not end a turn:

@@ -15,6 +15,7 @@ import {
   workflowOf,
   applyPreset,
   ADVISOR_WORKFLOW,
+  patternOf,
   DEFAULT_WORKFLOW,
   holdsPreset,
   presetFrom,
@@ -437,6 +438,13 @@ describe("named workflows", () => {
     assert.ok(holdsPreset(preset, team, null));
     assert.ok(sameLabel(" Rapide", "rapide"));
     assert.ok(!sameLabel("Rapide", "Rapides"));
+  });
+
+  it("keeps the pattern an agent was created with, whatever its team picks later", () => {
+    const team = { workflow: { pattern: "advisor" } };
+    assert.equal(patternOf({ "orchestrator.team": team }), "advisor");
+    assert.equal(patternOf({ "orchestrator.team": team, "orchestrator.pattern": "delegate" }), "delegate");
+    assert.equal(patternOf({}), "delegate");
   });
 
   it("switches to the advisor pattern without losing the advisor already picked", () => {

@@ -303,6 +303,18 @@ export const ComposerTeamSchema = z.object({
 });
 export type ComposerTeam = z.infer<typeof ComposerTeamSchema>;
 
+/**
+ * Agent metadata key holding the pattern an orchestrating agent was created with. Its instructions and mode
+ * were set for that pattern then, so it keeps it whatever the dialog picks later.
+ */
+export const PATTERN_KEY = "orchestrator.pattern";
+
+/** The pattern an orchestrating agent works in: the one it was created with, else the one its team picks now. */
+export function patternOf(metadata: Readonly<Record<string, unknown>> | null | undefined): Pattern {
+  const fixed = PatternSchema.safeParse(metadata?.[PATTERN_KEY]).data;
+  return fixed ?? composerTeamOf(metadata)?.workflow.pattern ?? "delegate";
+}
+
 /** The composer team an agent's metadata holds, or null for an agent that does not orchestrate. */
 export function composerTeamOf(metadata: Readonly<Record<string, unknown>> | null | undefined): ComposerTeam | null {
   return ComposerTeamSchema.safeParse(metadata?.[COMPOSER_TEAM_KEY]).data ?? null;

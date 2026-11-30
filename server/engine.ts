@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
@@ -22,6 +23,7 @@ import {
 import {
   composerTeamOf,
   orchestratorSettings,
+  resolveProfile,
   ROLE_ACCESS,
   ROLES,
   workflowOf,
@@ -310,35 +312,56 @@ export class Engine {
    * executor's workspace, read-only, then continued so the provider serves what it already read from its cache.
    * One question at a time per executor.
    */
-  askAdvisor(executor: { id: string; workspaceId: string | null; metadata: Readonly<Record<string, unknown>> }, question: string, paseo: PaseoApi, signal: AbortSignal): Promise<string> {
-    return this.advisors.run(executor.id, async () => {
-      const team = composerTeamOf(executor.metadata);
+  askAdvisor(executorId: string, question: string, paseo: PaseoApi, signal: AbortSignal): Promise<string> {
+    return this.advisors.run(executorId, async () => {
+      // Read now, behind any earlier question: a second call must see the advisor the first one created.
+      const executor = paseo.agents.ref(executorId);
+      await executor.refresh();
+      const snapshot = executor.current();
+      const team = composerTeamOf(snapshot?.metadata);
       if (!team?.advisor) throw new UserError((t) => t.noAdvisor());
-      if (!executor.workspaceId) throw new UserError((t) => t.plannerWithoutWorkspace());
+      if (!snapshot?.workspaceId) throw new UserError((t) => t.executorWithoutWorkspace());
       const settings = await this.readSettings();
-      const options = (timeoutMs: number) => ({ timeoutMs, signal, access: "read" as const, onPermission: IGNORE_PERMISSION });
-      const timeoutMs = minutes(settings.timeoutMinutes.review);
-      const known = executor.metadata[ADVISOR_KEY];
-      if (typeof known === "string") {
-        const advisor = paseo.agents.ref(known);
+      // Paseo gives a tool call ten minutes: the advisor answers within nine, or the executor carries on alone.
+      const timeoutMs = Math.min(minutes(settings.timeoutMinutes.review), ADVISOR_MAX_MS);
+      const options = { timeoutMs, signal, access: "read" as const, onPermission: IGNORE_PERMISSION };
+      const choice = JSON.stringify([team.advisor.profile, team.advisor.thinking]);
+      const known = AdvisorRefSchema.safeParse(snapshot.metadata?.[ADVISOR_KEY]).data;
+      if (known) {
+        const advisor = paseo.agents.ref(known.id);
         const current = await advisor.refresh().then(() => advisor.current(), () => null);
-        if (current && !current.archivedAt) {
-          const outcome = await finishTurn(advisor, (ms) => advisor.run(advisorQuestion(question), { timeoutMs: ms }), options(timeoutMs));
-          if (outcome.ok) return outcome.text;
+        const alive = current !== null && !current.archivedAt;
+        if (alive && known.choice === choice) {
+          // The same conversation goes on, even when this turn fails: a cancel or a timeout is the executor's answer.
+          const outcome = await finishTurn(advisor, (ms) => advisor.run(advisorQuestion(question), { timeoutMs: ms }), options);
+          if (!outcome.ok) throw new UserError((t) => t.stepFailed(t.advisorTitle(), outcome.error(t)));
+          return outcome.text;
         }
+        // Another model picked since: the old advisor stops, a new one starts with it.
+        if (alive) await archiveAgent(advisor);
       }
-      const [profile] = Object.values(selectRoles(settings, { planner: team.advisor }));
-      const prepared = await prepareRoles(paseo, { planner: profile, implementer: profile, reviewer: profile }, ["planner"]);
-      const advisor = await paseo.workspaces.ref(executor.workspaceId).agents.create({
+      if (signal.aborted) throw new UserError((t) => t.runCancelled());
+      const profile = resolveProfile(settings.profiles, team.advisor.profile);
+      if (!profile) throw new UserError((t) => t.notAProfileOrModel(t.advisorTitle(), team.advisor?.profile ?? ""));
+      const thinking = team.advisor.thinking ?? profile.thinking;
+      const advisorProfile = { ...profile, ...(thinking ? { thinking } : {}) };
+      const prepared = await prepareRoles(paseo, { planner: advisorProfile, implementer: advisorProfile, reviewer: advisorProfile }, ["planner"]);
+      const advisor = await paseo.workspaces.ref(snapshot.workspaceId).agents.create({
         config: agentConfig(prepared.planner, "planner"),
         title: SERVER_TEXT[team.locale].advisorTitle(),
         prompt: advisorPrompt(question),
-        parent: executor.id,
+        parent: executorId,
         labels: { "orchestrator.role": "advisor" },
         metadata: { [WORKER_KEY]: "advisor" },
       });
-      await paseo.agents.ref(executor.id).setMetadata({ [ADVISOR_KEY]: advisor.id });
-      const outcome = await finishTurn(advisor, (ms) => advisor.waitForFinish(ms), options(timeoutMs));
+      try {
+        await executor.setMetadata({ [ADVISOR_KEY]: { id: advisor.id, choice } });
+      } catch (error) {
+        // An advisor nobody can find again would only cost a turn.
+        await archiveAgent(advisor);
+        throw error;
+      }
+      const outcome = await finishTurn(advisor, (ms) => advisor.waitForFinish(ms), options);
       if (!outcome.ok) throw new UserError((t) => t.stepFailed(t.advisorTitle(), outcome.error(t)));
       return outcome.text;
     });
@@ -1185,6 +1208,12 @@ async function newRun(
     updatedAt: now,
   };
 }
+
+/** Below the ten minutes Paseo gives a tool call. */
+const ADVISOR_MAX_MS = 9 * 60_000;
+
+/** What an executor keeps of its advisor: its id, and the model it was started with. */
+const AdvisorRefSchema = z.object({ id: z.string(), choice: z.string() });
 
 /** The roles a run will start agents for: a workflow without any review never needs its reviewer. */
 function rolesAtWork(workflow: Workflow, roles: readonly Role[]): Role[] {
