@@ -170,16 +170,20 @@ export function WorkflowButton({ theme, layout }: PluginComposerItemProps) {
   const [open, setOpen] = useState(false);
   // On a phone the item lives in the composer's overflow sheet; the per-role pickers serve there.
   if (!team || layout.compact || settings.status !== "ready") return null;
-  const workflow = workflowOf(settings.values, team.workflow);
+  // A started conversation works the way its metadata says, whatever the dialog holds.
+  const workflow = {
+    ...workflowOf(settings.values, team.workflow),
+    ...(composer.context === "agent" ? { pattern: patternOf(composer.agent.metadata) } : {}),
+  };
   const steps = workflowSteps(t, workflow);
   // The default workflow's button reads its steps; any other picked one, its name first.
   const shown = [...BUILT_IN_WORKFLOWS, ...settings.values.workflows].find(
     (preset) => preset.id === team.preset,
   );
   const label = shown ? (builtInWorkflowText(t, shown.id)?.name ?? shown.label) : "";
-  const title = shown
-    ? t("workflow.buttonNamed", { name: holdsPreset(shown, team, plannerOf(composer)) ? label : `${label}*`, steps })
-    : t("workflow.button", { steps });
+  const name = shown && holdsPreset(shown, team, plannerOf(composer)) ? label : `${label}*`;
+  // A way of working reads as its own name: "Lead + sidekick", not "Lead + sidekick: Lead + sidekick".
+  const title = !shown ? t("workflow.button", { steps }) : label === steps ? name : t("workflow.buttonNamed", { name, steps });
   return (
     <>
       <Action title={title} icon="Workflow" onPress={() => setOpen(true)} />
@@ -297,7 +301,7 @@ function ComposerWorkflowEditor({
   const [switchingPattern, setSwitchingPattern] = useState(false);
   const switchRpc = useRpc(switchPattern);
   const confirmSwitch = async (preset: WorkflowPreset) => {
-    const target = preset.workflow.pattern ?? "delegate";
+    const target = preset.workflow.pattern ?? defaults.pattern;
     setSwitchingPattern(true);
     try {
       await change((current) => applyPreset(current, preset));
@@ -323,7 +327,8 @@ function ComposerWorkflowEditor({
     }
   };
   const pick = (preset: WorkflowPreset) => {
-    const pattern = preset.workflow.pattern ?? "delegate";
+    // A workflow saved without a way of working keeps the one this conversation has.
+    const pattern = preset.workflow.pattern ?? (running ? patternOf(composer.agent.metadata) : defaults.pattern);
     // Another way of working in a started conversation: asked first, since the conversation loses its cache.
     if (running && pattern !== patternOf(composer.agent.metadata)) {
       setSwitchTo(preset);
@@ -358,7 +363,9 @@ function ComposerWorkflowEditor({
     const { values, revision } = settings;
     const replaced = values.workflows.find((preset) => sameLabel(preset.label, label));
     const id = replaced?.id ?? presetIdFor(label, new Set(values.workflows.map((preset) => preset.id)));
-    const preset = presetFrom(latest.current, composer.agent, id, label);
+    // Saved with the way of working it was made for, so picking it again gives the same one.
+    const made = presetFrom(latest.current, composer.agent, id, label);
+    const preset = { ...made, workflow: { ...made.workflow, pattern: made.workflow.pattern ?? pattern } };
     const workflows = replaced
       ? values.workflows.map((entry) => (entry.id === id ? preset : entry))
       : [...values.workflows, preset];
@@ -505,7 +512,7 @@ function ComposerWorkflowEditor({
         title: t("workflow.sidekick"),
         hint: t("workflow.sidekickHint"),
         options: sidekickChoice.options.filter((option) => option.id !== UNSET_ROLE),
-        current: team.sidekick ? sidekickChoice.current : { id: UNSET_ROLE, label: t("workflow.chooseSidekick"), detail: "" },
+        current: team.sidekick ? sidekickChoice.current : { id: UNSET_ROLE, label: t("workflow.sidekickDefault"), detail: t("workflow.sidekickDefaultDetail") },
       },
       options: <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.sidekickNote")}</Text>,
     },
@@ -564,7 +571,7 @@ function ComposerWorkflowEditor({
             backgroundColor: theme.colors.surface1,
           }}
         >
-          <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "700" }}>{t("workflow.switchTitle")}</Text>
+          <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "700" }}>{t("workflow.switchTitle", { name: builtInWorkflowText(t, switchTo.id)?.name ?? switchTo.label })}</Text>
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.switchWarning")}</Text>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
             <Button
