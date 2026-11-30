@@ -68,9 +68,8 @@ export async function hasTrackedChanges(dir: string): Promise<boolean> {
  * A plain patch whatever the user's git configuration: no external diff or textconv, no colour, the
  * usual a/ b/ prefixes. `git apply` and the conflict check read it.
  */
-// --text: a file marked -diff in .gitattributes, such as a lock file, or one git takes for binary, still shows its
-// lines, so nothing merges unseen by the reviewer.
-const PLAIN_DIFF = ["--no-ext-diff", "--no-textconv", "--no-color", "--text", "--src-prefix=a/", "--dst-prefix=b/"];
+// Binary files show as one line naming them, not as raw bytes that would flood a review.
+const PLAIN_DIFF = ["--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"];
 
 /** The commit a task's work starts from: everything after it, committed or not, is the task's. */
 export function headOf(dir: string): Promise<string> {
@@ -129,7 +128,10 @@ export async function reviewedState(dir: string): Promise<ReviewedState> {
  * The configuration keys that change what git runs or writes. Others change all the time for good reasons (an
  * upstream set by a push, an editor's bookkeeping) and must not read as a reviewer tampering with git.
  */
-const EXECUTION_KEYS = /^(filter|diff|merge|include|includeif|commit|gpg|alias)\.|^core\.(hookspath|attributesfile|fsmonitor|sshcommand)=/i;
+const EXECUTION_KEYS =
+  /^(filter|diff|merge|include|includeif|commit|gpg|alias|remote|url|credential|http|rerere|trailer)\.|^core\.(hookspath|attributesfile|fsmonitor|sshcommand|askpass|worktree)=/i;
+/** Written by tools on their own (the GitHub CLI's resolved remote): not a change to what git runs. */
+const BOOKKEEPING_KEYS = /^remote\.[^=]+\.gh-resolved=/i;
 
 async function gitSetup(dir: string): Promise<string> {
   const [config, hooksDir] = await Promise.all([
@@ -139,7 +141,7 @@ async function gitSetup(dir: string): Promise<string> {
   const watched = config
     .split(/\r?\n/)
     .map((line) => line.slice(line.indexOf("\t") + 1))
-    .filter((entry) => EXECUTION_KEYS.test(entry))
+    .filter((entry) => EXECUTION_KEYS.test(entry) && !BOOKKEEPING_KEYS.test(entry))
     .sort()
     .join("\n");
   const hash = createHash("sha256").update(watched);
@@ -207,7 +209,9 @@ export function treeOf(dir: string, revision = "HEAD"): Promise<string> {
  * Keeps what an attempt left uncommitted on its own branch before its worktree goes away, so a failed or
  * cancelled task's work can still be read. No hook runs: this is a record, not a delivery.
  */
-export async function keepLeftovers(dir: string, message: string): Promise<void> {
+export async function keepLeftovers(dir: string, branch: string, message: string): Promise<void> {
+  // Only on the attempt's own branch: an agent that switched elsewhere must not get its work committed there.
+  if (!(await onBranch(dir, branch))) return;
   await git(dir, ["add", "-A"]);
   const staged = await git(dir, ["diff", "--cached", "--quiet"]).then(
     () => false,
@@ -383,8 +387,15 @@ function gitReason(error: unknown): string {
 }
 
 /** Moves the checked-out branch back to `commit`, keeping every change made since staged in the worktree. */
-export async function uncommitSince(dir: string, commit: string): Promise<void> {
+export async function uncommitSince(dir: string, branch: string, commit: string): Promise<void> {
+  // Only the expected branch moves back: an agent that checked out another one must not see it rewound.
+  if (!(await onBranch(dir, branch))) throw new UserError((t) => t.implementerLeftBranch(branch, "?"));
   await git(dir, ["reset", "--soft", commit], WRITE_TIMEOUT_MS);
+}
+
+/** Whether `dir` has `branch` checked out. */
+async function onBranch(dir: string, branch: string): Promise<boolean> {
+  return (await git(dir, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "")) === branch;
 }
 
 /** The commit a branch points to now. */

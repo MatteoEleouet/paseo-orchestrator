@@ -90,7 +90,8 @@ const en = {
       ? "This plan waits for you: an earlier plan of this conversation is still running."
       : "This plan waits for you: the same plan already ran in this conversation.",
   commitRefused: (reason: string) => `The reviewed work could not be committed, usually a commit hook refusing it: ${reason}`,
-  commitChangedWork: () => "A commit hook changed the reviewed work while committing it: the task is stopped so nothing unreviewed is merged.",
+  noteHookChanged: (title: string, files: string) =>
+    `A commit hook of the repository changed "${title}" while committing it (${files || "some files"}): those changes were not reviewed.`,
   autoStartJson: () => "This plan was found in a json block of the planner's answer, which may be a draft: it waits for you.",
   autoStartFailed: (reason: string) => `The plan could not start on its own: ${reason} Start it from this card.`,
   deliveryFailed: (reason: string) => `The automatic delivery failed: ${reason} Ship the run from this card.`,
@@ -104,6 +105,7 @@ const en = {
   escalationTitle: (taskId: string) => `${taskId} · escalated`,
   noteEscalated: (title: string) => `"${title}" did not pass review after its fixes: the planner's model took it over.`,
   advisorTitle: () => "Advisor",
+  plannerBusy: () => "The planner's conversation stayed busy too long to take this request.",
   advisorBusy: () => "Your advisor is still answering an earlier question: ask again in a moment, or carry on.",
   sidekickTitle: () => "Sidekick",
   noSidekick: () => "No sidekick is set for this conversation: pick one in the Workflow dialog, or do the task yourself.",
@@ -206,7 +208,8 @@ const fr: ServerText = {
       ? "Ce plan t'attend : un plan précédent de cette conversation est encore en cours."
       : "Ce plan t'attend : le même plan a déjà tourné dans cette conversation.",
   commitRefused: (reason) => `Le travail relu n'a pas pu être commité, en général un hook de commit qui le refuse : ${reason}`,
-  commitChangedWork: () => "Un hook de commit a modifié le travail relu en le commitant : la tâche est arrêtée pour que rien de non relu ne soit fusionné.",
+  noteHookChanged: (title, files) =>
+    `Un hook de commit du dépôt a modifié « ${title} » en la commitant (${files || "des fichiers"}) : ces changements n'ont pas été relus.`,
   autoStartJson: () => "Ce plan a été trouvé dans un bloc json de la réponse du planificateur, peut-être un brouillon : il t'attend.",
   autoStartFailed: (reason) => `Le plan n'a pas pu démarrer seul : ${reason} Lance-le depuis cette carte.`,
   deliveryFailed: (reason) => `La livraison automatique a échoué : ${reason} Livre l'exécution depuis cette carte.`,
@@ -221,6 +224,7 @@ const fr: ServerText = {
   escalationTitle: (taskId) => `${taskId} · escalade`,
   noteEscalated: (title) => `« ${title} » n'a pas passé la relecture après ses corrections : le modèle du planificateur l'a reprise.`,
   advisorTitle: () => "Conseiller",
+  plannerBusy: () => "La conversation du planificateur est restée occupée trop longtemps pour prendre cette demande.",
   advisorBusy: () => "Ton conseiller répond encore à une question précédente : redemande dans un instant, ou continue.",
   sidekickTitle: () => "Second",
   noSidekick: () => "Aucun second n'est choisi pour cette conversation : choisis-en un dans le dialogue Workflow, ou fais la tâche toi-même.",

@@ -820,7 +820,10 @@ export class Engine {
     }
     await this.save(run, paseo);
     // A change the final review did not clear (findings left, or no review at all) waits for the user on the card.
-    const cleared = run.finalReview === null || run.finalReview.status === "passed" || run.finalReview.status === "fixed";
+    // A review the user asked for and that could not run holds delivery, the plan's as much as the final one.
+    const cleared =
+      run.planReview?.status !== "failed" &&
+      (run.finalReview === null || run.finalReview.status === "passed" || run.finalReview.status === "fixed");
     if (run.status === "done" && cleared) await this.deliver(run, paseo, limits.delivery);
   }
 
@@ -896,6 +899,8 @@ export class Engine {
       };
     });
     try {
+      // Never into the user's turn: the request waits until the conversation is free.
+      await this.idle(run, paseo.agents.ref(plannerId), limits.planMs);
       await paseo.agents.ref(plannerId).send(planRevisionPrompt(findings, true));
       const plan = await Promise.race([revised, stopped]);
       this.checkpoint(run);
@@ -969,7 +974,7 @@ export class Engine {
           : await this.askJson(run, reviewer, "reviewer", (ms) => reviewer.run(followUp, { timeoutMs: ms }), parseVerdict, answer);
       if (isBlocking(second)) {
         // The branch goes back to what was reviewed; the fixes stay in the worktree, uncommitted, to read.
-        await uncommitSince(integration.directory, start);
+        await uncommitSince(integration.directory, integration.branch, start);
         before = null;
         run.finalReview = { status: "remaining", findings: second.findings };
         run.notes.push(textOf(run).noteFinalRemaining());
@@ -981,7 +986,7 @@ export class Engine {
       run.finalReview = { status: "fixed", findings: verdict.findings };
     } catch (error) {
       // A fix round that did not end in a reviewed commit leaves nothing of the fixer on the branch.
-      if (before && integration) await uncommitSince(integration.directory, before).catch(() => undefined);
+      if (before && integration) await uncommitSince(integration.directory, integration.branch, before).catch(() => undefined);
       run.finalReview = { status: "failed", findings: run.finalReview?.findings ?? [] };
       this.checkpoint(run);
       run.notes.push(textOf(run).noteFinalReviewFailed(messageIn(run.locale, error)));
@@ -1105,6 +1110,8 @@ export class Engine {
         if (task.round >= limits.fixRounds && limits.escalate && !escalated) {
           // As Devin Fusion's lead takes work back: the stronger model goes on from the work in this worktree.
           escalated = true;
+          // The planner's model is checked first: if it cannot take over, the implementer still holds the task.
+          const takeover = await this.escalationProfile(run, paseo);
           await archiveAgent(implementer);
           this.activeOf(run).workers.delete(implementer);
           implementer = await this.createWorker(
@@ -1115,7 +1122,7 @@ export class Engine {
               title: textOf(run).escalationTitle(task.id),
               prompt: escalationPrompt(plan, planTask, verdict, said, run.workflow?.instructions.implementer),
             },
-            await this.escalationProfile(run, paseo),
+            takeover,
           );
           task.implementerAgentId = implementer.id;
           task.status = "fixing";
@@ -1144,8 +1151,14 @@ export class Engine {
       await this.save(run, paseo);
       await requireBranch(directory, branch);
       await commitReviewed(directory, `chore(orchestrator): ${task.title}`);
-      // A commit hook that rewrote files would merge something nobody reviewed.
-      if (thread.shownTree && (await treeOf(directory)) !== thread.shownTree) throw new UserError((t) => t.commitChangedWork());
+      // A commit hook that rewrote files (a formatter, an end-of-file fixer) is the repository's own: its changes go
+      // in, and the run says which files it touched, since nobody reviewed them.
+      const committed = await treeOf(directory);
+      if (thread.shownTree && committed !== thread.shownTree) {
+        const touched = await treeChanges(directory, thread.shownTree, committed).catch(() => null);
+        const files = touched?.stat.split(/\r?\n/).slice(0, -1).map((line) => line.split("|")[0].trim()) ?? [];
+        run.notes.push(textOf(run).noteHookChanged(task.title, files.join(", ")));
+      }
       const conflicts = await this.serial.run(run.id, () =>
         mergeBranch(integration.directory, branch, `Merge ${branch} (orchestrator: ${task.title})`),
       );
@@ -1174,6 +1187,18 @@ export class Engine {
     await this.save(run, paseo);
     // Archiving takes a few seconds; the next task should not wait for it to get this slot.
     void this.archiveTaskWorkspace(run, task, paseo);
+  }
+
+  /** Waits until an agent has no turn in progress, or gives up after `timeoutMs`; a cancelled run stops waiting. */
+  private async idle(run: Run, agent: AgentHandle, timeoutMs: number): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      this.checkpoint(run);
+      const status = await agent.refresh().then(() => agent.current()?.status, () => undefined);
+      if (status === undefined || status === "idle" || status === "error" || status === "closed") return;
+      if (Date.now() > deadline) throw new UserError((t) => t.plannerBusy());
+      await new Promise((resolve) => setTimeout(resolve, IDLE_POLL_MS));
+    }
   }
 
   /** One handle per planner, so its usage counts on from its last turn instead of from its whole conversation. */
@@ -1234,10 +1259,12 @@ export class Engine {
       const asked = thread.verdict && isBlocking(thread.verdict) ? thread.verdict.findings : [];
       const prompt = plannerReviewPrompt(requirePlan(run), planTask, stat, diff, asked, since?.summary ?? "");
       const send = { sourceAgentId: task.implementerAgentId ?? undefined, activeTurnBehavior: "queue" as const };
-      verdict = await this.plannerReviews.run(plannerId, () => {
+      verdict = await this.plannerReviews.run(plannerId, async () => {
         // A review still queued when the run was cancelled is not posted into the planner's conversation.
         this.checkpoint(run);
         const planner = this.plannerHandle(paseo, run, plannerId);
+        // Sent only once the conversation is free: a permission the user is answering is never the review's to refuse.
+        await this.idle(run, planner, limits.reviewMs);
         return this.askJson(run, planner, "planner", (ms) => planner.run(prompt, { timeoutMs: ms, ...send }), parseVerdict, answer, send);
       });
     } else if (reviewer && since) {
@@ -1346,8 +1373,8 @@ export class Engine {
     if (task.status !== "done") {
       const workspace = await paseo.workspaces.ref(task.workspaceId).refresh().catch(() => null);
       const directory = workspace?.workspaceDirectory;
-      if (directory && existsSync(directory)) {
-        await keepLeftovers(directory, `chore(orchestrator): unfinished ${task.title}`).catch((error: unknown) =>
+      if (directory && existsSync(directory) && task.branch) {
+        await keepLeftovers(directory, task.branch, `chore(orchestrator): unfinished ${task.title}`).catch((error: unknown) =>
           console.error(`Orchestrator: keeping the work of ${task.id} failed`, errorMessage(error)),
         );
       }
@@ -1467,6 +1494,9 @@ async function newRun(
     updatedAt: now,
   };
 }
+
+/** How often a busy conversation is checked again before the orchestrator speaks into it. */
+const IDLE_POLL_MS = 2_000;
 
 /** Below the ten minutes Paseo gives a tool call. */
 const ADVISOR_MAX_MS = 9 * 60_000;

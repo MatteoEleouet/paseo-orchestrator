@@ -34,7 +34,8 @@ function advises(metadata: Readonly<Record<string, unknown>> | null | undefined)
 }
 
 /** Tools that change files, which a planner is refused whatever its mode. */
-const WRITING_TOOL = /(write|edit|multiedit|patch|apply|create|delete|remove|move|rename|mkdir|notebookedit)/i;
+const WRITING_TOOL =
+  /^(write|edit|multiedit|multi_edit|notebookedit|notebook_edit|str_replace|str_replace_editor|apply_patch|patch|create_file|write_file|edit_file|delete_file)$/i;
 const PLANNER_WRITE_DENIAL = "You are the planner: you do not modify files. Put this change in the plan instead.";
 
 /** Set once the orchestrator reminded a planner of its role, so it never repeats it. */
@@ -155,7 +156,8 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
   // change files is refused at once. Commands that only read still reach the user.
   server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
     if (!composerTeamOf(agent.metadata) || patternOf(agent.metadata) !== "delegate") return;
-    if (request.kind !== "tool" || !WRITING_TOOL.test(`${request.name} ${request.title ?? ""}`)) return;
+    // The tool's own name, never its title: a read such as `grep createUser` must not read as a write.
+    if (request.kind !== "tool" || !WRITING_TOOL.test(request.name.split(/[.:/]/).at(-1) ?? "")) return;
     await paseo.agents
       .ref(agent.id)
       .respondToPermission({ requestId: request.id, response: { behavior: "deny", message: PLANNER_WRITE_DENIAL } })
@@ -194,8 +196,11 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
         try {
           await inLocale(locale, () => engine.proposePlan(agent.id, parsed.value, paseo, false));
         } catch (error) {
-          // Thrown in a hook, nobody would read it: the planner hears why, once it is free.
-          if (await idle()) await handle.send(jsonCorrectionPrompt(errorMessage(error)));
+          // Thrown in a hook, nobody would read it: the planner hears why, once, when it is free.
+          if (!corrected.has(agent.id) && (await idle())) {
+            corrected.add(agent.id);
+            await handle.send(jsonCorrectionPrompt(errorMessage(error)));
+          }
         }
       } else if (!corrected.has(agent.id) && (await idle())) {
         corrected.add(agent.id);

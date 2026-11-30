@@ -8,6 +8,7 @@ import { after, describe, it } from "node:test";
 import {
   filesWithConflictMarkers,
   freshestBase,
+  keepLeftovers,
   mergeBranch,
   remoteFor,
   replayOnto,
@@ -294,9 +295,27 @@ describe("uncommitSince", () => {
     await writeFile(join(dir, "other.txt"), "left uncommitted\n");
     assert.match((await stagedChanges(dir, before)).stat, /2 files changed/);
 
-    await uncommitSince(dir, before);
+    await uncommitSince(dir, "main", before);
     assert.equal(git(dir, "rev-parse", "HEAD"), before);
     assert.deepEqual(git(dir, "diff", "--cached", "--name-only").split(/\r?\n/), ["fix.txt", "other.txt"]);
+  });
+});
+
+describe("writes after an agent switched branches", () => {
+  it("never rewinds or commits onto a branch the agent moved to", async () => {
+    const { dir } = await taskUnderReview();
+    git(dir, "commit", "--quiet", "-m", "reviewed");
+    const before = git(dir, "rev-parse", "HEAD");
+    git(dir, "checkout", "--quiet", "-b", "elsewhere");
+    await writeFile(join(dir, "stray.txt"), "left by the agent\n");
+    git(dir, "commit", "--quiet", "-am", "agent commit", "--allow-empty");
+    const elsewhere = git(dir, "rev-parse", "HEAD");
+
+    await assert.rejects(uncommitSince(dir, "main", before));
+    await keepLeftovers(dir, "main", "leftovers");
+    assert.equal(git(dir, "rev-parse", "HEAD"), elsewhere);
+    assert.equal(git(dir, "rev-parse", "main"), before);
+    assert.match(git(dir, "status", "--porcelain"), /stray\.txt/);
   });
 });
 

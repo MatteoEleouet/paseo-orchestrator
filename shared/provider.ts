@@ -60,7 +60,7 @@ export function fullAccessMode(modes: readonly ModeInfo[]): string | undefined {
 }
 
 /** Auto modes that act on their own judgment: Codex's auto-review, Claude's auto, Vibe's smart-approve. */
-function actsAlone(mode: ModeInfo): boolean {
+export function actsAlone(mode: ModeInfo): boolean {
   return /auto|smart[-_ ]?approve|accept/i.test(`${mode.id} ${mode.label}`);
 }
 

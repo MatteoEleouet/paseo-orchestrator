@@ -47,7 +47,7 @@ export async function openGitHubPullRequest(
   ).then(
     ({ stdout }) => stdout.match(/https?:\/\/\S+/g)?.at(-1) ?? null,
     async (error: unknown) => {
-      const open = await openPullRequestOf(dir, request.head);
+      const open = await openPullRequestOf(dir, request.head, request.repo ?? null);
       if (open) return open;
       throw new UserError((t) => t.pullRequestFailed(errorMessage(error)));
     },
@@ -56,8 +56,9 @@ export async function openGitHubPullRequest(
   return created;
 }
 
-async function openPullRequestOf(dir: string, head: string): Promise<string | null> {
-  const viewed = await execCommand("gh", ["pr", "view", head, "--json", "url,state", "--jq", "select(.state == \"OPEN\") | .url"], {
+async function openPullRequestOf(dir: string, head: string, repo: string | null): Promise<string | null> {
+  const target = repo ? ["--repo", repo] : [];
+  const viewed = await execCommand("gh", ["pr", "view", head, ...target, "--json", "url,state", "--jq", "select(.state == \"OPEN\") | .url"], {
     cwd: dir,
     timeout: GH_TIMEOUT_MS,
   }).catch(() => null);

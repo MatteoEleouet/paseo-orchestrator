@@ -1,7 +1,7 @@
-import { lstat, readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { formatIssues } from "../shared/format";
-import { askingModeOf, defaultModeOf, findModel, FULL_ACCESS, fullAccessMode, isDangerousMode, pickMode, type ModeInfo } from "../shared/provider";
+import { actsAlone, askingModeOf, defaultModeOf, findModel, FULL_ACCESS, fullAccessMode, isDangerousMode, pickMode, type ModeInfo } from "../shared/provider";
 
 /** Larger than any team file anyone writes; past it, the file is refused rather than read. */
 const MAX_REPO_CONFIG_BYTES = 64 * 1024;
@@ -36,7 +36,8 @@ export async function effectiveSettings(host: OrchestratorSettings, repoDir: str
   let text: string;
   try {
     // A regular file of reasonable size only: a link to a device or a pipe would hang every run of the repository.
-    const entry = await lstat(path);
+    // Followed if it is a link, but only to a regular file.
+    const entry = await stat(path);
     if (!entry.isFile() || entry.size > MAX_REPO_CONFIG_BYTES) throw new UserError((t) => t.repoConfigNotJson(REPO_CONFIG_PATH));
     text = await readFile(path, "utf8");
   } catch (error) {
@@ -133,7 +134,8 @@ export async function prepareRoles(
     // The planner works in the user's checkout, where nothing undoes what it would change: whatever a profile,
     // the settings or a repository's file say, it never runs in a mode that approves everything.
     const modes = await catalog.modes(profile.provider);
-    const dangerous = asked === FULL_ACCESS || modes.some((entry) => entry.id === asked && isDangerousMode(entry));
+    const dangerous =
+      asked === FULL_ACCESS || modes.some((entry) => entry.id === asked && (isDangerousMode(entry) || actsAlone(entry)));
     const chosen = role === "planner" && dangerous ? undefined : asked;
     const mode = chosen === FULL_ACCESS ? fullAccessMode(modes) : (chosen ?? (role === "planner" ? pickMode(modes, access) : defaultModeOf(modes, access)));
     if (mode && modes.length > 0 && !modes.some((entry) => entry.id === mode)) {
