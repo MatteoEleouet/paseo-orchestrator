@@ -1,6 +1,6 @@
 # Orchestrator
 
-Orchestrator runs a plan, implement and review pipeline across interchangeable coding agents. A planner designs the change, implementers build its tasks in parallel, each in its own git worktree, and a reviewer checks every task before it is merged into an integration branch.
+Orchestrator has coding agents work together, with any Paseo model in any role, in three ways. By default, as in Devin Fusion, the composer's model leads and briefs a cheaper sidekick working beside it. In Plan and delegate, a planner designs the change, implementers build its tasks in parallel, each in its own git worktree, and a reviewer checks every task before it is merged into an integration branch. In Executor + advisor, after Anthropic, the composer's model does the work and asks a stronger advisor. A reviewer can be added to each, and every role takes your own instructions.
 
 ## How it works
 

@@ -6,7 +6,7 @@ import {
   useRpc,
   useSettings,
 } from "@getpaseo/plugin/client";
-import { switchPattern } from "../shared/run";
+import { forkConversation, switchPattern } from "../shared/run";
 import { Action, Select, Toggle, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useReducer, useRef, useState } from "react";
@@ -262,7 +262,39 @@ function ComposerWorkflowEditor({
   const pattern = running ? patternOf(composer.agent.metadata) : { ...defaults, ...team.workflow }.pattern;
   const advising = pattern !== "delegate";
   // The advisor pattern's executor writes code, so any provider can be it; a planner needs a read-only mode.
-  const planner = usePlannerRow(composer, profiles, catalog, t, advising ? "write" : "read");
+  // A model of another provider for a started conversation: a new conversation with it, once asked.
+  const [forkTo, setForkTo] = useState<OtherProviderModel | null>(null);
+  const [forking, setForking] = useState(false);
+  const forkRpc = useRpc(forkConversation);
+  const planner = usePlannerRow(composer, profiles, catalog, t, advising ? "write" : "read", setForkTo);
+  const confirmFork = async (target: OtherProviderModel) => {
+    if (forking) return;
+    setForking(true);
+    try {
+      const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      await composer.setMetadata({ [SWITCH_KEY]: nonce });
+      const opened = await forkRpc({ nonce, provider: target.provider, model: target.model, thinking: target.thinking, locale }).finally(() =>
+        composer.setMetadata({ [SWITCH_KEY]: null }).catch(() => undefined),
+      );
+      setForkTo(null);
+      toast.show(t("workflow.forked", { model: target.label, title: opened.title || t("workflow.forkedUntitled") }), { variant: "success" });
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setForking(false);
+    }
+  };
+  // Shown in the card of the model picked, next to the menu that asked for it.
+  const forkPanel = forkTo ? (
+    <View style={{ gap: 8, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface2 }}>
+      <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "700" }}>{t("workflow.forkTitle", { model: forkTo.label })}</Text>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.forkWhy")}</Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+        <Button theme={theme} label={t(forking ? "workflow.forking" : "workflow.forkConfirm")} disabled={forking} onPress={() => void confirmFork(forkTo)} />
+        <Button theme={theme} tone="secondary" label={t("workflow.switchCancel")} disabled={forking} onPress={() => setForkTo(null)} />
+      </View>
+    </View>
+  ) : null;
   const sidekickChoice = useRoleRow("implementer", {
     profiles,
     catalog,
@@ -439,6 +471,7 @@ function ComposerWorkflowEditor({
       row: planner,
       options: (
         <>
+          {forkPanel}
           <OptionRow {...option("autoStart")} label={t("workflow.autoStart")} hint={t("workflow.autoStartHint")}>
             <OptionSwitch theme={theme} value={workflow.autoStart} onChange={(value) => set("autoStart", value)} />
           </OptionRow>
@@ -590,6 +623,7 @@ function ComposerWorkflowEditor({
       row: { ...planner, key: "lead", title: t("workflow.lead"), hint: t("workflow.leadHint"), access: "write" },
       options: (
         <>
+          {forkPanel}
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.leadNote")}</Text>
           {instructionsField("lead")}
         </>
@@ -634,6 +668,7 @@ function ComposerWorkflowEditor({
       row: { ...planner, key: "executor", title: t("workflow.executor"), hint: t("workflow.executorHint"), access: "write" },
       options: (
         <>
+          {forkPanel}
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.executorNote")}</Text>
           {instructionsField("executor")}
         </>
@@ -729,6 +764,14 @@ function plannerOf(composer: PluginComposer) {
   return composer.context === "agent" ? null : composer.agent;
 }
 
+/** A model of another provider picked for a started conversation, which opens a new conversation with it. */
+interface OtherProviderModel {
+  provider: string;
+  model: string;
+  thinking: string | null;
+  label: string;
+}
+
 /** The planner is the composer's own model: its row drives the composer's pickers. */
 function usePlannerRow(
   composer: PluginComposer,
@@ -736,6 +779,7 @@ function usePlannerRow(
   catalog: ModelCatalog,
   t: Translate,
   access: "read" | "write" = "read",
+  onOtherProvider?: (model: OtherProviderModel) => void,
 ): TeamRow {
   const { provider, model, thinking } = composer.agent;
   const running = composer.context === "agent";
@@ -749,17 +793,18 @@ function usePlannerRow(
     hint: t("roleHint.composerPlanner"),
     icon: ROLE_ICONS.planner,
     access: "read",
-    // Every model of the host; a started conversation keeps its provider, so only that provider's models.
-    options: running
-      ? catalog.options("write").filter((option) => resolveProfile(profiles, option.id)?.provider === provider)
-      : catalog.options("write"),
+    // Every model of every provider, always: in a started conversation, another provider's opens a new one.
+    options: catalog.options("write"),
     current,
     onSelect: async (option) => {
       // A profile brings its reasoning level along; a bare model keeps the composer's.
       const picked = resolveProfile(profiles, option.id);
       if (!picked) return;
-      // Paseo keeps a started conversation on its provider: say how to get the model picked.
-      if (running && picked.provider !== provider) throw new Error(t("editor.otherProviderNewConversation", { model: option.label }));
+      // Paseo keeps a started conversation on its provider: the dialog offers a new conversation with that model.
+      if (running && picked.provider !== provider) {
+        onOtherProvider?.({ provider: picked.provider, model: picked.model, thinking: picked.thinking ?? null, label: option.label });
+        return;
+      }
       if (picked.provider !== provider) await composer.setProvider(picked.provider);
       await composer.setModel(picked.model);
       if (picked.thinking) await composer.setThinking(picked.thinking);
