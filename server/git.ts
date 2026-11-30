@@ -274,27 +274,41 @@ export async function freshestBase(dir: string, base: string): Promise<{ ref: st
   const merge = await git(dir, ["config", `branch.${base}.merge`]).catch(() => "");
   // "." tracks a local branch; a branch tracking nothing has nothing to catch up with.
   if (!remote || remote === "." || !merge.startsWith("refs/heads/")) return local;
-  const upstream = `${remote}/${merge.slice("refs/heads/".length)}`;
-  try {
+  // The ref git keeps for it, whatever the remote's fetch refspec: the fetch below writes it explicitly.
+  const tracking = await git(dir, ["rev-parse", "--symbolic-full-name", `${base}@{upstream}`]).catch(() => "");
+  if (!tracking.startsWith("refs/remotes/")) return local;
+  const fetch = () =>
     // Never prompt: a fetch that needs credentials fails at once instead of waiting for someone to type them.
-    await execCommand("git", ["fetch", "--quiet", "--no-tags", remote, merge], {
+    execCommand("git", ["fetch", "--quiet", "--no-tags", remote, `+${merge}:${tracking}`], {
       cwd: dir,
       timeout: FETCH_TIMEOUT_MS,
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" },
     });
+  try {
+    // Once more after a failure: Paseo's own background fetch may hold the ref's lock for a moment.
+    await fetch().catch(fetch);
   } catch (error) {
-    return { ...local, fetchError: errorMessage(error).split(/\r?\n/)[0].slice(0, 200) };
+    return { ...local, fetchError: gitReason(error) };
   }
   const [baseCommit, upstreamCommit] = await Promise.all([
     git(dir, ["rev-parse", "--verify", `${base}^{commit}`]),
-    git(dir, ["rev-parse", "--verify", `refs/remotes/${upstream}^{commit}`]).catch(() => ""),
+    git(dir, ["rev-parse", "--verify", `${tracking}^{commit}`]).catch(() => ""),
   ]);
+  const upstream = tracking.slice("refs/remotes/".length);
   if (!upstreamCommit || upstreamCommit === baseCommit) return local;
   const behind = await git(dir, ["merge-base", "--is-ancestor", baseCommit, upstreamCommit]).then(
     () => true,
     () => false,
   );
   return behind ? { ref: upstream, lagged: true, fetchError: null } : local;
+}
+
+/** What git said went wrong: its first line on stderr, not the "Command failed" line of the error. */
+function gitReason(error: unknown): string {
+  const stderr = (error as { stderr?: unknown }).stderr;
+  const lines = `${typeof stderr === "string" ? stderr : ""}\n${errorMessage(error)}`.split(/\r?\n/);
+  const line = lines.map((entry) => entry.trim()).find((entry) => entry !== "" && !entry.startsWith("Command failed"));
+  return (line ?? errorMessage(error)).slice(0, 200);
 }
 
 /** Pushes `branch` to `remote` and makes it track it. */

@@ -25,12 +25,13 @@ export function readyTasks(tasks: TaskState[]): TaskState[] {
 }
 
 /**
- * A path as the plan wrote it, compared without case, `./` or backslashes. A glob keeps only the folder before
- * its first wildcard, which then covers everything under it.
+ * A path as the plan wrote it, compared without case, a leading `./` or `/`, or backslashes. A glob keeps only
+ * the folder before its first wildcard, which then covers everything under it. Only `*` and `?` are wildcards:
+ * brackets name real folders, such as the Next.js route `app/[locale]/page.tsx`.
  */
 function fileKey(path: string): string {
-  const plain = path.replace(/\\/g, "/").replace(/^(\.\/)+/, "").toLowerCase();
-  const wildcard = plain.search(/[*?[{]/);
+  const plain = path.replace(/\\/g, "/").replace(/^(\.?\/)+/, "").toLowerCase();
+  const wildcard = plain.search(/[*?]/);
   return wildcard === -1 ? plain.replace(/\/+$/, "") : plain.slice(0, plain.lastIndexOf("/", wildcard) + 1);
 }
 

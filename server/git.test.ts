@@ -393,5 +393,7 @@ describe("freshestBase", () => {
     assert.equal(result.ref, "main");
     assert.equal(result.lagged, false);
     assert.ok(result.fetchError);
+    // Git's own reason, not Node's "Command failed: git fetch …" line.
+    assert.ok(!result.fetchError.startsWith("Command failed"), result.fetchError);
   });
 });

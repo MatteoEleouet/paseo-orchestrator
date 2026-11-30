@@ -117,6 +117,10 @@ describe("scheduling", () => {
     // A file in a folder another task owns waits too, and a glob at the root takes every path.
     assert.deepEqual(readyTasks([withFiles("f", "implementing", ["docs/"]), withFiles("g", "pending", ["docs/guide.md"])]), []);
     assert.deepEqual(readyTasks([withFiles("h", "merging", ["*.md"]), withFiles("i", "pending", ["src/x.py"])]), []);
+    // Brackets are folder names, not globs; a root-anchored path is the same path.
+    const routes = [withFiles("j", "implementing", ["app/[locale]/page.tsx"]), withFiles("k", "pending", ["app/[locale]/layout.tsx"])];
+    assert.deepEqual(readyTasks(routes).map((t) => t.id), ["k"]);
+    assert.deepEqual(readyTasks([withFiles("l", "fixing", ["/src/a.py"]), withFiles("m", "pending", ["src/a.py"])]), []);
   });
 
   it("blocks tasks behind a failure", () => {
@@ -626,12 +630,20 @@ describe("reviewerPrompt", () => {
     assert.ok(implementerPrompt(plan, own).includes("Acceptance criteria of your task (the reviewer checks each one):\n- greet('') lève ValueError"));
     // Another task without its own criteria gets none to judge; the plan's stay context.
     assert.ok(!reviewerPrompt(plan, plan.tasks[1], "stat", "+x").includes("Acceptance criteria of this task"));
+    // A plan whose tasks carry none, as plans did before, asks each reviewer to judge its share of the plan's.
+    const legacy = { ...plan, tasks: [task("a"), task("b")] };
+    assert.ok(reviewerPrompt(legacy, legacy.tasks[0], "stat", "+x").includes("each one your task delivers must hold"));
+    // A reviewer that goes on may still block on a criterion it had not raised.
+    assert.ok(reviewFollowUpPrompt("fix", "", { stat: "s", diff: "+y", whole: false }).includes("a criterion that does not hold"));
   });
 
   it("gives a plan of one task the plan's criteria, which nobody judged before", () => {
     // Seen on 2026-11-30: one task, the plan asked for ValueError and tests, the reviewer approved neither.
     const plan = { goal: "but", decisions: [], tasks: [task("a")], acceptance: ["ValueError", "des tests"], outOfScope: [] };
     assert.deepEqual(taskAcceptance(plan, plan.tasks[0]), ["ValueError", "des tests"]);
+    // The task's own come first, and the plan's it left out are added, once.
+    const own = { ...plan, tasks: [{ ...task("a"), acceptance: ["ValueError", "message exact"] }] };
+    assert.deepEqual(taskAcceptance(own, own.tasks[0]), ["ValueError", "message exact", "des tests"]);
     assert.ok(reviewerPrompt(plan, plan.tasks[0], "stat", "+x").includes("blocking finding):\n- ValueError\n- des tests"));
   });
 });

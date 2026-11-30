@@ -157,7 +157,7 @@ export interface EarlierReview {
 
 export function reviewerPrompt(plan: Plan, task: PlanTask, stat: string, diff: string, earlier: EarlierReview | null = null): string {
   return `${REVIEWER_RULES}
-${bulletSection("Acceptance criteria of the whole plan (context: other tasks, run in parallel in other worktrees, deliver some of them)", plan.acceptance)}
+${planCriteriaSection(plan)}
 Task (${task.id}): ${task.title}
 Allowed files: ${task.files.join(", ")}
 Instructions given to the implementer:
@@ -169,10 +169,24 @@ ${changesSection(stat, diff)}
 Answer with the json code block described above.`;
 }
 
+/**
+ * The plan's criteria for a reviewer, the same for every task of a run. Plans whose tasks carry their own leave
+ * them as context; a plan of one task gives them all to that task, which shows them as its own; a plan whose
+ * tasks carry none, such as one written before tasks had criteria, asks each reviewer to judge its share.
+ */
+function planCriteriaSection(plan: Plan): string {
+  if (plan.tasks.length === 1) return "";
+  const ownCriteria = plan.tasks.some((task) => task.acceptance.length > 0);
+  const title = ownCriteria
+    ? "Acceptance criteria of the whole plan (context: other tasks, run in parallel in other worktrees, deliver some of them)"
+    : "Acceptance criteria of the whole plan (some concern other tasks, run in parallel in other worktrees; each one your task delivers must hold: one that does not is a blocking finding)";
+  return bulletSection(title, plan.acceptance);
+}
+
 function earlierReviewSection({ findings, summary }: EarlierReview): string {
   return `${bulletSection("A previous reviewer asked for these fixes", findings.map(describeFinding))}
 ${implementerSaid(summary)}
-Check first that these findings are resolved. Raise a new blocking finding only for a real bug.
+Check first that these findings are resolved. Raise a new blocking finding only for a real bug or an acceptance criterion that does not hold.
 `;
 }
 
@@ -193,7 +207,7 @@ export function reviewFollowUpPrompt(
       : `Other tasks were merged into the integration branch meanwhile, and this task was replayed on top of it.${shown}`;
   return `${what}
 ${implementerSaid(summary)}
-Check first that each of your blocking findings is resolved. Raise a new blocking finding only for a real bug, not for something you could have raised before. Do not modify anything: any change is discarded.
+Check first that each of your blocking findings is resolved, then that each acceptance criterion of the task still holds. Raise a new blocking finding only for a real bug or a criterion that does not hold, not for a detail you could have raised before. Do not modify anything: any change is discarded.
 ${diff === "" ? "" : `\n${changesSection(stat, diff)}\n`}
 Answer only with a json code block of the same shape as before.`;
 }
