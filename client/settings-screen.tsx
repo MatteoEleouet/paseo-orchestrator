@@ -8,6 +8,7 @@ import {
   MAX_PARALLEL,
   orchestratorSettings,
   REPO_CONFIG_PATH,
+  workflowOf,
   type Delivery,
   type OrchestratorSettings,
   type Profile,
@@ -16,7 +17,7 @@ import {
 } from "../shared/settings";
 import { useModelCatalog } from "./catalog";
 import { useText, type Translate } from "./i18n";
-import { deliveryLabel } from "./presentation";
+import { deliveryLabel, workflowSteps } from "./presentation";
 import { ProfileForm } from "./profile-form";
 import { useRoleRows } from "./role-row";
 import { TeamEditor } from "./team-editor";
@@ -116,6 +117,24 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
             choices={[5, 10, 15, 20, 30]}
             onChange={(review) => save({ ...values, timeoutMinutes: { ...values.timeoutMinutes, review } })}
           />
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title={t("settings.workflows")} info={t("settings.workflowsInfo")}>
+        <SettingsCard>
+          {values.workflows.length === 0 ? (
+            <Text style={{ color: theme.colors.foregroundMuted, padding: 12 }}>{t("settings.noWorkflows")}</Text>
+          ) : (
+            values.workflows.map((preset) => (
+              <SettingsAction
+                key={preset.id}
+                label={preset.label}
+                hint={workflowSteps(t, workflowOf(values, preset.workflow))}
+                actionLabel={t("settings.delete")}
+                onPress={() => save({ ...values, workflows: values.workflows.filter((entry) => entry.id !== preset.id) })}
+              />
+            ))
+          )}
         </SettingsCard>
       </SettingsSection>
 

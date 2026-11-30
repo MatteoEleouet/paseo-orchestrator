@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Named workflows.** The Workflow dialog opens on a picker: **Plan and delegate**, the default, follows the settings; any setup can be saved under a name (planner's model, implementer, reviewer and step options) and picked again in one tap, in any conversation. The dialog says when the picked workflow was changed since, and the composer's button shows its name. Saved workflows are listed, and deleted, under Settings.
+- **An implementer that cannot do its task honestly says so.** Its rules now ask it to stop and explain rather than weaken the verification or touch other files.
 - **Every acceptance criterion has a reviewer.** Each task now carries its own acceptance criteria, which its implementer is shown and its reviewer must find met: one that does not hold is a blocking finding. Before, the plan's criteria were only context for every reviewer, so a criterion no task repeated was checked by nobody (a one-task plan asking for an error and tests was approved without either). A one-task plan's criteria are that task's.
 - **A run starts from up-to-date code.** Before branching, the run fetches the branch its base tracks; when the local base only lags behind it, the run starts from the remote one and says so. A local branch with its own commits stays the base; a fetch that fails or needs credentials is noted and the run goes on from the local branch.
 - **Tasks that share files run one after the other.** The planner is told never to let parallel tasks touch the same files; when it does anyway, the engine now waits for one before starting the other, instead of paying a conflict, a replay and a second review.
