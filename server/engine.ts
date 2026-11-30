@@ -367,6 +367,11 @@ export class Engine {
     });
   }
 
+  /** What the user wrote for the planner, for a composer planner started now: the conversation's, else the settings'. */
+  async plannerInstructions(team: { workflow: { instructions?: { planner?: string } } }): Promise<string | undefined> {
+    return team.workflow.instructions?.planner ?? (await this.readSettings()).instructions.planner;
+  }
+
   /** Shows the team now picked in the planner's composer on its plan waiting for approval. */
   async syncComposerTeam(agentId: string, paseo: PaseoApi): Promise<string | null> {
     const planner = await plannerSnapshot(paseo, agentId);
@@ -568,7 +573,7 @@ export class Engine {
     const planner = await paseo.workspaces.ref(run.workspaceId).agents.create({
       config: agentConfig(run.roles.planner, "planner"),
       title: textOf(run).planTitle(shorten(run.request, 60)),
-      prompt: plannerPrompt(run.request),
+      prompt: plannerPrompt(run.request, run.workflow?.instructions.planner),
       labels: labels(run, "planner"),
     });
     this.activeOf(run).planner = planner;
@@ -895,7 +900,7 @@ export class Engine {
     let replayed: string[] = [];
     const implementer = await this.createWorker(run, workspace, "implementer", {
       title: textOf(run).implementationTitle(task.id),
-      prompt: implementerPrompt(plan, planTask, task.previousAttempt),
+      prompt: implementerPrompt(plan, planTask, task.previousAttempt, run.workflow?.instructions.implementer),
     });
     task.implementerAgentId = implementer.id;
     await this.save(run, paseo);
@@ -1010,7 +1015,7 @@ export class Engine {
       const earlier = since && asked ? { findings: asked.findings, summary: since.summary } : null;
       const agent = await this.createWorker(run, workspace, "reviewer", {
         title: textOf(run).reviewTitle(task.id, task.reviewerAgentIds.length + 1),
-        prompt: reviewerPrompt(requirePlan(run), planTask, stat, diff, earlier),
+        prompt: reviewerPrompt(requirePlan(run), planTask, stat, diff, earlier, run.workflow?.instructions.reviewer),
       });
       task.reviewerAgentIds.push(agent.id);
       await this.persist(run);

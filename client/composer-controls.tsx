@@ -65,6 +65,7 @@ import { builtInWorkflowText, deliveryHint, deliveryLabel, workflowSteps } from 
 import { WorkflowPicker } from "./workflow-picker";
 import {
   DeliveryChoice,
+  InstructionsField,
   OptionRow,
   OptionSwitch,
   Stepper,
@@ -247,6 +248,21 @@ function ComposerWorkflowEditor({
       return { ...current, workflow: rest };
     });
   const option = (key: keyof Workflow) => ({ theme, isDefault: team.workflow[key] === undefined, onReset: () => reset(key) });
+  // The user's own words for a role: the conversation's, else the settings'.
+  const instructionsField = (role: "planner" | "implementer" | "reviewer") => (
+    <InstructionsField
+      theme={theme}
+      label={t("workflow.instructions")}
+      placeholder={t(`workflow.instructionsPlaceholder.${role}`)}
+      value={workflow.instructions[role] ?? ""}
+      onSave={(text) =>
+        apply((current) => ({
+          ...current,
+          workflow: { ...current.workflow, instructions: { ...workflow.instructions, ...current.workflow.instructions, [role]: text.trim() || undefined } },
+        }))
+      }
+    />
+  );
 
   // The named workflows: the default one, which follows the settings, then the ones saved under a name.
   const saved = settings.status === "ready" ? settings.values.workflows : [];
@@ -316,6 +332,7 @@ function ComposerWorkflowEditor({
           <OptionRow {...option("planReview")} label={t("workflow.planReview")} hint={t("workflow.planReviewHint")}>
             <OptionSwitch theme={theme} value={workflow.planReview} onChange={(value) => set("planReview", value)} />
           </OptionRow>
+          {instructionsField("planner")}
         </>
       ),
     },
@@ -327,16 +344,19 @@ function ComposerWorkflowEditor({
       badge: t("access.write"),
       row: implementer,
       options: (
-        <OptionRow {...option("parallel")} label={t("workflow.parallel")}>
-          <Stepper
-            theme={theme}
-            label={t("workflow.parallel")}
-            value={workflow.parallel}
-            min={1}
-            max={MAX_PARALLEL}
-            onChange={(value) => set("parallel", value)}
-          />
-        </OptionRow>
+        <>
+          <OptionRow {...option("parallel")} label={t("workflow.parallel")}>
+            <Stepper
+              theme={theme}
+              label={t("workflow.parallel")}
+              value={workflow.parallel}
+              min={1}
+              max={MAX_PARALLEL}
+              onChange={(value) => set("parallel", value)}
+            />
+          </OptionRow>
+          {instructionsField("implementer")}
+        </>
       ),
     },
     {
@@ -363,6 +383,7 @@ function ComposerWorkflowEditor({
           <OptionRow {...option("freshReviewer")} label={t("workflow.freshReviewer")} hint={t("workflow.freshReviewerHint")}>
             <OptionSwitch theme={theme} value={workflow.freshReviewer} onChange={(value) => set("freshReviewer", value)} />
           </OptionRow>
+          {instructionsField("reviewer")}
         </>
       ),
     },

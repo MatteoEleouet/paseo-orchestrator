@@ -1,5 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { Icon } from "@getpaseo/plugin/client/ui";
+import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
 import { useState, type ReactNode } from "react";
 import { Modal as NativeModal, Pressable, ScrollView, Switch, Text, View } from "react-native";
 import { DELIVERIES, type Delivery } from "../shared/settings";
@@ -277,6 +277,60 @@ export function DeliveryChoice({ theme, value, onChange }: { theme: PluginTheme;
           onPress={() => onChange(delivery)}
         />
       ))}
+    </View>
+  );
+}
+
+/**
+ * The user's own words for a role, saved when the field loses focus rather than on every key. Empty follows the
+ * settings' words for the role.
+ */
+export function InstructionsField({
+  theme,
+  value,
+  placeholder,
+  label,
+  onSave,
+}: {
+  theme: PluginTheme;
+  value: string;
+  placeholder: string;
+  label: string;
+  onSave(text: string): void;
+}) {
+  const [text, setText] = useState(value);
+  const [shown, setShown] = useState(value);
+  // A value changed elsewhere (a workflow picked) replaces what is shown, unless it is being typed.
+  if (value !== shown) {
+    setShown(value);
+    setText(value);
+  }
+  return (
+    <View style={{ gap: 6 }}>
+      <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>{label}</Text>
+      <TextInput
+        multiline
+        value={text}
+        onChangeText={setText}
+        onBlur={() => {
+          if (text !== value) onSave(text);
+        }}
+        placeholder={placeholder}
+        placeholderTextColor={theme.colors.foregroundMuted}
+        accessibilityLabel={label}
+        maxLength={4000}
+        style={{
+          minHeight: 64,
+          padding: 10,
+          borderRadius: 10,
+          borderWidth: 1,
+          borderColor: theme.colors.border,
+          backgroundColor: theme.colors.surface0,
+          color: theme.colors.foreground,
+          fontSize: 13,
+          textAlignVertical: "top",
+        }}
+      />
     </View>
   );
 }

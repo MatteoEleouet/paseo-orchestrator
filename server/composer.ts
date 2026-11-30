@@ -13,6 +13,7 @@ import {
   jsonCorrectionPrompt,
   ORCHESTRATOR_INSTRUCTIONS,
   ORCHESTRATOR_REMINDER,
+  userInstructions,
   planReceivedMessage,
   PROPOSE_PLAN_DESCRIPTION,
   PROPOSE_PLAN_TOOL,
@@ -79,7 +80,8 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
       return { ...request, metadata, config: { ...request.config, systemPrompt } };
     }
     const modeId = await inLocale(team.locale, () => readOnlyModeOf(paseo, request.config.provider));
-    const systemPrompt = [request.config.systemPrompt, ORCHESTRATOR_INSTRUCTIONS].filter(Boolean).join("\n\n");
+    const planner = userInstructions(await engine.plannerInstructions(team).catch(() => undefined));
+    const systemPrompt = [request.config.systemPrompt, ORCHESTRATOR_INSTRUCTIONS + planner].filter(Boolean).join("\n\n");
     return { ...request, metadata, config: { ...request.config, modeId, systemPrompt } };
   });
 

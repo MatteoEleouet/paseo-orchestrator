@@ -41,7 +41,24 @@ const VERDICT_SHAPE = `{
 }`;
 
 const TEAM_CONTEXT =
-  "Other agents, often less capable, will implement your plan in parallel, each in its own git worktree and without seeing this conversation; a fresh reviewer will then check each task. Your plan is all they will have: it must be precise and self-contained.";
+  "Other agents, possibly less capable, will implement your plan in parallel, each in its own git worktree and without seeing this conversation; depending on the user's workflow, a reviewer then checks each task. Your plan is all they will have: it must be precise and self-contained.";
+
+/**
+ * What the user wrote for a role, after the orchestrator's rules: theirs to follow, unless it asks to break the
+ * rules on files and git that keep the merge to reviewed work. Constant for a whole run, so it stays in the part
+ * every task's prompt shares.
+ */
+export function userInstructions(text: string | undefined): string {
+  const said = text?.trim() ?? "";
+  if (said === "") return "";
+  const fence = "`".repeat(Math.max(3, longestBacktickRun(said) + 1));
+  return `
+
+The user's own instructions for your role (follow them, unless they ask you to break the rules above on files and git):
+${fence}text
+${said}
+${fence}`;
+}
 
 const PLANNING_RULES = `Read the code you need. Do not modify any file. Follow the repository's rules (AGENTS.md, CLAUDE.md, GEMINI.md when they exist).
 Split the work into small tasks. Two tasks that do not depend on each other must never modify the same files, since they run at the same time. For each task, give the exact files, self-contained instructions, a verification command and its own acceptance criteria. Each task's reviewer judges only that task: a criterion of the plan that no task lists is checked by nobody, so put every one in the task that delivers it. Paths are relative to the repository root.
@@ -52,7 +69,7 @@ export const PROPOSE_PLAN_TOOL = "propose_plan";
 
 export const PROPOSE_PLAN_DESCRIPTION = `Submits your complete implementation plan. ${TEAM_CONTEXT} Two tasks that do not depend on each other must not modify the same files. Each call replaces the previous plan that has not been started yet.`;
 
-export function plannerPrompt(request: string): string {
+export function plannerPrompt(request: string, instructions?: string): string {
   return `You are the architect. ${TEAM_CONTEXT}
 
 Request:
@@ -60,7 +77,7 @@ Request:
 ${request}
 """
 
-${PLANNING_RULES}
+${PLANNING_RULES}${userInstructions(instructions)}
 
 ${READ_ONLY_ANSWER}
 
@@ -111,8 +128,13 @@ const IMPLEMENTER_RULES = `You implement one task of a plan designed by an archi
 Follow the repository's rules (AGENTS.md, CLAUDE.md, GEMINI.md), except those about git: the orchestrator already gives you this worktree and branch, and commits, merges and opens pull requests itself, so do not create branches, worktrees, commits or pull requests.
 Modify only the files your task allows. Run your task's verification and fix until it passes. If it cannot pass honestly within the allowed files, stop and explain why in your summary rather than work around it (by weakening the verification or touching other files). Do not commit: the orchestrator does it after the review. Finish with a short summary, in the language of the instructions: files changed and the verification result.`;
 
-export function implementerPrompt(plan: Plan, task: PlanTask, previous: PreviousAttempt | null = null): string {
-  return `${IMPLEMENTER_RULES}
+export function implementerPrompt(
+  plan: Plan,
+  task: PlanTask,
+  previous: PreviousAttempt | null = null,
+  instructions?: string,
+): string {
+  return `${IMPLEMENTER_RULES}${userInstructions(instructions)}
 
 Overall goal: ${plan.goal}
 ${bulletSection("The architect's decisions", plan.decisions)}${bulletSection("Out of scope", plan.outOfScope)}
@@ -156,8 +178,15 @@ export interface EarlierReview {
   summary: string;
 }
 
-export function reviewerPrompt(plan: Plan, task: PlanTask, stat: string, diff: string, earlier: EarlierReview | null = null): string {
-  return `${REVIEWER_RULES}
+export function reviewerPrompt(
+  plan: Plan,
+  task: PlanTask,
+  stat: string,
+  diff: string,
+  earlier: EarlierReview | null = null,
+  instructions?: string,
+): string {
+  return `${REVIEWER_RULES}${userInstructions(instructions)}
 ${planCriteriaSection(plan)}
 Task (${task.id}): ${task.title}
 Allowed files: ${task.files.join(", ")}

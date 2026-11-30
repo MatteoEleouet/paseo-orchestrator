@@ -87,8 +87,14 @@ export const RoleChoiceSchema = z.object({
 export type RoleChoice = z.infer<typeof RoleChoiceSchema>;
 
 /** At most this many tasks run at once, and this many correction rounds follow a review. */
-export const MAX_PARALLEL = 8;
-export const MAX_FIX_ROUNDS = 5;
+export const MAX_PARALLEL = 16;
+export const MAX_FIX_ROUNDS = 10;
+
+/** The user's own words for each role, added to what the orchestrator tells it. */
+export const RoleInstructionsSchema = z
+  .object({ planner: z.string().max(4_000), implementer: z.string().max(4_000), reviewer: z.string().max(4_000) })
+  .partial();
+export type RoleInstructions = z.infer<typeof RoleInstructionsSchema>;
 
 const ParallelSchema = z.number().int().min(1).max(MAX_PARALLEL);
 const FixRoundsSchema = z.number().int().min(0).max(MAX_FIX_ROUNDS);
@@ -124,6 +130,7 @@ export const WorkflowSchema = z.object({
   planReview: z.boolean(),
   /** A reviewer judges the whole change once every task merged, before delivery. More tokens. */
   finalReview: z.boolean(),
+  instructions: RoleInstructionsSchema,
 });
 export type Workflow = z.infer<typeof WorkflowSchema>;
 export const WorkflowOverridesSchema = WorkflowSchema.partial();
@@ -131,8 +138,8 @@ export type WorkflowOverrides = z.infer<typeof WorkflowOverridesSchema>;
 
 /** The workflow of the settings, with a conversation's own options on top. */
 export function workflowOf(settings: OrchestratorSettings, overrides: WorkflowOverrides = {}): Workflow {
-  const { pattern, autoStart, parallel, fixRounds, freshReviewer, delivery, review, planReview, finalReview } = settings;
-  return { pattern, autoStart, parallel, fixRounds, freshReviewer, delivery, review, planReview, finalReview, ...overrides };
+  const { pattern, autoStart, parallel, fixRounds, freshReviewer, delivery, review, planReview, finalReview, instructions } = settings;
+  return { pattern, autoStart, parallel, fixRounds, freshReviewer, delivery, review, planReview, finalReview, instructions, ...overrides };
 }
 
 /**
@@ -397,6 +404,8 @@ export const orchestratorSettings = defineSettings({
     /** What a run that finished with every task merged does with its integration branch. */
     delivery: DeliverySchema.default("manual"),
     pattern: PatternSchema.default("delegate"),
+    /** Words the user adds to each role's instructions, in every conversation unless one sets its own. */
+    instructions: RoleInstructionsSchema.default({}),
     review: z.boolean().default(true),
     planReview: z.boolean().default(false),
     finalReview: z.boolean().default(false),
@@ -427,6 +436,7 @@ export const RepoConfigSchema = z.object({
   fixRounds: FixRoundsSchema.optional(),
   freshReviewer: z.boolean().optional(),
   review: z.boolean().optional(),
+  instructions: RoleInstructionsSchema.optional(),
   planReview: z.boolean().optional(),
   finalReview: z.boolean().optional(),
   // No `autoStart` nor `delivery`: whether a plan waits for approval and whether a run pushes or merges are the
@@ -464,6 +474,7 @@ export function withRepoConfig(host: OrchestratorSettings, repo: RepoConfig): Or
     planReview: repo.planReview ?? host.planReview,
     finalReview: repo.finalReview ?? host.finalReview,
     pattern: host.pattern,
+    instructions: { ...host.instructions, ...repo.instructions },
     autoStart: host.autoStart,
     delivery: host.delivery,
     workflows: host.workflows,
