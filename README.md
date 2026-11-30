@@ -40,8 +40,10 @@ New to it? Follow the [getting started guide](docs/getting-started.md).
 2. **Integration branch.** `orchestrator/<request>-<id>` is created from the current branch, in its own worktree.
 3. **Parallel tasks.** Each ready task runs in a worktree branched from the integration branch. A task whose dependency fails is blocked.
 4. **Review.** The orchestrator computes the diff itself and gives it to a new reviewer in a read-only mode, which returns a JSON verdict.
-5. **Fixes.** Blocking findings go back to the same implementer, at most N rounds, each followed by a new review.
-6. **Merge.** An approved task is committed on its branch and merged into the integration branch, one at a time. When a task merged first changed the same lines, the task is replayed on the latest integration branch: its implementer resolves the conflict and a new reviewer checks it again. After two replays the task fails.
+5. **Fixes.** Blocking findings go back to the same implementer, at most N rounds. After each round the task's reviewer goes on: it is shown only what changed since its verdict and checks its findings first. **A fresh reviewer each round** in the settings starts a new one instead, told what the last review asked for.
+6. **Merge.** An approved task is committed on its branch and merged into the integration branch, one at a time. When a task merged first changed the same lines, the task is replayed on the latest integration branch: its implementer resolves the conflict and the reviewer checks the whole change again. After two replays the task fails.
+
+Prompts open with what every task of a run shares (rules, answer shape, plan) and end with the task's own part, and agents go on rather than restart, so providers serve most of each prompt from their cache. The run view shows, per role, the tokens sent and the share served from cache, for providers whose counting is known (Claude, Codex, OpenCode, Mistral Vibe, Antigravity).
 
 When the run is done, its card and the panel offer:
 
@@ -75,6 +77,7 @@ A repository can commit its own team in `.agents/orchestrator.json`. It wins ove
   "modes": { "implementer": "@full", "reviewer": "auto" },
   "parallel": 2,
   "fixRounds": 1,
+  "freshReviewer": false,
   "timeoutMinutes": { "review": 10 }
 }
 ```

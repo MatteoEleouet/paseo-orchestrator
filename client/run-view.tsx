@@ -5,6 +5,8 @@ import { useMutation } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { Text, View } from "react-native";
 import { errorMessage } from "../shared/format";
+import { ROLES } from "../shared/settings";
+import { cachedShare, compactCount } from "../shared/usage";
 import {
   approveRun,
   cancelRun,
@@ -112,6 +114,16 @@ export function RunView({
           {t("run.integrationBranch", { branch: run.integration.branch })}
         </Text>
       ) : null}
+      {ROLES.map((role) => {
+        const usage = run.usage[role];
+        const share = usage ? cachedShare(usage) : null;
+        if (!usage || share === null) return null;
+        return (
+          <Text key={role} style={styles.muted}>
+            {t("run.cacheUsage", { role: t(`role.${role}`), tokens: compactCount(usage.promptTokens), share })}
+          </Text>
+        );
+      })}
       {run.error ? <Text style={styles.danger}>{run.error}</Text> : null}
       <FollowUpActions card={toRunCard(run)} theme={theme} />
       <View style={styles.wrap}>

@@ -155,6 +155,11 @@ export const orchestratorSettings = defineSettings({
     parallel: ParallelSchema.default(3),
     /** Correction rounds a task gets after a review asks for changes. */
     fixRounds: FixRoundsSchema.default(2),
+    /**
+     * A new reviewer for each review round. By default the first one goes on: it remembers its findings and
+     * the provider reuses the conversation it has already read (prompt cache).
+     */
+    freshReviewer: z.boolean().default(false),
     timeoutMinutes: TimeoutsSchema.prefault({}),
   }),
 });
@@ -172,6 +177,7 @@ export const RepoConfigSchema = z.object({
   modes: PerRoleSchema.default({}),
   parallel: ParallelSchema.optional(),
   fixRounds: FixRoundsSchema.optional(),
+  freshReviewer: z.boolean().optional(),
   timeoutMinutes: TimeoutsSchema.partial().optional(),
 });
 export type RepoConfig = z.infer<typeof RepoConfigSchema>;
@@ -199,6 +205,7 @@ export function withRepoConfig(host: OrchestratorSettings, repo: RepoConfig): Or
     modes: perRole(repo, host.modes, repo.modes),
     parallel: repo.parallel ?? host.parallel,
     fixRounds: repo.fixRounds ?? host.fixRounds,
+    freshReviewer: repo.freshReviewer ?? host.freshReviewer,
     timeoutMinutes: { ...host.timeoutMinutes, ...repo.timeoutMinutes },
   };
 }

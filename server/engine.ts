@@ -19,6 +19,7 @@ import {
   type TaskState,
 } from "../shared/run";
 import { orchestratorSettings, ROLE_ACCESS, type OrchestratorSettings, type Role } from "../shared/settings";
+import { addUsage, turnUsage, type UsageSnapshot } from "../shared/usage";
 import { isBlocking, parseVerdict, type Verdict } from "../shared/verdict";
 import {
   agentConfig,
@@ -49,6 +50,7 @@ import {
   restoreReviewedState,
   reviewedState,
   stagedChanges,
+  treeChanges,
 } from "./git";
 import {
   conflictMarkersVerdict,
@@ -61,6 +63,7 @@ import {
   plannerPrompt,
   redoPrompt,
   reviewerPrompt,
+  reviewFollowUpPrompt,
 } from "./prompts";
 import { KeyedQueue } from "./queue";
 import {
@@ -82,8 +85,22 @@ type TurnStart = Parameters<typeof finishTurn>[1];
 interface Limits {
   parallel: number;
   fixRounds: number;
+  freshReviewer: boolean;
   implementMs: number;
   reviewMs: number;
+}
+
+/** What a task's reviews carry from one round to the next. */
+interface ReviewThread {
+  /**
+   * The reviewer that goes on, with the staged tree it judged last and the base that tree was taken from;
+   * null before its first review or with a fresh reviewer per round.
+   */
+  reviewer: { agent: AgentHandle; tree: string; base: string } | null;
+  /** The implementer's summaries since the last verdict; null until the work changes. */
+  since: { summary: string } | null;
+  /** The last verdict a reviewer gave, not one the orchestrator made up (no changes, markers left). */
+  verdict: Verdict | null;
 }
 
 /** A run in progress: its cancel switch and the agents a cancel must stop. */
@@ -111,6 +128,8 @@ export class Engine {
   private readonly serial = new KeyedQueue();
   /** One plan at a time per composer planner, so two quick proposals cannot both stay launchable. */
   private readonly proposals = new KeyedQueue();
+  /** Each agent's usage after its last turn, from which the next turn's own usage is worked out. */
+  private readonly usageSeen = new WeakMap<AgentHandle, UsageSnapshot>();
 
   constructor(
     private readonly settings: PluginSettings<typeof orchestratorSettings.schema>,
@@ -555,8 +574,13 @@ export class Engine {
     });
     task.implementerAgentId = implementer.id;
     await this.save(run, paseo);
-    await this.turn(run, implementer, (ms) => implementer.waitForFinish(ms), turn, (t) => t.implementation());
+    await this.turn(run, implementer, "implementer", (ms) => implementer.waitForFinish(ms), turn, (t) => t.implementation());
 
+    const thread: ReviewThread = { reviewer: null, since: null, verdict: null };
+    // A review can end without a reviewer (markers left, nothing changed): summaries add up until one reads them.
+    const changed = (summary: string) => {
+      thread.since = { summary: [thread.since?.summary, summary].filter(Boolean).join("\n") };
+    };
     for (let replays = 0; ; replays += 1) {
       for (;;) {
         this.checkpoint(run);
@@ -564,14 +588,14 @@ export class Engine {
         await this.save(run, paseo);
         // The review must judge the branch that merges.
         await requireBranch(directory, branch);
-        const verdict = await this.review(run, task, planTask, workspace, directory, limits, { base, replayed });
+        const verdict = await this.review(run, task, planTask, workspace, directory, limits, { base, replayed }, thread);
         task.verdict = verdict;
         if (!isBlocking(verdict)) break;
         if (task.round >= limits.fixRounds) throw new UserError((t) => t.findingsRemain());
         task.round += 1;
         task.status = "fixing";
         await this.save(run, paseo);
-        await this.turn(run, implementer, (ms) => implementer.run(fixPrompt(verdict), { timeoutMs: ms }), turn, (t) => t.fix());
+        changed(await this.turn(run, implementer, "implementer", (ms) => implementer.run(fixPrompt(verdict), { timeoutMs: ms }), turn, (t) => t.fix()));
       }
 
       this.checkpoint(run);
@@ -597,8 +621,11 @@ export class Engine {
         : replay.conflicts.length > 0
           ? conflictPrompt(integration.branch, replay.conflicts)
           : null;
-      if (!prompt) continue;
-      await this.turn(run, implementer, (ms) => implementer.run(prompt, { timeoutMs: ms }), turn, (t) => t.conflictResolution());
+      changed(
+        prompt
+          ? await this.turn(run, implementer, "implementer", (ms) => implementer.run(prompt, { timeoutMs: ms }), turn, (t) => t.conflictResolution())
+          : "",
+      );
     }
     task.status = "done";
     await this.save(run, paseo);
@@ -607,8 +634,10 @@ export class Engine {
   }
 
   /**
-   * Asks a fresh reviewer for a verdict on everything the task changed since `base`. While a file a replay
-   * left in conflict still holds markers, the implementer gets it back without a review.
+   * Asks for a verdict on everything the task changed since `base`. The task's reviewer goes on from one
+   * round to the next, shown only what changed since its last verdict, unless the settings want a fresh
+   * one per round. While a file a replay left in conflict still holds markers, the implementer gets it
+   * back without a review.
    */
   private async review(
     run: Run,
@@ -618,6 +647,7 @@ export class Engine {
     directory: string,
     limits: Limits,
     scope: { base: string; replayed: string[] },
+    thread: ReviewThread,
   ): Promise<Verdict> {
     const { stat, diff } = await stagedChanges(directory, scope.base);
     if (diff === "") return NO_CHANGES_VERDICT;
@@ -628,16 +658,33 @@ export class Engine {
       throw new UserError((t) => t.diffTooLarge(MAX_DIFF_CHARS));
     }
     const shown = await reviewedState(directory);
-    const reviewer = await this.createWorker(run, workspace, "reviewer", {
-      title: textOf(run).reviewTitle(task.id, task.reviewerAgentIds.length + 1),
-      prompt: reviewerPrompt(requirePlan(run), planTask, stat, diff),
-    });
-    task.reviewerAgentIds.push(reviewer.id);
-    await this.persist(run);
-    const verdict = await this.askJson(run, reviewer, "reviewer", (ms) => reviewer.waitForFinish(ms), parseVerdict, {
-      timeoutMs: limits.reviewMs,
-      onPermission: IGNORE_PERMISSION,
-    });
+    const answer = { timeoutMs: limits.reviewMs, onPermission: IGNORE_PERMISSION };
+    const { reviewer, since } = thread;
+    let verdict: Verdict;
+    if (reviewer && since) {
+      // On the same base, the trees it judged and is shown now: what changed since its verdict, unless that is
+      // no smaller than the whole change. A replay moved the base: the whole change again.
+      const replayed = reviewer.base !== scope.base;
+      const delta = replayed ? null : await treeChanges(directory, reviewer.tree, shown.tree).catch(() => null);
+      const changes = delta && delta.diff.length < diff.length ? { ...delta, whole: false } : { stat, diff, whole: true };
+      const prompt = reviewFollowUpPrompt(replayed ? "replay" : "fix", since.summary, changes);
+      verdict = await this.askJson(run, reviewer.agent, "reviewer", (ms) => reviewer.agent.run(prompt, { timeoutMs: ms }), parseVerdict, answer);
+      Object.assign(reviewer, { tree: shown.tree, base: scope.base });
+    } else {
+      // A fresh reviewer after fixes is told what the last reviewer asked for, so it checks that first.
+      const asked = thread.verdict && isBlocking(thread.verdict) ? thread.verdict : null;
+      const earlier = since && asked ? { findings: asked.findings, summary: since.summary } : null;
+      const agent = await this.createWorker(run, workspace, "reviewer", {
+        title: textOf(run).reviewTitle(task.id, task.reviewerAgentIds.length + 1),
+        prompt: reviewerPrompt(requirePlan(run), planTask, stat, diff, earlier),
+      });
+      task.reviewerAgentIds.push(agent.id);
+      await this.persist(run);
+      verdict = await this.askJson(run, agent, "reviewer", (ms) => agent.waitForFinish(ms), parseVerdict, answer);
+      thread.reviewer = limits.freshReviewer ? null : { agent, tree: shown.tree, base: scope.base };
+    }
+    thread.since = null;
+    thread.verdict = verdict;
     // A reviewer given a mode that runs commands may have changed the worktree; only what it judged is kept.
     await restoreReviewedState(directory, shown);
     return verdict;
@@ -670,14 +717,24 @@ export class Engine {
   private async turn(
     run: Run,
     agent: AgentHandle,
+    role: Role,
     start: TurnStart,
     options: Omit<TurnOptions, "signal">,
     step: Message,
   ): Promise<string> {
     const outcome = await finishTurn(agent, start, { ...options, signal: this.signalOf(run) });
+    this.recordUsage(run, role, agent);
     if (outcome.ok) return outcome.text;
     if (agent !== this.active.get(run.id)?.planner) await archiveAgent(agent);
     throw new UserError((t) => t.stepFailed(step(t), outcome.error(t)));
+  }
+
+  /** Adds what the agent's last turn sent to its role's total; the next save keeps it. */
+  private recordUsage(run: Run, role: Role, agent: AgentHandle): void {
+    const current = agent.lastUsage;
+    const turn = turnUsage(run.roles[role].provider, this.usageSeen.get(agent) ?? null, current);
+    if (current) this.usageSeen.set(agent, current);
+    if (turn) run.usage[role] = addUsage(run.usage[role], turn);
   }
 
   /** Runs a turn that must answer with JSON, and gives the agent one chance to fix an unreadable answer. */
@@ -690,11 +747,11 @@ export class Engine {
     options: Omit<TurnOptions, "signal" | "access">,
   ): Promise<T> {
     const turn = { ...options, access: ROLE_ACCESS[role] };
-    const first = parse(await this.turn(run, agent, firstTurn, turn, (t) => t.answer()));
+    const first = parse(await this.turn(run, agent, role, firstTurn, turn, (t) => t.answer()));
     if (first.ok) return first.value;
     const correction = jsonCorrectionPrompt(first.error);
     const second = parse(
-      await this.turn(run, agent, (ms) => agent.run(correction, { timeoutMs: ms }), turn, (t) => t.correctedAnswer()),
+      await this.turn(run, agent, role, (ms) => agent.run(correction, { timeoutMs: ms }), turn, (t) => t.correctedAnswer()),
     );
     if (!second.ok) throw new UserError((t) => t.unusableAnswer(second.error));
     return second.value;
@@ -810,6 +867,7 @@ async function newRun(
     cleanedAt: null,
     pullRequestUrl: null,
     mergedAt: null,
+    usage: {},
     createdAt: now,
     updatedAt: now,
   };
@@ -869,6 +927,7 @@ function limitsOf(settings: OrchestratorSettings): Limits {
   return {
     parallel: settings.parallel,
     fixRounds: settings.fixRounds,
+    freshReviewer: settings.freshReviewer,
     implementMs: minutes(settings.timeoutMinutes.implement),
     reviewMs: minutes(settings.timeoutMinutes.review),
   };

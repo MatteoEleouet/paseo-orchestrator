@@ -65,7 +65,7 @@ Le panneau **Orchestrateur** de l'espace de travail garde l'historique du dépô
 
 ## 7. Fixer ton équipe par défaut
 
-**Réglages → Plugins → Orchestrateur** contient l'équipe de départ de chaque exécution : le modèle et l'effort de chaque rôle, et le mode de l'implémenteur et du relecteur. On y règle aussi le nombre de tâches en parallèle, les tours de correction et les délais.
+**Réglages → Plugins → Orchestrateur** contient l'équipe de départ de chaque exécution : le modèle et l'effort de chaque rôle, et le mode de l'implémenteur et du relecteur. On y règle aussi le nombre de tâches en parallèle, les tours de correction, un relecteur neuf à chaque tour ou non, et les délais.
 
 Un dépôt peut commiter sa propre équipe dans `.agents/orchestrator.json` ; elle passe devant les réglages. Le format est dans le [README](../README.fr.md#équipe-du-dépôt).
 

@@ -75,6 +75,18 @@ export async function stagedChanges(dir: string, base = "HEAD"): Promise<{ stat:
   return { stat, diff };
 }
 
+/**
+ * The stat and diff between two trees already written, such as the one a reviewer judged and the one it is
+ * shown now. Nothing is staged: the second tree is exactly what will be committed.
+ */
+export async function treeChanges(dir: string, from: string, to: string): Promise<{ stat: string; diff: string }> {
+  const [stat, diff] = await Promise.all([
+    git(dir, ["diff", "--stat", ...PLAIN_DIFF, from, to]),
+    git(dir, ["diff", ...PLAIN_DIFF, from, to]),
+  ]);
+  return { stat, diff };
+}
+
 /** What a reviewer is shown: the branch, its tip and the staged tree, and the git setup that will commit it. */
 export interface ReviewedState {
   branch: string;

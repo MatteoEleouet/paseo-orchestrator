@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **The reviewer goes on.** After each fix round the task's reviewer continues its conversation instead of a new one starting: it is shown only what changed since its verdict, checks its findings first and raises new ones only for real bugs, so reviews converge and the provider serves the conversation from its cache. After a replay it checks the whole change again. **A fresh reviewer each round** (settings, or `freshReviewer` in `.agents/orchestrator.json`) brings back a new reviewer per round, now told what the last review asked for and what the implementer answered.
+- **Prompts built for the provider's cache.** Implementer and reviewer prompts open with what every task of a run shares (rules, answer shape, goal, decisions, criteria) and end with the task's own part.
+- **Cache measured.** The run view shows, per role, the tokens sent and the share the provider served from its cache. Each provider counts its own way (per turn or per conversation, cache inside the input count or not); Claude, Codex, OpenCode, Mistral Vibe and Antigravity are read correctly, others are not shown.
+
 ## 0.2.2
 
 - The overview and the README say that a repository's `.agents/orchestrator.json` can give the implementer and the reviewer full access, so read it in a repository you cloned (registry review advice).
