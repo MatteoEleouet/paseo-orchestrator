@@ -35,15 +35,14 @@ export interface TeamRow {
   onLevel?: (level: string) => void | Promise<void>;
   /** The modes the role may run in besides its automatic one; absent for the planner and the default team. */
   modes?: ModeChoice[];
-  /** The mode picked, or null for the automatic one. */
+  /** The mode picked, or null for the default one. */
   mode?: string | null;
-  /** The name of the mode the automatic choice resolves to on this provider. */
+  /** The name and id of the mode the default resolves to on this provider. */
   autoMode?: string;
-  /** The name of the mode full access resolves to on this provider. */
+  autoModeId?: string;
+  /** The name and id of the mode full access resolves to on this provider. */
   fullMode?: string;
-  /** What a mode picked by hand means for this role, and what a mode acting without asking does. */
-  modeNote?: string;
-  modeDangerNote?: string;
+  fullModeId?: string;
   onMode?: (mode: string | null) => void | Promise<void>;
 }
 
@@ -237,9 +236,9 @@ export function RoleControls({
           modes={row.modes}
           mode={row.mode ?? null}
           autoMode={row.autoMode}
+          autoModeId={row.autoModeId}
           fullMode={row.fullMode}
-          note={row.modeNote}
-          dangerNote={row.modeDangerNote ?? ""}
+          fullModeId={row.fullModeId}
           theme={theme}
           disabled={pending}
           onMode={(mode) => run(() => onMode(mode))}

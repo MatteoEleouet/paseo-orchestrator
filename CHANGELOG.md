@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **No model picked for you.** A new install has no profile and no team: the planner is the composer's model, and the implementer and the reviewer take the planner's until you pick another. Settings saved by earlier versions keep the profiles and team they had.
+- **Any provider can review.** Only the planner needs a read-only mode, since it works in your checkout; a reviewer without one runs in the mode it has, its changes undone before the merge.
+- **Modes for unattended runs.** The implementer defaults to its provider's mode that asks the least, and the mode menu only offers modes that act without asking, each once, without the red warning.
 - **The Careful workflow.** Two options, off by default since they add agent turns: **Review the plan before any code** (a reviewer reads the plan and the code; when it blocks, the planner corrects the plan once and the corrected plan runs) and **Review the whole change at the end** (once every task merged, a reviewer judges all of them together against the plan; one fix round on the integration branch, otherwise nothing is delivered and the card says why). The same reviewer does both, so its second review reads from the provider's cache and remembers the risks it raised. **Careful** in the picker turns both on; the run card shows where each check stands.
 - **Named workflows.** The Workflow dialog opens on a picker: **Plan and delegate**, the default, follows the settings; any setup can be saved under a name (planner's model, implementer, reviewer and step options) and picked again in one tap, in any conversation. The dialog says when the picked workflow was changed since, and the composer's button shows its name. Saved workflows are listed, and deleted, under Settings.
 - **An implementer that cannot do its task honestly says so.** Its rules now ask it to stop and explain rather than weaken the verification or touch other files.

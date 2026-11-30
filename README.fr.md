@@ -22,7 +22,7 @@ Chaque rôle prend le modèle que tu choisis, avec son niveau de réflexion : Cl
 
 - Paseo 0.18.1 ou plus, plugins activés (Réglages → Plugins).
 - Un dépôt git sur une branche, avec `user.name` et `user.email` configurés : l'orchestrateur commite chaque tâche relue.
-- Au moins un fournisseur avec un mode lecture seule (plan) pour le planificateur et le relecteur : Claude, Antigravity et OpenCode en ont un. Codex n'en a pas : il peut implémenter, pas planifier ni relire.
+- Au moins un fournisseur avec un mode lecture seule (plan) pour le planificateur : Claude, Antigravity et OpenCode en ont un. Codex n'en a pas : il peut implémenter et relire, pas planifier.
 
 ## Installer
 
@@ -60,10 +60,11 @@ Une exécution en échec, interrompue ou annulée propose **Relancer les tâches
 
 - Un rôle prend n'importe quel modèle enregistré dans Paseo, écrit `fournisseur/modèle` comme dans Paseo (`claude/claude-opus-5-5`, `opencode/opencode/hy4-flash-free`), ou un profil nommé des réglages.
 - Le planificateur tourne toujours dans le mode lecture seule de son fournisseur : il travaille dans ton dépôt, pas dans un worktree. Dans le composer, le choix de mode est le sien : c'est pour ça qu'il reste sur Plan. Il ne lance pas d'agents lui-même : l'équipe choisie part quand tu valides le plan, et un agent que le planificateur lancerait de lui-même est arrêté aussitôt.
-- L'implémenteur prend par défaut un mode auto relu (Claude auto, Codex auto-review, Antigravity auto, Mistral Vibe smart-approve, OpenCode build). Tu peux choisir **Accès complet**, qui suit le modèle (Claude bypass, Codex et Antigravity full access, Mistral Vibe auto-approve, OpenCode build) et reste quand tu changes de modèle, ou n'importe quel autre mode de son fournisseur. En accès complet, l'implémenteur lance des commandes sans demander de permission.
-- Le relecteur est en lecture seule par défaut. Tu peux lui donner un mode qui lance des commandes, accès complet compris, par exemple pour qu'il passe les tests : ce qu'il modifie, indexe ou commite dans le worktree de la tâche est annulé avant le commit, et un relecteur qui change de branche ou modifie la configuration ou les hooks git arrête la tâche.
+- Le plugin ne choisit aucun modèle à ta place. Une installation neuve n'a aucun profil : le planificateur est le modèle choisi dans le composer, l'implémenteur et le relecteur prennent celui du planificateur tant que tu n'en choisis pas un autre (le panneau Orchestrateur, hors du composer, demande un planificateur).
+- Une exécution tourne sans toi : l'implémenteur prend par défaut le mode de son fournisseur qui demande le moins (Claude bypass, Codex et Antigravity full access, Mistral Vibe auto-approve, OpenCode build), gardé quand tu changes de modèle. Le menu des modes ne propose que des modes qui agissent sans demander : un mode qui s'arrête pour une permission bloquerait l'exécution.
+- Le relecteur est en lecture seule par défaut, et n'importe quel fournisseur peut relire : sans mode lecture seule, il tourne dans le mode qu'il a. Tu peux lui donner un mode qui lance des commandes, accès complet compris, par exemple pour qu'il passe les tests : ce qu'il modifie, indexe ou commite dans le worktree de la tâche est annulé avant le commit, et un relecteur qui change de branche ou modifie la configuration ou les hooks git arrête la tâche.
 - L'accès complet n'est pas un bac à sable : un implémenteur ou un relecteur en accès complet peut faire tout ce que tu peux faire sur cette machine. Les garanties ci-dessus limitent la fusion au travail relu ; elles ne confinent pas l'agent.
-- Avant de démarrer, chaque rôle est vérifié : fournisseur disponible, modèle proposé, niveau de réflexion et mode existants pour ce modèle, mode lecture seule pour le planificateur et le relecteur, identité git configurée.
+- Avant de démarrer, chaque rôle est vérifié : fournisseur disponible, modèle proposé, niveau de réflexion et mode existants pour ce modèle, mode lecture seule pour le planificateur, identité git configurée.
 
 ## Équipe du dépôt
 

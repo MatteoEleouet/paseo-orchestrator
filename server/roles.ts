@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { formatIssues } from "../shared/format";
-import { findModel, FULL_ACCESS, fullAccessMode, pickMode, type ModeInfo } from "../shared/provider";
+import { defaultModeOf, findModel, FULL_ACCESS, fullAccessMode, pickMode, type ModeInfo } from "../shared/provider";
 import {
   composerTeamOf,
   parseModelRef,
@@ -9,6 +9,7 @@ import {
   RepoConfigSchema,
   resolveProfile,
   ROLE_ACCESS,
+  UNSET_ROLE,
   ROLES,
   withRepoConfig,
   type ComposerTeam,
@@ -53,13 +54,30 @@ export async function effectiveSettings(host: OrchestratorSettings, repoDir: str
 
 /**
  * Picks each role's profile and reasoning level. A choice made for this run wins whole: its level,
- * or the profile's own when it has none. Otherwise the settings' role and level apply.
+ * or the profile's own when it has none. Otherwise the settings' role and level apply. A role nobody set
+ * takes the planner's model; the planner itself is given (the composer's) or must be set.
  */
-export function selectRoles(settings: OrchestratorSettings, choices: Partial<Record<Role, RoleChoice>>): Record<Role, Profile> {
+export function selectRoles(
+  settings: OrchestratorSettings,
+  choices: Partial<Record<Role, RoleChoice>>,
+  planner?: Profile,
+): Record<Role, Profile> {
   const selected = {} as Record<Role, Profile>;
   for (const role of ROLES) {
     const choice = choices[role];
+    if (role === "planner" && planner) {
+      selected.planner = planner;
+      continue;
+    }
     const ref = choice?.profile ?? settings.roles[role];
+    if (ref === UNSET_ROLE) {
+      if (role === "planner") throw new UserError((t) => t.plannerNotChosen());
+      // Its model only: the planner's modes are read-only ones, the role picks its own.
+      const { readMode: _read, writeMode: _write, ...model } = selected.planner;
+      const thinking = choice ? choice.thinking : settings.thinking[role];
+      selected[role] = { ...model, ...(thinking ? { thinking } : {}) };
+      continue;
+    }
     const profile = resolveProfile(settings.profiles, ref);
     if (!profile) {
       throw new UserError((t) => t.notAProfileOrModel(t.role[role], ref));
@@ -105,7 +123,7 @@ export async function prepareRoles(
     const modes = await catalog.modes(profile.provider);
     const access = ROLE_ACCESS[role];
     const chosen = access === "read" ? profile.readMode : profile.writeMode;
-    const mode = chosen === FULL_ACCESS ? fullAccessMode(modes) : (chosen ?? pickMode(modes, access));
+    const mode = chosen === FULL_ACCESS ? fullAccessMode(modes) : (chosen ?? (role === "planner" ? pickMode(modes, access) : defaultModeOf(modes, access)));
     if (mode && modes.length > 0 && !modes.some((entry) => entry.id === mode)) {
       throw new UserError((t) => t.modeNotOffered(who(t), profile.provider, mode));
     }
@@ -202,16 +220,7 @@ export async function composerRoles(
   settings: OrchestratorSettings,
   planner: PlannerSnapshot,
 ): Promise<Record<Role, Profile>> {
-  // A role left on default follows the repository's team, or the plugin settings.
-  const team = selectRoles(settings, {
-    implementer: planner.team.implementer ?? undefined,
-    reviewer: planner.team.reviewer ?? undefined,
-  });
   const catalog = new ProviderCatalog(paseo);
-  const [implementer, reviewer] = await Promise.all([
-    withModelLabel(catalog, team.implementer),
-    withModelLabel(catalog, team.reviewer),
-  ]);
   const model = planner.model ?? "default";
   // The name is only a label: a provider that cannot list its models leaves the raw id.
   const listed = planner.model ? findModel(await catalog.models(planner.provider).catch(() => []), model) : undefined;
@@ -223,5 +232,15 @@ export async function composerRoles(
     thinking: planner.thinking ?? undefined,
     readMode: planner.mode ?? undefined,
   };
+  // A role left on default follows the repository's team, or the plugin settings, or else the planner's model.
+  const team = selectRoles(
+    settings,
+    { implementer: planner.team.implementer ?? undefined, reviewer: planner.team.reviewer ?? undefined },
+    plannerProfile,
+  );
+  const [implementer, reviewer] = await Promise.all([
+    withModelLabel(catalog, team.implementer),
+    withModelLabel(catalog, team.reviewer),
+  ]);
   return { planner: plannerProfile, implementer, reviewer };
 }

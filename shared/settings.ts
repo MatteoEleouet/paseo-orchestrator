@@ -10,6 +10,12 @@ export type Role = (typeof ROLES)[number];
 /** The planner and the reviewer never edit files; only the implementer writes. */
 export const ROLE_ACCESS: Record<Role, Access> = { planner: "read", implementer: "write", reviewer: "read" };
 
+/**
+ * The models a role's menu offers. Only the planner needs a read-only mode, since it works in the user's own
+ * checkout; whatever a reviewer changes is undone before the merge, so any provider can review.
+ */
+export const MENU_ACCESS: Record<Role, Access> = { planner: "read", implementer: "write", reviewer: "write" };
+
 
 /** A named launch configuration that any role can point to. */
 export const ProfileSchema = z.object({
@@ -30,27 +36,11 @@ export type Profile = z.infer<typeof ProfileSchema>;
 /** A role's profile once resolved: a named profile, or a host model whose id is its `provider/model`. */
 export const RoleProfileSchema = ProfileSchema.extend({ id: z.string().min(1) });
 
-export const DEFAULT_PROFILES: Profile[] = [
-  { id: "neon", label: "Gemini 4 Neon", provider: "antigravity", model: "gemini-4-neon", thinking: "high" },
-  { id: "hy4", label: "Hy4 Flash (free)", provider: "opencode", model: "opencode/hy4-flash-free" },
-  {
-    id: "deepseek-flash",
-    label: "DeepSeek v4.1 Flash (free)",
-    provider: "opencode",
-    model: "opencode/deepseek-v4.1-flash-free",
-  },
-  {
-    id: "muse",
-    label: "Muse Spark 1.3 (OpenCode Go)",
-    provider: "opencode",
-    model: "opencode-go/muse-spark-1.3-contributor",
-  },
-  { id: "sonnet", label: "Claude Sonnet 5.5", provider: "claude", model: "claude-sonnet-5-5" },
-  { id: "opus", label: "Claude Opus 5.5", provider: "claude", model: "claude-opus-5-5" },
-  { id: "mistral-large", label: "Mistral Large 4 (Vibe)", provider: "mistral-vibe", model: "mistral-large-4-0" },
-  { id: "glm", label: "GLM 5.3 (Vibe)", provider: "mistral-vibe", model: "zai-glm-5-3" },
-  { id: "deepseek-vibe", label: "DeepSeek V4.1 Flash (Vibe)", provider: "mistral-vibe", model: "deepseek-v4-1-flash-1017" },
-];
+/**
+ * A role left unset: the planner takes the composer's model, and the implementer and the reviewer take the
+ * planner's. The plugin never picks a model for anyone.
+ */
+export const UNSET_ROLE = "";
 
 /**
  * A role points to a profile by its id, or straight to a host model as `provider/model`, the way
@@ -75,9 +65,9 @@ export function resolveProfile(profiles: readonly Profile[], ref: string): Profi
 
 /** Each role's profile id or `provider/model`. */
 export const RoleAssignmentSchema = z.object({
-  planner: z.string().default("neon"),
-  implementer: z.string().default("hy4"),
-  reviewer: z.string().default("hy4"),
+  planner: z.string().default(UNSET_ROLE),
+  implementer: z.string().default(UNSET_ROLE),
+  reviewer: z.string().default(UNSET_ROLE),
 });
 
 /** A value per role, replacing the one of the role's profile; absent keeps the profile's. */
@@ -271,26 +261,59 @@ const TimeoutsSchema = z.object({
   review: z.number().int().min(1).max(120).default(15),
 });
 
-/** Default profiles added after version 1, which settings saved earlier do not list yet. */
+/** The profiles the plugin shipped before version 3, kept for settings saved then. */
+export const LEGACY_PROFILES: Profile[] = [
+  { id: "neon", label: "Gemini 4 Neon", provider: "antigravity", model: "gemini-4-neon", thinking: "high" },
+  { id: "hy4", label: "Hy4 Flash (free)", provider: "opencode", model: "opencode/hy4-flash-free" },
+  {
+    id: "deepseek-flash",
+    label: "DeepSeek v4.1 Flash (free)",
+    provider: "opencode",
+    model: "opencode/deepseek-v4.1-flash-free",
+  },
+  {
+    id: "muse",
+    label: "Muse Spark 1.3 (OpenCode Go)",
+    provider: "opencode",
+    model: "opencode-go/muse-spark-1.3-contributor",
+  },
+  { id: "sonnet", label: "Claude Sonnet 5.5", provider: "claude", model: "claude-sonnet-5-5" },
+  { id: "opus", label: "Claude Opus 5.5", provider: "claude", model: "claude-opus-5-5" },
+  { id: "mistral-large", label: "Mistral Large 4 (Vibe)", provider: "mistral-vibe", model: "mistral-large-4-0" },
+  { id: "glm", label: "GLM 5.3 (Vibe)", provider: "mistral-vibe", model: "zai-glm-5-3" },
+  { id: "deepseek-vibe", label: "DeepSeek V4.1 Flash (Vibe)", provider: "mistral-vibe", model: "deepseek-v4-1-flash-1017" },
+];
+
+/** Profiles version 2 added to the defaults, which settings saved by version 1 do not list yet. */
 const PROFILES_SINCE_V2 = ["mistral-large", "glm", "deepseek-vibe"];
 
-/** Brings settings saved by an older version up to date; a profile the user deleted stays deleted. */
+/**
+ * Brings settings saved by an older version up to date; a profile the user deleted stays deleted. Before
+ * version 3 the plugin shipped profiles and a team of its own: settings saved then keep them, as their user
+ * saw them, while new installs start with none.
+ */
 export function migrateSettings(values: unknown, fromVersion: number): unknown {
-  if (fromVersion >= 2 || typeof values !== "object" || values === null) return values;
-  const stored = values as { profiles?: unknown };
-  if (!Array.isArray(stored.profiles)) return values;
-  const ids = new Set(stored.profiles.map((profile: { id?: unknown }) => profile?.id));
-  const added = DEFAULT_PROFILES.filter((profile) => PROFILES_SINCE_V2.includes(profile.id) && !ids.has(profile.id));
-  return { ...stored, profiles: [...stored.profiles, ...added] };
+  if (fromVersion >= 3 || typeof values !== "object" || values === null) return values;
+  const stored = { ...(values as { profiles?: unknown; roles?: unknown }) };
+  if (!Array.isArray(stored.profiles)) stored.profiles = LEGACY_PROFILES;
+  else if (fromVersion < 2) {
+    const ids = new Set(stored.profiles.map((profile: { id?: unknown }) => profile?.id));
+    const added = LEGACY_PROFILES.filter((profile) => PROFILES_SINCE_V2.includes(profile.id) && !ids.has(profile.id));
+    stored.profiles = [...stored.profiles, ...added];
+  }
+  const roles = typeof stored.roles === "object" && stored.roles !== null ? stored.roles : {};
+  stored.roles = { planner: "neon", implementer: "hy4", reviewer: "hy4", ...roles };
+  return stored;
 }
 
 export const orchestratorSettings = defineSettings({
   id: "orchestrator",
   scope: "host",
-  version: 2,
+  version: 3,
   migrate: migrateSettings,
   schema: z.object({
-    profiles: z.array(ProfileSchema).default(DEFAULT_PROFILES),
+    /** The user's own shortcuts to models; every model of the host can be picked without one. */
+    profiles: z.array(ProfileSchema).default([]),
     roles: RoleAssignmentSchema.prefault({}),
     thinking: PerRoleSchema.prefault({}),
     /** The implementer's mode; the other roles always run read-only. */

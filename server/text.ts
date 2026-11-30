@@ -37,6 +37,7 @@ const en = {
   agentFailed: () => "the agent stopped on an error",
   repoConfigNotJson: (path: string) => `${path} is not valid JSON.`,
   repoConfigInvalid: (path: string, issues: string) => `${path} is invalid: ${issues}`,
+  plannerNotChosen: () => "Choose the planner's model: in the form, or under Settings, Plugins, Orchestrator.",
   notAProfileOrModel: (role: string, ref: string) => `${role}: "${ref}" is neither a profile nor a model (provider/model).`,
   providerUnavailable: (who: string, provider: string, reason: string | null) =>
     `${who}: provider ${provider} is not available on this host${reason ? `: ${reason}` : ""}.`,
@@ -137,6 +138,7 @@ const fr: ServerText = {
   agentFailed: () => "l'agent s'est arrêté sur une erreur",
   repoConfigNotJson: (path) => `${path} n'est pas du JSON valide.`,
   repoConfigInvalid: (path, issues) => `${path} est invalide : ${issues}`,
+  plannerNotChosen: () => "Choisis le modèle du planificateur : dans le formulaire, ou dans Réglages, Plugins, Orchestrateur.",
   notAProfileOrModel: (role, ref) => `${role} : « ${ref} » n'est ni un profil ni un modèle (fournisseur/modèle).`,
   providerUnavailable: (who, provider, reason) =>
     `${who} : le fournisseur ${provider} n'est pas disponible sur cet hôte${reason ? ` : ${reason}` : ""}.`,

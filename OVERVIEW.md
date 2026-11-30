@@ -8,7 +8,7 @@ The orchestration is plugin code in the daemon. The planner returns a plan that 
 
 ## Setup
 
-Turn on Orchestrate in the composer: the model and reasoning picked there plan, in the provider's read-only mode. The Workflow button opens the steps in order (plan, implementation, review, delivery): each role's model (any model registered in Paseo, or a named profile), effort and, for the implementer and the reviewer, their mode, full access included; and each step's options, such as starting without approval or opening the pull request on its own. A default team lives under Settings, Plugins, Orchestrator; a repository can commit its own in `.agents/orchestrator.json`, which wins over the settings and can set the implementer's and the reviewer's mode, full access included. In a repository you cloned, read that file before a run. Requires a git repository with a checked-out branch and a git identity, and a provider with a read-only mode (Claude, Antigravity, OpenCode) for the planner and the reviewer.
+Turn on Orchestrate in the composer: the model and reasoning picked there plan, in the provider's read-only mode. The Workflow button opens the steps in order (plan, implementation, review, delivery): each role's model (any model registered in Paseo, or a named profile), effort and, for the implementer and the reviewer, their mode, full access included; and each step's options, such as starting without approval or opening the pull request on its own. A default team lives under Settings, Plugins, Orchestrator; a repository can commit its own in `.agents/orchestrator.json`, which wins over the settings and can set the implementer's and the reviewer's mode, full access included. In a repository you cloned, read that file before a run. Requires a git repository with a checked-out branch and a git identity, and a provider with a read-only mode (Claude, Antigravity, OpenCode) for the planner.
 
 ## Capabilities and data
 
@@ -17,5 +17,5 @@ Turn on Orchestrate in the composer: the model and reasoning picked there plan, 
 - Open a pull request pushes the integration branch to the remote the base branch tracks and opens the pull request with the GitHub CLI (`gh`).
 - Requests, code the agents read and task diffs are sent to the providers of the selected roles. Agents consume provider usage.
 - Task and merge commits use the local git identity.
-- Permission requests from read-only roles are refused. The implementer runs in a reviewed auto mode unless another mode is picked; a full access mode lets it run commands without asking. Agents a planner starts on its own are stopped.
-- Limits: a provider without a read-only mode cannot plan or review.
+- Permission requests from read-only roles are refused. A run goes on unattended: the implementer defaults to the mode that asks the least, and only modes that act without asking are offered. Agents a planner starts on its own are stopped.
+- Limits: a provider without a read-only mode cannot plan; it can implement and review.

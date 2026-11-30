@@ -22,7 +22,7 @@ Each role runs the model you pick, with its own reasoning level: Claude Opus or 
 
 - Paseo 0.18.1 or later, with plugins enabled (Settings → Plugins).
 - A git repository on a branch, with `user.name` and `user.email` set: the orchestrator commits each reviewed task.
-- At least one provider with a read-only (plan) mode for the planner and the reviewer: Claude, Antigravity and OpenCode have one. Codex has none, so it can implement but not plan or review.
+- At least one provider with a read-only (plan) mode for the planner: Claude, Antigravity and OpenCode have one. Codex has none, so it can implement and review but not plan.
 
 ## Install
 
@@ -60,10 +60,11 @@ A run that failed, was interrupted or was cancelled offers **Retry unfinished ta
 
 - A role points to any model registered in Paseo, written `provider/model` as Paseo does (`claude/claude-opus-5-5`, `opencode/opencode/hy4-flash-free`), or to a named profile from the settings.
 - The planner always runs in its provider's read-only mode: it works in your checkout, not in a worktree. In the composer, the mode picker belongs to the planner, which is why it stays on Plan. It does not launch agents itself: the team you picked runs once you approve the plan, and an agent the planner starts on its own is stopped at once.
-- The implementer runs in a reviewed auto mode by default (Claude auto, Codex auto-review, Antigravity auto, Mistral Vibe smart-approve, OpenCode build). You can pick **Full access**, which follows the model (Claude bypass, Codex and Antigravity full access, Mistral Vibe auto-approve, OpenCode build) and is kept when you change model, or any other mode of its provider. In full access the implementer runs commands without asking for permission.
-- The reviewer runs read-only by default. You can give it a mode that runs commands, full access included, for instance so it runs the tests: whatever it edits, stages or commits in the task's worktree is undone before the commit, and a reviewer that switches branches or changes git's configuration or hooks stops the task.
+- The plugin picks no model for you. A new install has no profile: the planner is the model picked in the composer, and the implementer and the reviewer take the planner's model until you pick another (the Orchestrator panel, outside the composer, asks for a planner).
+- A run goes on unattended, so the implementer defaults to its provider's mode that asks the least (Claude bypass, Codex and Antigravity full access, Mistral Vibe auto-approve, OpenCode build), kept when you change model. The mode menu only offers modes that act without asking: one that stops for a permission would stall the run.
+- The reviewer runs read-only by default, and any provider can review: one without a read-only mode runs in the mode it has. You can give it a mode that runs commands, full access included, for instance so it runs the tests: whatever it edits, stages or commits in the task's worktree is undone before the commit, and a reviewer that switches branches or changes git's configuration or hooks stops the task.
 - Full access is not a sandbox: an implementer or reviewer in full access can do anything you can on this machine. The guarantees above keep the merge to reviewed work; they do not contain the agent.
-- Before a run starts, every role is checked: provider available, model offered, reasoning level and mode existing for that model, read-only mode for the planner and the reviewer, git identity set.
+- Before a run starts, every role is checked: provider available, model offered, reasoning level and mode existing for that model, read-only mode for the planner, git identity set.
 
 ## Team file
 

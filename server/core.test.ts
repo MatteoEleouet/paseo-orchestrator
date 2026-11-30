@@ -5,7 +5,7 @@ import { canRetry, canShip, RunSchema, type RunStatus, type TaskState, type Task
 import { FULL_ACCESS, fullAccessMode, isDangerousMode, modeForNewModel, pickMode, type ModeInfo } from "../shared/provider";
 import {
   composerTeamOf,
-  DEFAULT_PROFILES,
+  LEGACY_PROFILES,
   migrateSettings,
   orchestratorSettings,
   parseModelRef,
@@ -228,7 +228,7 @@ describe("pullRequestBody", () => {
       planOnly: false,
       locale,
       status: "done",
-      roles: { planner: DEFAULT_PROFILES[0], implementer: DEFAULT_PROFILES[0], reviewer: DEFAULT_PROFILES[1] },
+      roles: { planner: LEGACY_PROFILES[0], implementer: LEGACY_PROFILES[0], reviewer: LEGACY_PROFILES[1] },
       plannerAgentId: null,
       plan: {
         goal: "Greet the user.",
@@ -321,7 +321,11 @@ describe("pickMode", () => {
   });
 });
 
-const hostSettings = (patch: Partial<OrchestratorSettings> = {}): OrchestratorSettings => ({ ...orchestratorSettings.schema.parse({}), ...patch });
+/** Settings as a user who kept the profiles and team the plugin shipped before version 3 has them. */
+const hostSettings = (patch: Partial<OrchestratorSettings> = {}): OrchestratorSettings => ({
+  ...orchestratorSettings.schema.parse({ profiles: LEGACY_PROFILES, roles: { planner: "neon", implementer: "hy4", reviewer: "hy4" } }),
+  ...patch,
+});
 
 describe("withRepoConfig", () => {
   it("lets the repository replace profiles by id, add profiles and override roles and limits", () => {
@@ -466,21 +470,21 @@ describe("model references", () => {
   });
 
   it("prefers a profile of that id, then reads the reference as a host model", () => {
-    assert.equal(resolveProfile(DEFAULT_PROFILES, "opus")?.label, "Claude Opus 5.5");
-    assert.deepEqual(resolveProfile(DEFAULT_PROFILES, "codex/gpt-6.2-sol"), {
+    assert.equal(resolveProfile(LEGACY_PROFILES, "opus")?.label, "Claude Opus 5.5");
+    assert.deepEqual(resolveProfile(LEGACY_PROFILES, "codex/gpt-6.2-sol"), {
       id: "codex/gpt-6.2-sol",
       label: "gpt-6.2-sol",
       provider: "codex",
       model: "gpt-6.2-sol",
     });
-    assert.equal(resolveProfile(DEFAULT_PROFILES, "absent"), undefined);
+    assert.equal(resolveProfile(LEGACY_PROFILES, "absent"), undefined);
   });
 
   it("lets a run freeze a role that runs straight on a host model", () => {
     const roles = {
-      planner: DEFAULT_PROFILES[0],
-      implementer: resolveProfile(DEFAULT_PROFILES, "opencode/opencode/hy4-flash-free"),
-      reviewer: DEFAULT_PROFILES[1],
+      planner: LEGACY_PROFILES[0],
+      implementer: resolveProfile(LEGACY_PROFILES, "opencode/opencode/hy4-flash-free"),
+      reviewer: LEGACY_PROFILES[1],
     };
     assert.equal(RunSchema.shape.roles.safeParse(roles).success, true);
   });
@@ -549,10 +553,31 @@ describe("migrateSettings", () => {
     assert.equal(migrated.parallel, 2);
   });
 
-  it("leaves current and profile-less settings alone", () => {
+  it("leaves settings of the current version alone", () => {
     const saved = { profiles: [] };
-    assert.equal(migrateSettings(saved, 2), saved);
-    assert.deepEqual(migrateSettings({ parallel: 4 }, 1), { parallel: 4 });
+    assert.equal(migrateSettings(saved, 3), saved);
+  });
+
+  it("keeps the profiles and team older settings relied on, now that new installs get none", () => {
+    // Saved without profiles nor roles: they were the shipped ones, kept as the user saw them.
+    const bare = migrateSettings({ parallel: 4 }, 2) as { profiles: { id: string }[]; roles: object; parallel: number };
+    assert.equal(bare.profiles.length, 9);
+    assert.deepEqual(bare.roles, { planner: "neon", implementer: "hy4", reviewer: "hy4" });
+    assert.equal(bare.parallel, 4);
+    // What the user chose stays: an emptied profile list, a role picked.
+    const chosen = migrateSettings({ profiles: [], roles: { planner: "claude/claude-opus-5-5" } }, 2) as { profiles: unknown[]; roles: object };
+    assert.deepEqual(chosen.profiles, []);
+    assert.deepEqual(chosen.roles, { planner: "claude/claude-opus-5-5", implementer: "hy4", reviewer: "hy4" });
+  });
+
+  it("gives a new install no model at all: roles follow the composer, then the planner", () => {
+    const fresh = orchestratorSettings.schema.parse({});
+    assert.deepEqual(fresh.profiles, []);
+    assert.deepEqual(fresh.roles, { planner: "", implementer: "", reviewer: "" });
+    const planner = { id: "composer", label: "Opus", provider: "claude", model: "claude-opus-5-5", readMode: "plan" };
+    const roles = selectRoles(fresh, {}, planner);
+    assert.deepEqual(roles.implementer, { id: "composer", label: "Opus", provider: "claude", model: "claude-opus-5-5" });
+    assert.throws(() => selectRoles(fresh, {}), /planner's model/);
   });
 });
 
@@ -608,7 +633,7 @@ describe("prepareRoles", () => {
       listModes: async (provider: string) => ({ modes: MODES[provider] }),
     },
   } as unknown as PaseoApi;
-  const profile = (id: string) => DEFAULT_PROFILES.find((p) => p.id === id) as Profile;
+  const profile = (id: string) => LEGACY_PROFILES.find((p) => p.id === id) as Profile;
   const team = (patch: Partial<Record<"planner" | "implementer" | "reviewer", Profile>> = {}) => ({
     planner: profile("neon"),
     implementer: profile("hy4"),
@@ -623,7 +648,8 @@ describe("prepareRoles", () => {
       modeId: "plan",
       thinkingOptionId: "high",
     });
-    assert.equal(agentConfig(roles.implementer, "implementer").modeId, "auto");
+    // A run goes on unattended: the implementer defaults to the mode that asks the least.
+    assert.equal(agentConfig(roles.implementer, "implementer").modeId, "bypassPermissions");
     assert.equal(agentConfig(roles.reviewer, "reviewer").modeId, "plan");
   });
 
@@ -652,12 +678,15 @@ describe("prepareRoles", () => {
     await assert.rejects(prepareRoles(paseo, team({ planner: { ...profile("neon"), thinking: "max" } })), /choices: low, high/);
   });
 
-  it("refuses a planner or reviewer on a provider without a read-only mode", async () => {
+  it("refuses a planner on a provider without a read-only mode, and lets any provider review", async () => {
     const buildOnly = {
       ...paseo,
       providers: { ...paseo.providers, listModes: async () => ({ modes: [{ id: "build", label: "Build" }] }) },
     } as unknown as PaseoApi;
     await assert.rejects(prepareRoles(buildOnly, team()), /no read-only mode/);
+    // Whatever a reviewer changes is undone before the merge: without a read-only mode it runs in the one it has.
+    const reviewer = await prepareRoles(buildOnly, team(), ["reviewer"]);
+    assert.equal(agentConfig(reviewer.reviewer, "reviewer").modeId, "build");
     // The same error, told in the language of whoever reads it.
     const error = await prepareRoles(buildOnly, team()).catch((caught: unknown) => caught);
     assert.match(messageIn("fr", error), /n'a pas de mode lecture seule/);

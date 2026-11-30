@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from "react";
 import { Text } from "react-native";
 import { errorMessage } from "../shared/format";
 import {
+  defaultModeOf,
   FULL_ACCESS,
   fullAccessMode,
   isDangerousMode,
@@ -36,6 +37,7 @@ import {
   REPO_CONFIG_PATH,
   sameLabel,
   resolveProfile,
+  MENU_ACCESS,
   ROLE_ACCESS,
   workflowOf,
   type ComposerTeam,
@@ -448,7 +450,7 @@ function CompactProfileSelect({ role, layout }: { role: TeamRole; layout: Plugin
   const { team, profiles, choice, update } = useCompactRole(role);
   const catalog = useModelCatalog(profiles);
   if (!team || !layout.compact) return null;
-  const options = [teamDefault(t), ...catalog.options(ROLE_ACCESS[role])];
+  const options = [teamDefault(t), ...catalog.options(MENU_ACCESS[role])];
   // A stored choice that no longer resolves shows as such, not as the default team.
   const current = choice ? catalog.describeRef(choice.profile) : undefined;
   if (current && !options.some((option) => option.id === current.id)) options.push(current);
@@ -493,14 +495,15 @@ function CompactModeSelect({ role, layout }: { role: TeamRole; layout: PluginCom
   const paseo = usePaseo();
   const { team, choice, profile, update } = useCompactRole(role);
   const modes = useQuery({ ...hostQueries.modes(paseo, profile?.provider ?? ""), enabled: Boolean(profile) });
-  const acting = (modes.data ?? []).filter((mode) => !isReadOnlyMode(mode));
-  if (!team || !choice || !layout.compact || acting.length === 0) return null;
-  const access = ROLE_ACCESS[role];
   const all = modes.data ?? [];
-  const auto = modeLabel(all, (access === "write" ? profile?.writeMode : profile?.readMode) ?? pickMode(all, access));
-  const full = modeLabel(all, fullAccessMode(all));
-  const dangerNote = role === "reviewer" ? t("editor.reviewerModeDangerous") : t("editor.modeDangerous");
-  const note = role === "reviewer" ? t("editor.reviewerModeNote") : undefined;
+  // A run works unattended: only the modes that act without asking are offered, each once.
+  const acting = all.filter((mode) => !isReadOnlyMode(mode) && isDangerousMode(mode));
+  if (!team || !choice || !layout.compact || all.length === 0) return null;
+  const access = ROLE_ACCESS[role];
+  const autoId = (access === "write" ? profile?.writeMode : profile?.readMode) ?? defaultModeOf(all, access);
+  const fullId = fullAccessMode(all);
+  const auto = modeLabel(all, autoId);
+  const full = modeLabel(all, fullId);
   return (
     <Select
       title={t(`roleMode.${role}`)}
@@ -508,16 +511,10 @@ function CompactModeSelect({ role, layout }: { role: TeamRole; layout: PluginCom
       value={choice.mode ?? ""}
       options={[
         { value: "", label: auto ? t("editor.modeAutoWith", { mode: auto }) : t("editor.modeAuto") },
-        {
-          value: FULL_ACCESS,
-          label: full ? t("editor.modeFullWith", { mode: full }) : t("editor.modeFull"),
-          description: t("editor.modeFullNote"),
-        },
-        ...acting.map((mode) => ({
-          value: mode.id,
-          label: mode.label,
-          description: isDangerousMode(mode) ? dangerNote : note,
-        })),
+        ...(fullId !== undefined && fullId === autoId
+          ? []
+          : [{ value: FULL_ACCESS, label: full ? t("editor.modeFullWith", { mode: full }) : t("editor.modeFull") }]),
+        ...acting.filter((mode) => mode.id !== autoId && mode.id !== fullId).map((mode) => ({ value: mode.id, label: mode.label })),
       ]}
       onValueChange={({ value }) => update({ ...choice, mode: value || null })}
     />
