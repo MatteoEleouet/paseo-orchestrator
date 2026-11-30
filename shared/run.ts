@@ -152,8 +152,14 @@ export function stopUnfinishedTasks(run: Run): void {
  * A stopped run whose implementation began can try its unfinished tasks again. A plan cancelled before
  * it started has nothing to retry: it is approved, not retried.
  */
-export function canRetry(run: Pick<RunCard, "status" | "tasks" | "integrationBranch">): boolean {
-  if (run.tasks.length === 0 || run.tasks.every((task) => task.status === "done")) return false;
+export function canRetry(run: Pick<RunCard, "status" | "tasks" | "integrationBranch" | "checks">): boolean {
+  if (run.tasks.length === 0) return false;
+  // Every task merged, but the final review stopped before it cleared the change: it can run again.
+  if (run.tasks.every((task) => task.status === "done")) {
+    const final = run.checks?.final;
+    const stopped = run.status === "failed" || run.status === "cancelled" || run.status === "interrupted";
+    return stopped && run.integrationBranch !== null && final !== undefined && final !== "passed" && final !== "fixed";
+  }
   // A cancelled run whose agents are still stopping has tasks in progress: it is not stopped yet.
   if (run.tasks.some((task) => IN_PROGRESS.includes(task.status))) return false;
   if (run.status === "failed" || run.status === "interrupted") return true;

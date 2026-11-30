@@ -510,8 +510,8 @@ export function withRepoConfig(host: OrchestratorSettings, repo: RepoConfig): Or
     freshReviewer: repo.freshReviewer ?? host.freshReviewer,
     // A repository can ask for reviews, never skip them: one someone cloned must not merge unreviewed code.
     review: repo.review === true || host.review,
-    planReview: repo.planReview ?? host.planReview,
-    finalReview: repo.finalReview ?? host.finalReview,
+    planReview: repo.planReview === true || host.planReview,
+    finalReview: repo.finalReview === true || host.finalReview,
     escalate: repo.escalate ?? host.escalate,
     reviewBy: repo.reviewBy ?? host.reviewBy,
     pattern: host.pattern,

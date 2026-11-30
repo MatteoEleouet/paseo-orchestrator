@@ -12,9 +12,20 @@ const WRITE_TIMEOUT_MS = 5 * 60_000;
 /** A fetch only freshens the base: a slow or unreachable remote must not hold a run for long. */
 const FETCH_TIMEOUT_MS = 60_000;
 
+/**
+ * Git never waits for someone to type: no credential or terminal prompt, and reads take no optional lock, so
+ * they do not compete with the user's own git for the index.
+ */
+const GIT_ENV = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_OPTIONAL_LOCKS: "0" };
+
 async function git(cwd: string, args: string[], timeout = READ_TIMEOUT_MS): Promise<string> {
   // Paths as they are, not quoted with octal escapes, so a non-ASCII file name reads back as a path.
-  const { stdout } = await execCommand("git", ["-c", "core.quotePath=false", ...args], { cwd, maxBuffer: MAX_BUFFER, timeout });
+  const { stdout } = await execCommand("git", ["-c", "core.quotePath=false", ...args], {
+    cwd,
+    maxBuffer: MAX_BUFFER,
+    timeout,
+    env: { ...process.env, ...GIT_ENV },
+  });
   return stdout.trim();
 }
 
@@ -57,7 +68,9 @@ export async function hasTrackedChanges(dir: string): Promise<boolean> {
  * A plain patch whatever the user's git configuration: no external diff or textconv, no colour, the
  * usual a/ b/ prefixes. `git apply` and the conflict check read it.
  */
-const PLAIN_DIFF = ["--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"];
+// --text: a file marked -diff in .gitattributes, such as a lock file, or one git takes for binary, still shows its
+// lines, so nothing merges unseen by the reviewer.
+const PLAIN_DIFF = ["--no-ext-diff", "--no-textconv", "--no-color", "--text", "--src-prefix=a/", "--dst-prefix=b/"];
 
 /** The commit a task's work starts from: everything after it, committed or not, is the task's. */
 export function headOf(dir: string): Promise<string> {
@@ -112,12 +125,24 @@ export async function reviewedState(dir: string): Promise<ReviewedState> {
  * The configuration (filters, hooks path…) and the hooks that commit and merge will run. A change to
  * them could slip unreviewed content into the commit, which no worktree restore would undo.
  */
+/**
+ * The configuration keys that change what git runs or writes. Others change all the time for good reasons (an
+ * upstream set by a push, an editor's bookkeeping) and must not read as a reviewer tampering with git.
+ */
+const EXECUTION_KEYS = /^(filter|diff|merge|include|includeif|commit|gpg|alias)\.|^core\.(hookspath|attributesfile|fsmonitor|sshcommand)=/i;
+
 async function gitSetup(dir: string): Promise<string> {
   const [config, hooksDir] = await Promise.all([
     git(dir, ["config", "--list", "--show-origin"]),
     git(dir, ["rev-parse", "--path-format=absolute", "--git-path", "hooks"]),
   ]);
-  const hash = createHash("sha256").update(config);
+  const watched = config
+    .split(/\r?\n/)
+    .map((line) => line.slice(line.indexOf("\t") + 1))
+    .filter((entry) => EXECUTION_KEYS.test(entry))
+    .sort()
+    .join("\n");
+  const hash = createHash("sha256").update(watched);
   let names: string[];
   try {
     names = (await readdir(hooksDir)).sort();
@@ -159,7 +184,36 @@ export async function restoreReviewedState(dir: string, state: ReviewedState): P
  * stay out of the commit.
  */
 export async function commitReviewed(dir: string, message: string): Promise<void> {
-  await git(dir, ["commit", "-m", message], WRITE_TIMEOUT_MS);
+  // An implementer that committed its work itself leaves nothing staged: the reviewed work is already in.
+  const staged = await git(dir, ["diff", "--cached", "--quiet"]).then(
+    () => false,
+    () => true,
+  );
+  if (!staged) return;
+  try {
+    await git(dir, ["commit", "-m", message], WRITE_TIMEOUT_MS);
+  } catch (error) {
+    // Usually a commit hook of the repository (lint, tests, message rules) refusing the reviewed work.
+    throw new UserError((t) => t.commitRefused(errorMessage(error).slice(0, 1_500)));
+  }
+}
+
+/** The tree a revision holds, to check that what was committed is what was reviewed. */
+export function treeOf(dir: string, revision = "HEAD"): Promise<string> {
+  return git(dir, ["rev-parse", `${revision}^{tree}`]);
+}
+
+/**
+ * Keeps what an attempt left uncommitted on its own branch before its worktree goes away, so a failed or
+ * cancelled task's work can still be read. No hook runs: this is a record, not a delivery.
+ */
+export async function keepLeftovers(dir: string, message: string): Promise<void> {
+  await git(dir, ["add", "-A"]);
+  const staged = await git(dir, ["diff", "--cached", "--quiet"]).then(
+    () => false,
+    () => true,
+  );
+  if (staged) await git(dir, ["commit", "--no-verify", "-m", message], WRITE_TIMEOUT_MS);
 }
 
 /**
@@ -167,12 +221,20 @@ export async function commitReviewed(dir: string, message: string): Promise<void
  * A merge that does not go through leaves `dir` as it was.
  */
 export async function mergeBranch(dir: string, branch: string, message: string): Promise<string[]> {
+  const before = await headOf(dir);
   try {
     await git(dir, ["merge", "--no-ff", "-m", message, branch], WRITE_TIMEOUT_MS);
     return [];
   } catch (error) {
+    const merging = await git(dir, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]).then(
+      () => true,
+      () => false,
+    );
+    // A merge that went through before a slow post-merge hook timed out did merge: it is not done twice.
+    if (!merging && (await headOf(dir).catch(() => before)) !== before) return [];
     const conflicts = await unmergedFiles(dir).catch(() => []);
-    await git(dir, ["merge", "--abort"]).catch(() => undefined);
+    // Only this merge is aborted, never one someone else has in progress.
+    if (merging) await git(dir, ["merge", "--abort"]).catch(() => undefined);
     if (conflicts.length > 0) return conflicts;
     throw new UserError((t) => t.mergeFailed(branch, errorMessage(error)));
   }

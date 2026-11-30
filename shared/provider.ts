@@ -59,6 +59,20 @@ export function fullAccessMode(modes: readonly ModeInfo[]): string | undefined {
   return modes.find(isDangerousMode)?.id ?? pickMode(modes, "write");
 }
 
+/** Auto modes that act on their own judgment: Codex's auto-review, Claude's auto, Vibe's smart-approve. */
+function actsAlone(mode: ModeInfo): boolean {
+  return /auto|smart[-_ ]?approve|accept/i.test(`${mode.id} ${mode.label}`);
+}
+
+/**
+ * For a role that must not write and whose provider has no read-only mode: a mode that asks before every action,
+ * so its requests can be refused. Neither one that approves everything nor an auto mode that decides alone.
+ * Undefined when the provider has none: the role cannot run there.
+ */
+export function askingModeOf(modes: readonly ModeInfo[]): string | undefined {
+  return modes.find((mode) => !isReadOnlyMode(mode) && !isDangerousMode(mode) && !actsAlone(mode))?.id;
+}
+
 /**
  * The mode a role runs in when none was picked: read-only for the planner and the reviewer, and for a role
  * that writes, full access, since a run goes on unattended and a mode that stops to ask would stall it. A

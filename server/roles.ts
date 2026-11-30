@@ -1,7 +1,10 @@
-import { readFile } from "node:fs/promises";
+import { lstat, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { formatIssues } from "../shared/format";
-import { defaultModeOf, findModel, FULL_ACCESS, fullAccessMode, pickMode, type ModeInfo } from "../shared/provider";
+import { askingModeOf, defaultModeOf, findModel, FULL_ACCESS, fullAccessMode, isDangerousMode, pickMode, type ModeInfo } from "../shared/provider";
+
+/** Larger than any team file anyone writes; past it, the file is refused rather than read. */
+const MAX_REPO_CONFIG_BYTES = 64 * 1024;
 import {
   composerTeamOf,
   parseModelRef,
@@ -32,6 +35,9 @@ export async function effectiveSettings(host: OrchestratorSettings, repoDir: str
   const path = join(repoDir, REPO_CONFIG_PATH);
   let text: string;
   try {
+    // A regular file of reasonable size only: a link to a device or a pipe would hang every run of the repository.
+    const entry = await lstat(path);
+    if (!entry.isFile() || entry.size > MAX_REPO_CONFIG_BYTES) throw new UserError((t) => t.repoConfigNotJson(REPO_CONFIG_PATH));
     text = await readFile(path, "utf8");
   } catch (error) {
     // Only a missing file means "no repository team"; an unreadable one must not be silently ignored.
@@ -122,16 +128,20 @@ export async function prepareRoles(
       throw new UserError((t) => t.thinkingNotOffered(who(t), level, model.label, levels));
     }
 
-    const modes = await catalog.modes(profile.provider);
     const access = ROLE_ACCESS[role];
-    const chosen = access === "read" ? profile.readMode : profile.writeMode;
+    const asked = access === "read" ? profile.readMode : profile.writeMode;
+    // The planner works in the user's checkout, where nothing undoes what it would change: whatever a profile,
+    // the settings or a repository's file say, it never runs in a mode that approves everything.
+    const modes = await catalog.modes(profile.provider);
+    const dangerous = asked === FULL_ACCESS || modes.some((entry) => entry.id === asked && isDangerousMode(entry));
+    const chosen = role === "planner" && dangerous ? undefined : asked;
     const mode = chosen === FULL_ACCESS ? fullAccessMode(modes) : (chosen ?? (role === "planner" ? pickMode(modes, access) : defaultModeOf(modes, access)));
     if (mode && modes.length > 0 && !modes.some((entry) => entry.id === mode)) {
       throw new UserError((t) => t.modeNotOffered(who(t), profile.provider, mode));
     }
     // Without a read-only mode, a read role runs in a mode that asks before acting: its requests are refused,
     // which keeps it read-only. A provider whose only modes approve everything cannot take a read role.
-    const usable = mode ?? (access === "read" ? pickMode(modes, "write") : undefined);
+    const usable = mode ?? (access === "read" ? askingModeOf(modes) : undefined);
     if (access === "read" && !usable) {
       throw new UserError((t) => t.noReadOnlyMode(who(t), profile.provider));
     }
@@ -159,7 +169,7 @@ export async function readOnlyModeOf(paseo: PaseoApi, provider: string): Promise
   // Any provider can plan: one without a read-only mode plans in a mode that asks before it acts, never in one
   // that approves everything, since nothing would stop it writing in the user's checkout.
   const modes = (await paseo.providers.listModes(provider)).modes ?? [];
-  const mode = pickMode(modes, "read") ?? pickMode(modes, "write");
+  const mode = pickMode(modes, "read") ?? askingModeOf(modes);
   if (!mode) throw new UserError((t) => t.cannotPlan(provider));
   return mode;
 }

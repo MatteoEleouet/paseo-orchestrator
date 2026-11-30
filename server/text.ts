@@ -86,6 +86,9 @@ const en = {
     busy
       ? "This plan waits for you: an earlier plan of this conversation is still running."
       : "This plan waits for you: the same plan already ran in this conversation.",
+  commitRefused: (reason: string) => `The reviewed work could not be committed, usually a commit hook refusing it: ${reason}`,
+  commitChangedWork: () => "A commit hook changed the reviewed work while committing it: the task is stopped so nothing unreviewed is merged.",
+  autoStartJson: () => "This plan was found in a json block of the planner's answer, which may be a draft: it waits for you.",
   autoStartFailed: (reason: string) => `The plan could not start on its own: ${reason} Start it from this card.`,
   deliveryFailed: (reason: string) => `The automatic delivery failed: ${reason} Ship the run from this card.`,
   noteDirty: () => "Uncommitted changes in the workspace are not included: the run starts from the last commit.",
@@ -195,6 +198,9 @@ const fr: ServerText = {
     busy
       ? "Ce plan t'attend : un plan précédent de cette conversation est encore en cours."
       : "Ce plan t'attend : le même plan a déjà tourné dans cette conversation.",
+  commitRefused: (reason) => `Le travail relu n'a pas pu être commité, en général un hook de commit qui le refuse : ${reason}`,
+  commitChangedWork: () => "Un hook de commit a modifié le travail relu en le commitant : la tâche est arrêtée pour que rien de non relu ne soit fusionné.",
+  autoStartJson: () => "Ce plan a été trouvé dans un bloc json de la réponse du planificateur, peut-être un brouillon : il t'attend.",
   autoStartFailed: (reason) => `Le plan n'a pas pu démarrer seul : ${reason} Lance-le depuis cette carte.`,
   deliveryFailed: (reason) => `La livraison automatique a échoué : ${reason} Livre l'exécution depuis cette carte.`,
   noteDirty: () =>

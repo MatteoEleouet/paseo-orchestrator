@@ -32,6 +32,10 @@ function advises(metadata: Readonly<Record<string, unknown>> | null | undefined)
   return patternOf(metadata) !== "delegate";
 }
 
+/** Tools that change files, which a planner is refused whatever its mode. */
+const WRITING_TOOL = /(write|edit|multiedit|patch|apply|create|delete|remove|move|rename|mkdir|notebookedit)/i;
+const PLANNER_WRITE_DENIAL = "You are the planner: you do not modify files. Put this change in the plan instead.";
+
 /** Set once the orchestrator reminded a planner of its role, so it never repeats it. */
 const REMINDED_KEY = "orchestrator.reminded";
 
@@ -138,6 +142,17 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     }
   });
 
+  // A planner never writes, whatever mode it ended up in: Paseo asks the plugin before the user, and a request to
+  // change files is refused at once. Commands that only read still reach the user.
+  server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
+    if (!composerTeamOf(agent.metadata) || patternOf(agent.metadata) !== "delegate") return;
+    if (request.kind !== "tool" || !WRITING_TOOL.test(`${request.name} ${request.title ?? ""}`)) return;
+    await paseo.agents
+      .ref(agent.id)
+      .respondToPermission({ requestId: request.id, response: { behavior: "deny", message: PLANNER_WRITE_DENIAL } })
+      .catch((error: unknown) => console.error("Orchestrator: refusing a planner's write failed", errorMessage(error)));
+  });
+
   server.addHook("agent.open.before", async ({ request }) => {
     const team = composerTeamOf(request.metadata);
     if (!team) return undefined;
@@ -152,6 +167,10 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     if (outcome.kind !== "completed" || !team || advises(agent.metadata)) return;
     const handle = paseo.agents.ref(agent.id);
     const output = await turnOutput(handle, turnId);
+    // An empty answer means a newer turn already started: nothing to read, and nothing to send into it.
+    if (output.text.trim() === "" && output.tools.length === 0) return;
+    // The orchestrator speaks only to an idle conversation: a message sent now would cut the user's new turn off.
+    const idle = async () => (await handle.refresh().then(() => handle.current()?.status, () => undefined)) === "idle";
     if (output.tools.some((name) => name.endsWith(PROPOSE_PLAN_TOOL))) {
       corrected.delete(agent.id);
       return;
@@ -162,8 +181,14 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
       if (parsed.ok) {
         corrected.delete(agent.id);
         const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
-        await inLocale(locale, () => engine.proposePlan(agent.id, parsed.value, paseo));
-      } else if (!corrected.has(agent.id)) {
+        // A plan found in a json block may be a draft the planner was only showing: it waits for the user.
+        try {
+          await inLocale(locale, () => engine.proposePlan(agent.id, parsed.value, paseo, false));
+        } catch (error) {
+          // Thrown in a hook, nobody would read it: the planner hears why, once it is free.
+          if (await idle()) await handle.send(jsonCorrectionPrompt(errorMessage(error)));
+        }
+      } else if (!corrected.has(agent.id) && (await idle())) {
         corrected.add(agent.id);
         await handle.send(jsonCorrectionPrompt(parsed.error));
       }
@@ -174,6 +199,7 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     // was working on something, and a reminder would only interrupt it.
     if (output.text.trim().endsWith("?") || output.tools.length > 0) return;
     if (agent.metadata[REMINDED_KEY] === true || (await engine.hasPlanFrom(paseo, agent.id, agent.workspaceId))) return;
+    if (!(await idle())) return;
     await handle.setMetadata({ [REMINDED_KEY]: true });
     await handle.send(ORCHESTRATOR_REMINDER);
   });

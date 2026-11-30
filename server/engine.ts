@@ -69,6 +69,7 @@ import {
   reviewedState,
   stagedChanges,
   treeChanges,
+  treeOf,
   uncommitSince,
 } from "./git";
 import {
@@ -134,6 +135,8 @@ interface ReviewThread {
   since: { summary: string } | null;
   /** The last verdict a reviewer gave, not one the orchestrator made up (no changes, markers left). */
   verdict: Verdict | null;
+  /** The staged tree the last review was shown: the commit must hold exactly this. Absent with review off. */
+  shownTree?: string;
 }
 
 /** A run in progress: its cancel switch and the agents a cancel must stop. */
@@ -251,7 +254,11 @@ export class Engine {
    * Turns a plan that a composer planner proposed into a run waiting for approval. A plan of the same
    * planner still waiting is superseded: the conversation goes on, the newest plan is the one to run.
    */
-  proposePlan(agentId: string, plan: Plan, paseo: PaseoApi): Promise<Run> {
+  /**
+   * `viaTool`: the planner handed the plan over with its tool. A plan only found in a json block of its answer may
+   * be a draft it was showing: it never starts on its own.
+   */
+  proposePlan(agentId: string, plan: Plan, paseo: PaseoApi, viaTool = true): Promise<Run> {
     // A plan the engine asked for after the plan's review corrects the running run, rather than start another.
     const revision = this.revisions.get(agentId);
     if (revision) {
@@ -261,10 +268,10 @@ export class Engine {
       revision.resolve(plan);
       return Promise.resolve(revision.run);
     }
-    return this.proposals.run(agentId, () => this.recordPlan(agentId, plan, paseo));
+    return this.proposals.run(agentId, () => this.recordPlan(agentId, plan, paseo, viaTool));
   }
 
-  private async recordPlan(agentId: string, plan: Plan, paseo: PaseoApi): Promise<Run> {
+  private async recordPlan(agentId: string, plan: Plan, paseo: PaseoApi, viaTool: boolean): Promise<Run> {
     const graphError = findGraphError(plan.tasks);
     if (graphError) throw new UserError((t) => t.planRejected(graphError));
     const planner = await plannerSnapshot(paseo, agentId);
@@ -276,11 +283,7 @@ export class Engine {
       (entry) => (entry.status === "plan_ready" || entry.status === "running") && JSON.stringify(entry.plan) === JSON.stringify(plan),
     );
     if (same) return same;
-    for (const previous of ownRuns) {
-      if (previous.status !== "plan_ready") continue;
-      previous.status = "superseded";
-      await this.save(previous, paseo);
-    }
+    // The new plan is built first: one that cannot be built leaves the previous one waiting, not nothing.
     const run = await newRun({
       workspaceId: planner.workspaceId,
       repoDir: root,
@@ -296,6 +299,15 @@ export class Engine {
       locale: planner.team.locale,
       notes: repoConfigPath ? [SERVER_TEXT[planner.team.locale].noteRepoTeam(repoConfigPath)] : [],
     });
+    for (const previous of ownRuns) {
+      if (previous.status !== "plan_ready") continue;
+      previous.status = "superseded";
+      await this.save(previous, paseo);
+    }
+    if (!viaTool && run.workflow?.autoStart) {
+      run.workflow = { ...run.workflow, autoStart: false };
+      run.notes.push(textOf(run).autoStartJson());
+    }
     await this.save(run, paseo);
     if (!run.workflow?.autoStart) return run;
     // A plan that corrects one still running, or repeats one that already ran, waits for the user: starting it
@@ -550,6 +562,8 @@ export class Engine {
     }
     run.error = null;
     run.cleanedAt = null;
+    // A final review that stopped runs again from the start; the tasks it judged stay merged.
+    if (run.finalReview && run.finalReview.status !== "passed" && run.finalReview.status !== "fixed") run.finalReview = null;
     const retried = retryTasks(run.tasks);
     this.launch(run, paseo, async () => {
       await this.save(run, paseo);
@@ -703,6 +717,9 @@ export class Engine {
     if ((limits.planReview || limits.finalReview) && run.planReview === null && run.finalReview === null) {
       const critic = await criticProfile(paseo, run).catch((error: unknown) => messageIn(run.locale, error));
       if (typeof critic === "string") {
+        // A review that was asked for and could not run is recorded as such: the change is not delivered unreviewed.
+        if (limits.planReview) run.planReview = { status: "failed", findings: [] };
+        if (limits.finalReview) run.finalReview = { status: "failed", findings: [] };
         run.notes.push(textOf(run).noteReviewsSkipped(critic));
         limits = { ...limits, planReview: false, finalReview: false };
       }
@@ -856,6 +873,8 @@ export class Engine {
   private async reviewWhole(run: Run, paseo: PaseoApi, limits: Limits): Promise<void> {
     const plan = requirePlan(run);
     const integration = run.integration;
+    // Set once the fixer starts: whatever it commits after this is undone unless its fix is reviewed and kept.
+    let before: string | null = null;
     try {
       if (!integration?.base) throw new UserError((t) => t.finalReviewNoBase());
       const { stat, diff } = await treeChanges(integration.directory, integration.base, "HEAD");
@@ -890,14 +909,15 @@ export class Engine {
       await this.save(run, paseo);
       this.checkpoint(run);
       // Everything after this commit is the fixer's, commits it makes on its own included.
-      const before = await headOf(integration.directory);
+      before = await headOf(integration.directory);
+      const start = before;
       const fixer = await this.createWorker(run, workspace, "implementer", {
         title: textOf(run).finalFixTitle(),
         prompt: finalFixPrompt(plan, verdict),
       });
       const options = { timeoutMs: limits.implementMs, access: ROLE_ACCESS.implementer, onPermission: IGNORE_PERMISSION };
       const summary = await this.turn(run, fixer, "implementer", (ms) => fixer.waitForFinish(ms), options, (t) => t.finalFix());
-      const fixed = await stagedChanges(integration.directory, before);
+      const fixed = await stagedChanges(integration.directory, start);
       const reviewer = critic;
       const followUp = reviewFollowUpPrompt("fix", summary, { ...fixed, whole: false });
       const second =
@@ -906,14 +926,19 @@ export class Engine {
           : await this.askJson(run, reviewer, "reviewer", (ms) => reviewer.run(followUp, { timeoutMs: ms }), parseVerdict, answer);
       if (isBlocking(second)) {
         // The branch goes back to what was reviewed; the fixes stay in the worktree, uncommitted, to read.
-        await uncommitSince(integration.directory, before);
+        await uncommitSince(integration.directory, start);
+        before = null;
         run.finalReview = { status: "remaining", findings: second.findings };
         run.notes.push(textOf(run).noteFinalRemaining());
         return;
       }
-      await commitReviewed(integration.directory, "orchestrator: final review fixes");
+      await requireBranch(integration.directory, integration.branch);
+      await commitReviewed(integration.directory, "chore(orchestrator): final review fixes");
+      before = null;
       run.finalReview = { status: "fixed", findings: verdict.findings };
     } catch (error) {
+      // A fix round that did not end in a reviewed commit leaves nothing of the fixer on the branch.
+      if (before && integration) await uncommitSince(integration.directory, before).catch(() => undefined);
       run.finalReview = { status: "failed", findings: run.finalReview?.findings ?? [] };
       this.checkpoint(run);
       run.notes.push(textOf(run).noteFinalReviewFailed(messageIn(run.locale, error)));
@@ -1074,7 +1099,9 @@ export class Engine {
       task.status = "merging";
       await this.save(run, paseo);
       await requireBranch(directory, branch);
-      await commitReviewed(directory, `orchestrator: ${task.title}`);
+      await commitReviewed(directory, `chore(orchestrator): ${task.title}`);
+      // A commit hook that rewrote files would merge something nobody reviewed.
+      if (thread.shownTree && (await treeOf(directory)) !== thread.shownTree) throw new UserError((t) => t.commitChangedWork());
       const conflicts = await this.serial.run(run.id, () =>
         mergeBranch(integration.directory, branch, `Merge ${branch} (orchestrator: ${task.title})`),
       );
@@ -1151,6 +1178,7 @@ export class Engine {
       throw new UserError((t) => t.diffTooLarge(MAX_DIFF_CHARS));
     }
     const shown = await reviewedState(directory);
+    thread.shownTree = shown.tree;
     const answer = { timeoutMs: limits.reviewMs, onPermission: IGNORE_PERMISSION };
     const { reviewer, since } = thread;
     let verdict: Verdict;

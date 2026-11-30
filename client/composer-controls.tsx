@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { errorMessage } from "../shared/format";
 import {
+  askingModeOf,
   defaultModeOf,
   FULL_ACCESS,
   fullAccessMode,
@@ -135,7 +136,7 @@ export function OrchestrateToggle() {
         if (!provider) throw new Error(t("team.pickPlannerFirst"));
         // Any provider can plan: without a read-only mode, it plans in a mode that asks before acting.
         const modes = (await paseo.providers.listModes(provider)).modes ?? [];
-        const mode = pickMode(modes, "read") ?? pickMode(modes, "write");
+        const mode = pickMode(modes, "read") ?? askingModeOf(modes);
         if (!mode) throw new Error(t("team.noReadOnlyMode", { provider }));
         // Both roles start on the default team, which a repository's team file can set.
         await saveTeam(
@@ -292,7 +293,7 @@ function ComposerWorkflowEditor({
       void (async () => {
         const modes = (await paseo.providers.listModes(provider)).modes ?? [];
         const previous = team.previousMode && modes.some((mode) => mode.id === team.previousMode) ? team.previousMode : null;
-        const mode = previous ?? defaultModeOf(modes, "write");
+        const mode = previous ?? pickMode(modes, "write") ?? defaultModeOf(modes, "write");
         if (mode) await composer.setMode(mode);
       })().catch((error: unknown) => toast.error(errorMessage(error)));
     }
