@@ -1,0 +1,272 @@
+import type { PluginTheme } from "@getpaseo/plugin";
+import { Icon } from "@getpaseo/plugin/client/ui";
+import { useState, type ReactNode } from "react";
+import { Modal as NativeModal, Pressable, ScrollView, Switch, Text, View } from "react-native";
+import { DELIVERIES, type Delivery } from "../shared/settings";
+import { useText } from "./i18n";
+import { ChoiceChip } from "./kit";
+import { deliveryLabel } from "./presentation";
+import { RoleControls, SIDE_BY_SIDE_MIN_WIDTH, StepCard, type TeamRow } from "./team-editor";
+
+/**
+ * Paseo's plugin dialog is capped at 520 px and takes no width, too narrow for four steps with a model each.
+ * This one is drawn with React Native's own modal: as wide as the window allows, up to `MAX_WIDTH`.
+ */
+const MAX_WIDTH = 1040;
+/** From this inner width a step shows its role on the left and its options on the right. */
+const TWO_COLUMNS_MIN_WIDTH = 760;
+/** A dimmed backdrop reads the same in light and dark themes. */
+const BACKDROP = "rgba(0, 0, 0, 0.55)";
+
+export function WideDialog({
+  open,
+  title,
+  icon,
+  theme,
+  onClose,
+  footer,
+  children,
+}: {
+  open: boolean;
+  title: string;
+  icon: string;
+  theme: PluginTheme;
+  onClose(): void;
+  footer?: ReactNode;
+  children: ReactNode;
+}) {
+  const { t } = useText();
+  return (
+    <NativeModal visible={open} transparent animationType="fade" onRequestClose={onClose}>
+      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24 }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("workflow.close")}
+          onPress={onClose}
+          style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: BACKDROP }}
+        />
+        <View
+          accessibilityViewIsModal
+          style={{
+            width: "100%",
+            maxWidth: MAX_WIDTH,
+            maxHeight: "92%",
+            borderRadius: 16,
+            borderWidth: 1,
+            borderColor: theme.colors.border,
+            backgroundColor: theme.colors.surface0,
+            overflow: "hidden",
+          }}
+        >
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 10,
+              paddingHorizontal: 20,
+              paddingVertical: 14,
+              borderBottomWidth: 1,
+              borderBottomColor: theme.colors.border,
+            }}
+          >
+            <Icon name={icon} size={18} color={theme.colors.accent} />
+            <Text style={{ flex: 1, color: theme.colors.foreground, fontSize: 16, fontWeight: "700" }}>{title}</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("workflow.close")}
+              onPress={onClose}
+              style={({ pressed }) => ({ padding: 6, borderRadius: 8, backgroundColor: pressed ? theme.colors.surface2 : "transparent" })}
+            >
+              <Icon name="X" size={18} color={theme.colors.foregroundMuted} />
+            </Pressable>
+          </View>
+          <ScrollView contentContainerStyle={{ padding: 20, gap: 16 }}>{children}</ScrollView>
+          {footer ? (
+            <View
+              style={{
+                flexDirection: "row",
+                justifyContent: "flex-end",
+                paddingHorizontal: 20,
+                paddingVertical: 12,
+                borderTopWidth: 1,
+                borderTopColor: theme.colors.border,
+              }}
+            >
+              {footer}
+            </View>
+          ) : null}
+        </View>
+      </View>
+    </NativeModal>
+  );
+}
+
+/** One step of the workflow: its role's model when it has one, and its options. */
+export interface WorkflowStep {
+  key: string;
+  title: string;
+  hint: string;
+  icon: string;
+  badge?: string;
+  row?: TeamRow;
+  options: ReactNode;
+}
+
+/** The steps in their order, each a card; a wide room puts the role on the left and the options on the right. */
+export function WorkflowEditor({ steps, theme }: { steps: WorkflowStep[]; theme: PluginTheme }) {
+  const [width, setWidth] = useState(0);
+  // One model menu open at a time.
+  const [openMenu, setOpenMenu] = useState<string | null>(null);
+  const twoColumns = width >= TWO_COLUMNS_MIN_WIDTH;
+  // The left column takes about three fifths of the card, minus its padding.
+  const roleWidth = twoColumns ? width * 0.58 - 32 : width - 32;
+  return (
+    <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)} style={{ gap: 12 }}>
+      {steps.map((step, index) => (
+        <StepCard
+          key={step.key}
+          theme={theme}
+          compact={false}
+          icon={step.icon}
+          title={step.title}
+          hint={step.hint}
+          badge={step.badge}
+          number={index + 1}
+        >
+          <View style={{ flexDirection: twoColumns ? "row" : "column", gap: twoColumns ? 24 : 16 }}>
+            {step.row ? (
+              <View style={{ flex: twoColumns ? 1.4 : undefined, minWidth: 0 }}>
+                <RoleControls
+                  row={step.row}
+                  theme={theme}
+                  compact={false}
+                  sideBySide={roleWidth >= SIDE_BY_SIDE_MIN_WIDTH}
+                  menuOpen={openMenu === step.key}
+                  onMenuOpen={(open) => setOpenMenu(open ? step.key : null)}
+                />
+              </View>
+            ) : null}
+            <View style={{ flex: twoColumns ? 1 : undefined, minWidth: 0, gap: 14 }}>{step.options}</View>
+          </View>
+        </StepCard>
+      ))}
+    </View>
+  );
+}
+
+/** A labelled option, with what it does under its label and whether it still follows the default. */
+export function OptionRow({
+  theme,
+  label,
+  hint,
+  isDefault,
+  onReset,
+  children,
+}: {
+  theme: PluginTheme;
+  label: string;
+  hint?: string;
+  isDefault: boolean;
+  onReset(): void;
+  children: ReactNode;
+}) {
+  const { t } = useText();
+  return (
+    <View style={{ gap: 6 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+        <Text style={{ flex: 1, color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>{label}</Text>
+        {children}
+      </View>
+      {hint ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{hint}</Text> : null}
+      {isDefault ? (
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>{t("workflow.isDefault")}</Text>
+      ) : (
+        <Pressable accessibilityRole="button" onPress={onReset} style={{ alignSelf: "flex-start" }}>
+          <Text style={{ color: theme.colors.accent, fontSize: 11, fontWeight: "600" }}>{t("workflow.reset")}</Text>
+        </Pressable>
+      )}
+    </View>
+  );
+}
+
+export function OptionSwitch({ theme, value, onChange }: { theme: PluginTheme; value: boolean; onChange(value: boolean): void }) {
+  return (
+    <Switch
+      value={value}
+      onValueChange={onChange}
+      trackColor={{ false: theme.colors.border, true: theme.colors.accent }}
+      thumbColor={value ? theme.colors.accentForeground : theme.colors.foregroundMuted}
+    />
+  );
+}
+
+/** A whole number between two bounds, one step at a time. */
+export function Stepper({
+  theme,
+  label,
+  value,
+  min,
+  max,
+  onChange,
+}: {
+  theme: PluginTheme;
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  onChange(value: number): void;
+}) {
+  const { t } = useText();
+  const button = (icon: string, next: number, accessibilityLabel: string) => {
+    const disabled = next < min || next > max;
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        accessibilityState={{ disabled }}
+        disabled={disabled}
+        onPress={() => onChange(next)}
+        style={({ pressed }) => ({
+          width: 30,
+          height: 30,
+          borderRadius: 8,
+          alignItems: "center",
+          justifyContent: "center",
+          borderWidth: 1,
+          borderColor: theme.colors.border,
+          backgroundColor: pressed ? theme.colors.surface2 : theme.colors.surface0,
+          opacity: disabled ? 0.4 : 1,
+        })}
+      >
+        <Icon name={icon} size={14} color={theme.colors.foreground} />
+      </Pressable>
+    );
+  };
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+      {button("Minus", value - 1, t("workflow.decrease", { label }))}
+      <Text style={{ minWidth: 20, textAlign: "center", color: theme.colors.foreground, fontSize: 15, fontWeight: "700" }}>
+        {value}
+      </Text>
+      {button("Plus", value + 1, t("workflow.increase", { label }))}
+    </View>
+  );
+}
+
+/** The ways to deliver, one chip each; the hint under them tells what the picked one does. */
+export function DeliveryChoice({ theme, value, onChange }: { theme: PluginTheme; value: Delivery; onChange(value: Delivery): void }) {
+  const { t } = useText();
+  return (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+      {DELIVERIES.map((delivery) => (
+        <ChoiceChip
+          key={delivery}
+          theme={theme}
+          label={deliveryLabel(t, delivery)}
+          selected={value === delivery}
+          onPress={() => onChange(delivery)}
+        />
+      ))}
+    </View>
+  );
+}

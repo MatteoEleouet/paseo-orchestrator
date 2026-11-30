@@ -39,7 +39,7 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     async execute(plan, { agent, paseo }) {
       const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
       const run = await inLocale(locale, () => engine.proposePlan(agent.id, plan, paseo));
-      return { text: planReceivedMessage(run.tasks.length) };
+      return { text: planReceivedMessage(run.tasks.length, run.status === "running") };
     },
   });
 

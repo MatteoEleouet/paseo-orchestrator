@@ -5,10 +5,10 @@ import {
   usePaseo,
   useSettings,
 } from "@getpaseo/plugin/client";
-import { Action, Modal, Select, Toggle, useToast } from "@getpaseo/plugin/client/ui";
+import { Action, Select, Toggle, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
-import { Text, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { Text } from "react-native";
 import { errorMessage } from "../shared/format";
 import {
   FULL_ACCESS,
@@ -22,14 +22,18 @@ import {
 import {
   COMPOSER_TEAM_KEY,
   composerTeamOf,
+  MAX_FIX_ROUNDS,
+  MAX_PARALLEL,
   modelRef,
   orchestratorSettings,
   REPO_CONFIG_PATH,
   resolveProfile,
   ROLE_ACCESS,
+  workflowOf,
   type ComposerTeam,
   type Profile,
   type RoleChoice,
+  type Workflow,
 } from "../shared/settings";
 import {
   hostQueries,
@@ -44,7 +48,17 @@ import type { Locale } from "../shared/locale";
 import { useText, type Translate } from "./i18n";
 import { Button } from "./kit";
 import { ROLE_ICONS, useRoleRow } from "./role-row";
-import { TeamEditor, type TeamRow } from "./team-editor";
+import type { TeamRow } from "./team-editor";
+import { deliveryHint, deliveryLabel, workflowSteps } from "./presentation";
+import {
+  DeliveryChoice,
+  OptionRow,
+  OptionSwitch,
+  Stepper,
+  WideDialog,
+  WorkflowEditor,
+  type WorkflowStep,
+} from "./workflow-editor";
 
 type TeamRole = "implementer" | "reviewer";
 // The team is plain JSON, which the metadata accepts; its zod type just does not say so.
@@ -106,55 +120,172 @@ export function OrchestrateToggle() {
         const mode = pickMode((await paseo.providers.listModes(provider)).modes ?? [], "read");
         if (!mode) throw new Error(t("team.noReadOnlyMode", { provider }));
         // Both roles start on the default team, which a repository's team file can set.
-        await saveTeam(composer, { implementer: null, reviewer: null, previousMode: composer.agent.mode, locale }, locale);
+        await saveTeam(
+          composer,
+          { implementer: null, reviewer: null, workflow: {}, previousMode: composer.agent.mode, locale },
+          locale,
+        );
         await composer.setMode(mode);
       }}
     />
   );
 }
 
-/** Wide layouts: one "Team" control that opens the whole team, planner included, in a dialog. */
-export function TeamButton({ theme, layout }: PluginComposerItemProps) {
+/**
+ * Wide layouts: one "Workflow" control that opens every step, planner included, in a wide dialog. Its label
+ * reads the workflow at a glance: "Workflow: Plan → Code → Review → PR".
+ */
+export function WorkflowButton({ theme, layout }: PluginComposerItemProps) {
   const composer = useComposer();
   const { t } = useText();
+  const settings = useSettings(orchestratorSettings);
   const team = composerTeamOf(composer.agent.metadata);
   const [open, setOpen] = useState(false);
   // On a phone the item lives in the composer's overflow sheet; the per-role pickers serve there.
-  if (!team || layout.compact) return null;
+  if (!team || layout.compact || settings.status !== "ready") return null;
+  const workflow = workflowOf(settings.values, team.workflow);
   return (
     <>
-      <Action title={t("team.button")} icon="Users" onPress={() => setOpen(true)} />
-      <Modal title={t("team.button")} open={open} onOpenChange={setOpen}>
-        <Modal.Content>
-          <Text style={{ color: theme.colors.foregroundMuted }}>{t("team.intro")}</Text>
-          <ComposerTeamEditor composer={composer} team={team} theme={theme} />
-          <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
-            <Button theme={theme} label={t("team.done")} onPress={() => setOpen(false)} />
-          </View>
-        </Modal.Content>
-      </Modal>
+      <Action title={t("workflow.button", { steps: workflowSteps(t, workflow) })} icon="Workflow" onPress={() => setOpen(true)} />
+      <WideDialog
+        open={open}
+        title={t("workflow.title")}
+        icon="Workflow"
+        theme={theme}
+        onClose={() => setOpen(false)}
+        footer={<Button theme={theme} label={t("workflow.done")} onPress={() => setOpen(false)} />}
+      >
+        <Text style={{ color: theme.colors.foregroundMuted }}>{t("workflow.intro")}</Text>
+        <ComposerWorkflowEditor composer={composer} team={team} defaults={workflowOf(settings.values)} theme={theme} />
+      </WideDialog>
     </>
   );
 }
 
-function ComposerTeamEditor({
+function ComposerWorkflowEditor({
   composer,
   team,
+  defaults,
   theme,
 }: {
   composer: PluginComposer;
   team: ComposerTeam;
+  /** The workflow of the settings, which an option follows until this conversation sets its own. */
+  defaults: Workflow;
   theme: PluginComposerItemProps["theme"];
 }) {
   const { t, locale } = useText();
+  const toast = useToast();
   const settings = useSettings(orchestratorSettings);
   const profiles = settings.status === "ready" ? settings.values.profiles : [];
   const catalog = useModelCatalog(profiles);
-  const save = (next: ComposerTeam) => saveTeam(composer, next, locale);
+  // Each change builds on the last one sent, not on the team of the last render: two quick changes both stick.
+  // The stored team takes over again when it changes and no save is on its way.
+  const latest = useRef(team);
+  const stored = useRef(JSON.stringify(team));
+  const pending = useRef(0);
+  if (pending.current === 0 && JSON.stringify(team) !== stored.current) latest.current = team;
+  stored.current = JSON.stringify(team);
+  const change = (edit: (current: ComposerTeam) => ComposerTeam) => {
+    const next = edit(latest.current);
+    latest.current = next;
+    pending.current += 1;
+    return saveTeam(composer, next, locale).finally(() => {
+      pending.current -= 1;
+    });
+  };
   const planner = usePlannerRow(composer, profiles, catalog, t);
-  const implementer = useTeamRow("implementer", team, save, profiles, catalog, t);
-  const reviewer = useTeamRow("reviewer", team, save, profiles, catalog, t);
-  return <TeamEditor rows={[planner, implementer, reviewer]} theme={theme} compact={false} />;
+  const implementer = useTeamRow("implementer", team, change, profiles, catalog, t);
+  const reviewer = useTeamRow("reviewer", team, change, profiles, catalog, t);
+
+  const workflow = { ...defaults, ...team.workflow };
+  const apply = (edit: (current: ComposerTeam) => ComposerTeam) =>
+    void change(edit).catch((error: unknown) => toast.error(errorMessage(error)));
+  const set = <Key extends keyof Workflow>(key: Key, value: Workflow[Key]) =>
+    apply((current) => ({ ...current, workflow: { ...current.workflow, [key]: value } }));
+  const reset = (key: keyof Workflow) =>
+    apply((current) => {
+      const { [key]: _dropped, ...rest } = current.workflow;
+      return { ...current, workflow: rest };
+    });
+  const option = (key: keyof Workflow) => ({ theme, isDefault: team.workflow[key] === undefined, onReset: () => reset(key) });
+
+  const steps: WorkflowStep[] = [
+    {
+      key: "planner",
+      title: t("workflow.plan"),
+      hint: t("workflow.planHint"),
+      icon: ROLE_ICONS.planner,
+      badge: t("access.read"),
+      row: planner,
+      options: (
+        <OptionRow {...option("autoStart")} label={t("workflow.autoStart")} hint={t("workflow.autoStartHint")}>
+          <OptionSwitch theme={theme} value={workflow.autoStart} onChange={(value) => set("autoStart", value)} />
+        </OptionRow>
+      ),
+    },
+    {
+      key: "implementer",
+      title: t("workflow.implement"),
+      hint: t("workflow.implementHint"),
+      icon: ROLE_ICONS.implementer,
+      badge: t("access.write"),
+      row: implementer,
+      options: (
+        <OptionRow {...option("parallel")} label={t("workflow.parallel")}>
+          <Stepper
+            theme={theme}
+            label={t("workflow.parallel")}
+            value={workflow.parallel}
+            min={1}
+            max={MAX_PARALLEL}
+            onChange={(value) => set("parallel", value)}
+          />
+        </OptionRow>
+      ),
+    },
+    {
+      key: "reviewer",
+      title: t("workflow.review"),
+      hint: t("workflow.reviewHint"),
+      icon: ROLE_ICONS.reviewer,
+      badge: t("access.read"),
+      row: reviewer,
+      options: (
+        <>
+          <OptionRow {...option("fixRounds")} label={t("workflow.fixRounds")} hint={t("workflow.fixRoundsHint")}>
+            <Stepper
+              theme={theme}
+              label={t("workflow.fixRounds")}
+              value={workflow.fixRounds}
+              min={0}
+              max={MAX_FIX_ROUNDS}
+              onChange={(value) => set("fixRounds", value)}
+            />
+          </OptionRow>
+          <OptionRow {...option("freshReviewer")} label={t("workflow.freshReviewer")} hint={t("workflow.freshReviewerHint")}>
+            <OptionSwitch theme={theme} value={workflow.freshReviewer} onChange={(value) => set("freshReviewer", value)} />
+          </OptionRow>
+        </>
+      ),
+    },
+    {
+      key: "delivery",
+      title: t("workflow.delivery"),
+      hint: t("workflow.deliveryHint"),
+      icon: "Send",
+      // The choices, then what the picked one does.
+      options: (
+        <>
+          <DeliveryChoice theme={theme} value={workflow.delivery} onChange={(value) => set("delivery", value)} />
+          <OptionRow {...option("delivery")} label={deliveryLabel(t, workflow.delivery)} hint={deliveryHint(t, workflow.delivery)}>
+            {null}
+          </OptionRow>
+        </>
+      ),
+    },
+  ];
+  return <WorkflowEditor steps={steps} theme={theme} />;
 }
 
 /** The planner is the composer's own model: its row drives the composer's pickers. */
@@ -196,13 +327,13 @@ function usePlannerRow(composer: PluginComposer, profiles: Profile[], catalog: M
 function useTeamRow(
   role: TeamRole,
   team: ComposerTeam,
-  save: (team: ComposerTeam) => Promise<void>,
+  change: (edit: (current: ComposerTeam) => ComposerTeam) => Promise<void>,
   profiles: Profile[],
   catalog: ModelCatalog,
   t: Translate,
 ): TeamRow {
   const choice = team[role];
-  const update = (next: RoleChoice | null) => save({ ...team, [role]: next });
+  const update = (next: RoleChoice | null) => change((current) => ({ ...current, [role]: next }));
   const row = useRoleRow(role, { profiles, catalog, choice, onChange: update });
   const fallback = teamDefault(t);
   return {

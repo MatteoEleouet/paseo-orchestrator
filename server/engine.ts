@@ -8,6 +8,7 @@ import { findGraphError, parsePlan, type Plan, type PlanTask } from "../shared/p
 import {
   canRetry,
   canShip,
+  isActive,
   RUN_CARD_KIND,
   RUN_CARD_VERSION,
   stopUnfinishedTasks,
@@ -18,7 +19,15 @@ import {
   type startRun,
   type TaskState,
 } from "../shared/run";
-import { orchestratorSettings, ROLE_ACCESS, type OrchestratorSettings, type Role } from "../shared/settings";
+import {
+  orchestratorSettings,
+  ROLE_ACCESS,
+  workflowOf,
+  type OrchestratorSettings,
+  type Role,
+  type Delivery,
+  type Workflow,
+} from "../shared/settings";
 import { addUsage, turnUsage, type UsageSnapshot } from "../shared/usage";
 import { isBlocking, parseVerdict, type Verdict } from "../shared/verdict";
 import {
@@ -82,10 +91,7 @@ type StartInput = RpcInput<typeof startRun>;
 type TurnStart = Parameters<typeof finishTurn>[1];
 
 /** What the run needs from the settings once the plan is approved. */
-interface Limits {
-  parallel: number;
-  fixRounds: number;
-  freshReviewer: boolean;
+interface Limits extends Pick<Workflow, "parallel" | "fixRounds" | "freshReviewer" | "delivery"> {
   implementMs: number;
   reviewMs: number;
 }
@@ -168,6 +174,7 @@ export class Engine {
       origin: "orchestrator",
       status: "planning",
       roles,
+      workflow: { ...workflowOf(settings), autoStart: !input.planOnly },
       plannerAgentId: null,
       plan: null,
       locale: input.locale,
@@ -195,7 +202,7 @@ export class Engine {
     this.launch(run, paseo, async () => {
       await this.save(run, paseo);
       const { settings } = await effectiveSettings(await this.readSettings(), run.repoDir);
-      await this.execute(run, paseo, limitsOf(settings));
+      await this.execute(run, paseo, limitsOf(settings, run.workflow));
     });
   }
 
@@ -233,13 +240,38 @@ export class Engine {
       origin: "composer",
       status: "plan_ready",
       roles: await composerRoles(paseo, settings, planner),
+      workflow: workflowOf(settings, planner.team.workflow),
       plannerAgentId: agentId,
       plan,
       locale: planner.team.locale,
       notes: repoConfigPath ? [SERVER_TEXT[planner.team.locale].noteRepoTeam(repoConfigPath)] : [],
     });
     await this.save(run, paseo);
+    if (!run.workflow?.autoStart) return run;
+    // A plan that corrects one still running, or repeats one that already ran, waits for the user: starting it
+    // would run the same work twice, and could push or merge it twice.
+    const busy = ownRuns.some((entry) => isActive(entry.status));
+    const repeated = ownRuns.some((entry) => entry.integration !== null && JSON.stringify(entry.plan) === JSON.stringify(plan));
+    if (busy || repeated) {
+      // It now waits for approval, and its card says so.
+      run.workflow = { ...run.workflow, autoStart: false };
+      run.notes.push(textOf(run).autoStartHeld(busy));
+      await this.save(run, paseo);
+      return run;
+    }
+    await this.startProposed(run, paseo);
     return run;
+  }
+
+  /** Starts a plan whose workflow skips the approval; a plan that cannot start waits for the user instead. */
+  private async startProposed(run: Run, paseo: PaseoApi): Promise<void> {
+    try {
+      await this.approve(run.id, paseo);
+    } catch (error) {
+      if (run.workflow) run.workflow = { ...run.workflow, autoStart: false };
+      run.notes.push(textOf(run).autoStartFailed(messageIn(run.locale, error)));
+      await this.save(run, paseo);
+    }
   }
 
   /** Shows the team now picked in the planner's composer on its plan waiting for approval. */
@@ -252,9 +284,14 @@ export class Engine {
     if (!run) return null;
     const { settings } = await effectiveSettings(await this.readSettings(), root);
     const roles = await composerRoles(paseo, settings, planner);
+    // Whether the plan started on its own was settled when it was proposed: turning it on now does not start it.
+    const workflow = { ...workflowOf(settings, planner.team.workflow), autoStart: run.workflow?.autoStart ?? false };
     // An approval may have frozen the roles meanwhile; every card mount must not rewrite an unchanged run.
-    if (waiting() !== run || JSON.stringify(roles) === JSON.stringify(run.roles)) return run.id;
+    if (waiting() !== run || JSON.stringify({ roles, workflow }) === JSON.stringify({ roles: run.roles, workflow: run.workflow })) {
+      return run.id;
+    }
     run.roles = roles;
+    run.workflow = workflow;
     await this.save(run, paseo);
     return run.id;
   }
@@ -320,7 +357,7 @@ export class Engine {
       await this.save(run, paseo);
       await Promise.all(retried.map((task) => this.archiveTaskWorkspace(run, task, paseo)));
       const { settings } = await effectiveSettings(await this.readSettings(), run.repoDir);
-      await this.execute(run, paseo, limitsOf(settings));
+      await this.execute(run, paseo, limitsOf(settings, run.workflow));
     });
   }
 
@@ -409,6 +446,7 @@ export class Engine {
   private async prepareComposerTeam(run: Run, paseo: PaseoApi, planner: PlannerSnapshot): Promise<void> {
     const { settings } = await effectiveSettings(await this.readSettings(), run.repoDir);
     run.roles = await prepareRoles(paseo, await composerRoles(paseo, settings, planner), ["implementer", "reviewer"]);
+    run.workflow = { ...workflowOf(settings, planner.team.workflow), autoStart: run.workflow?.autoStart ?? false };
   }
 
   private launch(run: Run, paseo: PaseoApi, work: () => Promise<void>): void {
@@ -453,7 +491,7 @@ export class Engine {
     }
     run.status = "running";
     await this.save(run, paseo);
-    await this.execute(run, paseo, limitsOf(settings));
+    await this.execute(run, paseo, limitsOf(settings, run.workflow));
   }
 
   private async execute(run: Run, paseo: PaseoApi, limits: Limits): Promise<void> {
@@ -504,6 +542,19 @@ export class Engine {
       if (unfinished === 0) run.remote = await remoteFor(run.repoDir, run.baseRef).catch(() => undefined);
     }
     await this.save(run, paseo);
+    if (run.status === "done") await this.deliver(run, paseo, limits.delivery);
+  }
+
+  /** Ships a finished run as its workflow asks; when that fails, the run card still offers both ways by hand. */
+  private async deliver(run: Run, paseo: PaseoApi, delivery: Delivery): Promise<void> {
+    if (delivery === "manual") return;
+    try {
+      if (delivery === "pull_request") await this.openPullRequest(run.id, paseo);
+      else await this.mergeIntoBase(run.id, paseo);
+    } catch (error) {
+      run.notes.push(textOf(run).deliveryFailed(messageIn(run.locale, error)));
+      await this.save(run, paseo);
+    }
   }
 
   /**
@@ -845,6 +896,7 @@ async function newRun(
     | "origin"
     | "status"
     | "roles"
+    | "workflow"
     | "plannerAgentId"
     | "plan"
     | "locale"
@@ -923,11 +975,13 @@ function initialTask(task: PlanTask): TaskState {
   };
 }
 
-function limitsOf(settings: OrchestratorSettings): Limits {
+/** A run's workflow, or the settings' for a run started before runs had one; the timeouts stay the settings'. */
+function limitsOf(settings: OrchestratorSettings, workflow: Workflow = workflowOf(settings)): Limits {
   return {
-    parallel: settings.parallel,
-    fixRounds: settings.fixRounds,
-    freshReviewer: settings.freshReviewer,
+    parallel: workflow.parallel,
+    fixRounds: workflow.fixRounds,
+    freshReviewer: workflow.freshReviewer,
+    delivery: workflow.delivery,
     implementMs: minutes(settings.timeoutMinutes.implement),
     reviewMs: minutes(settings.timeoutMinutes.review),
   };

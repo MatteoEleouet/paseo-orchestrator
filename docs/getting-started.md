@@ -43,7 +43,7 @@ Uncommitted changes are not included: a run starts from the last commit, and its
 1. Open a workspace on the repository and start a new agent.
 2. In the composer, pick the **model** and **reasoning** that will plan, for example Claude Opus at high reasoning.
 3. Turn on **Orchestrate** (the workflow icon next to the pickers). The mode switches to Plan and stays there: the planner never edits files.
-4. Optional: press **Team** to choose the implementer and the reviewer. Each role has a model menu (search, or filter by provider), an effort slider, and for the implementer and the reviewer their mode: **Full access** follows the model and stays when you change it. Leave them on **Default team** to use your settings.
+4. Optional: press **Workflow** to set the steps: the implementer and the reviewer, and each step's options. Each role has a model menu (search, or filter by provider), an effort slider, and for the implementer and the reviewer their mode: **Full access** follows the model and stays when you change it. Leave a role on **Default team** and an option on its default to use your settings. **Start without waiting for my approval** runs the plan as soon as it is proposed; **Delivery** can open the pull request or merge on its own once every task merged.
 5. Write your request and send it as usual.
 
 The planner may ask you questions first. Then it proposes a plan, shown as a card under its answer, with the team that will run it.
@@ -54,7 +54,7 @@ The planner may ask you questions first. Then it proposes a plan, shown as a car
 - The card updates live: each task goes through implementing, reviewing, fixing and merging, and through resolving conflicts when a task merged before it changed the same lines. Implementers and reviewers appear as sub-agents of the planner; open one to watch it work.
 - A task waiting for a permission shows it on the card: answer in Paseo and the run carries on.
 - When the run is done, the card names the integration branch, `orchestrator/<request>-<id>`, and offers **Open a pull request** (needs the GitHub CLI, `gh`) and **Merge into `<branch>`**, the branch you started from. You can also review and merge it by hand like any branch.
-- If a task fails, **Retry unfinished tasks** starts the tasks that did not merge again, each told why it failed. From the composer, change the implementer or reviewer in **Team** first if the model was the problem.
+- If a task fails, **Retry unfinished tasks** starts the tasks that did not merge again, each told why it failed. From the composer, change the implementer or reviewer in **Workflow** first if the model was the problem.
 
 The **Orchestrator** panel of the workspace keeps the repository's history. From there, **Clean up workspaces** archives the worktrees a finished run left behind; the branches stay.
 

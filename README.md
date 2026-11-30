@@ -10,7 +10,7 @@ Each role runs the model you pick, with its own reasoning level: Claude Opus or 
 
 ## Features
 
-- **Orchestrate from the composer.** Turn on **Orchestrate** next to the model picker: the model and reasoning you picked become the planner, switched to read-only. **Team** opens the three roles: for each, a searchable menu of every model registered in Paseo, an effort slider, and for the implementer its mode.
+- **Orchestrate from the composer.** Turn on **Orchestrate** next to the model picker: the model and reasoning you picked become the planner, switched to read-only. **Workflow** opens the steps in order, in a wide dialog: plan, implementation, review, delivery. Each role has a searchable menu of every model registered in Paseo, an effort slider and its mode; each step has its options (start without approval, tasks at the same time, fix rounds, a fresh reviewer each round, what to do once every task merged). The button reads the workflow at a glance, such as `Plan → Code → Review → PR`, and the run card shows each step's model and options.
 - **Plans you approve.** The planner may ask questions first, then proposes a plan shown as a card in the chat. **Start implementation** runs it; replying to the planner produces a new plan that replaces the waiting one.
 - **Parallel tasks, fresh review.** Ready tasks run at the same time in their own worktrees. Each finished task gets a new read-only reviewer that sees only the diff and the task; blocking findings go back to the implementer for a bounded number of fix rounds.
 - **Retry and ship.** A run that stopped retries its unfinished tasks in one press. A finished run opens a pull request or merges into the branch it started from, from its card.
@@ -82,7 +82,7 @@ A repository can commit its own team in `.agents/orchestrator.json`. It wins ove
 }
 ```
 
-A mode is one of the role's provider modes, or `@full` for full access on whichever provider the role runs.
+A mode is one of the role's provider modes, or `@full` for full access on whichever provider the role runs. Starting a plan without approval and delivering on its own are set only in the settings or the Workflow dialog, never by a repository: a repository you clone cannot make a run push or merge.
 
 ## Data
 

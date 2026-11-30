@@ -1,7 +1,8 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Pressable, Text, View } from "react-native";
-import { ROLES, type Role } from "../shared/settings";
+import { ROLES, type Role, type Workflow } from "../shared/settings";
 import { useText } from "./i18n";
+import { workflowChips } from "./presentation";
 
 /** Small building blocks shared by the panel and the timeline card, all drawn from theme tokens. */
 
@@ -73,14 +74,19 @@ export function ChoiceChip({
   );
 }
 
-/** Who plays each role of a run, as `roleLabel` names them. */
-export function RoleChips({ theme, roles }: { theme: PluginTheme; roles: Record<Role, string> }) {
+/**
+ * Who plays each role of a run, as `roleLabel` names them, and with the run's workflow what each step does:
+ * whether the plan waited for approval, the reviewer, the fix rounds, the delivery.
+ */
+export function RoleChips({ theme, roles, workflow }: { theme: PluginTheme; roles: Record<Role, string>; workflow?: Workflow }) {
   const { t } = useText();
+  const details = workflow ? workflowChips(t, workflow) : null;
   return (
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
       {ROLES.map((role) => (
-        <Chip key={role} theme={theme} label={t(`roleShort.${role}`)} value={roles[role]} />
+        <Chip key={role} theme={theme} label={t(`roleShort.${role}`)} value={details ? `${roles[role]} · ${details[role]}` : roles[role]} />
       ))}
+      {details ? <Chip theme={theme} label={t("workflow.delivery")} value={details.delivery} /> : null}
     </View>
   );
 }
