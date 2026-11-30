@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **More built-in workflows.** Besides Plan and delegate and Careful: **Launch and leave** (starts at once, reviews the whole change, opens the pull request), **Express** (starts at once, no review) and **One task at a time**.
+- **A running conversation's planner can change model** within its provider; the menu says why other providers are not offered there.
+- **Review off reads as off.** The review step's switch sits beside its title, and the step greys out when it is off. The final review moves to the delivery step, where it happens.
+- **Clearer words.** Reasoning levels read in the app's language, and the dialog's options say plainly what they do.
+
 ## 0.3.0
 
 - **No model picked for you.** A new install has no profile and no team: the planner is the composer's model, and the implementer and the reviewer take the planner's until you pick another. Settings saved by earlier versions keep the profiles and team they had.

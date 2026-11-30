@@ -24,7 +24,6 @@ import {
   COMPOSER_TEAM_KEY,
   applyPreset,
   BUILT_IN_WORKFLOWS,
-  CAREFUL_WORKFLOW,
   composerTeamOf,
   DEFAULT_WORKFLOW,
   holdsPreset,
@@ -61,7 +60,7 @@ import { useText, type Translate } from "./i18n";
 import { Button } from "./kit";
 import { ROLE_ICONS, useRoleRow } from "./role-row";
 import type { TeamRow } from "./team-editor";
-import { deliveryHint, deliveryLabel, workflowSteps } from "./presentation";
+import { builtInWorkflowText, deliveryHint, deliveryLabel, workflowSteps } from "./presentation";
 import { WorkflowPicker } from "./workflow-picker";
 import {
   DeliveryChoice,
@@ -158,10 +157,11 @@ export function WorkflowButton({ theme, layout }: PluginComposerItemProps) {
   if (!team || layout.compact || settings.status !== "ready") return null;
   const workflow = workflowOf(settings.values, team.workflow);
   const steps = workflowSteps(t, workflow);
-  const named = settings.values.workflows.find((preset) => preset.id === team.preset);
-  const careful = team.preset === CAREFUL_WORKFLOW.id ? CAREFUL_WORKFLOW : null;
-  const shown = named ?? careful;
-  const label = named?.label ?? t("workflow.carefulName");
+  // The default workflow's button reads its steps; any other picked one, its name first.
+  const shown = [...BUILT_IN_WORKFLOWS, ...settings.values.workflows].find(
+    (preset) => preset.id === team.preset && preset.id !== DEFAULT_WORKFLOW.id,
+  );
+  const label = shown ? (builtInWorkflowText(t, shown.id)?.name ?? shown.label) : "";
   const title = shown
     ? t("workflow.buttonNamed", { name: holdsPreset(shown, team, plannerOf(composer)) ? label : `${label}*`, steps })
     : t("workflow.button", { steps });
@@ -313,11 +313,10 @@ function ComposerWorkflowEditor({
       icon: ROLE_ICONS.reviewer,
       badge: t("access.read"),
       row: reviewer,
+      toggle: <OptionSwitch theme={theme} value={workflow.review} onChange={(value) => set("review", value)} />,
+      off: workflow.review ? undefined : { note: t("workflow.reviewOffHint") },
       options: (
         <>
-          <OptionRow {...option("review")} label={t("workflow.reviewTasks")} hint={workflow.review ? undefined : t("workflow.reviewOffHint")}>
-            <OptionSwitch theme={theme} value={workflow.review} onChange={(value) => set("review", value)} />
-          </OptionRow>
           <OptionRow {...option("fixRounds")} label={t("workflow.fixRounds")} hint={t("workflow.fixRoundsHint")}>
             <Stepper
               theme={theme}
@@ -330,9 +329,6 @@ function ComposerWorkflowEditor({
           </OptionRow>
           <OptionRow {...option("freshReviewer")} label={t("workflow.freshReviewer")} hint={t("workflow.freshReviewerHint")}>
             <OptionSwitch theme={theme} value={workflow.freshReviewer} onChange={(value) => set("freshReviewer", value)} />
-          </OptionRow>
-          <OptionRow {...option("finalReview")} label={t("workflow.finalReview")} hint={t("workflow.finalReviewHint")}>
-            <OptionSwitch theme={theme} value={workflow.finalReview} onChange={(value) => set("finalReview", value)} />
           </OptionRow>
         </>
       ),
@@ -348,6 +344,9 @@ function ComposerWorkflowEditor({
           <DeliveryChoice theme={theme} value={workflow.delivery} onChange={(value) => set("delivery", value)} />
           <OptionRow {...option("delivery")} label={deliveryLabel(t, workflow.delivery)} hint={deliveryHint(t, workflow.delivery)}>
             {null}
+          </OptionRow>
+          <OptionRow {...option("finalReview")} label={t("workflow.finalReview")} hint={t("workflow.finalReviewHint")}>
+            <OptionSwitch theme={theme} value={workflow.finalReview} onChange={(value) => set("finalReview", value)} />
           </OptionRow>
         </>
       ),
@@ -377,6 +376,7 @@ function plannerOf(composer: PluginComposer) {
 /** The planner is the composer's own model: its row drives the composer's pickers. */
 function usePlannerRow(composer: PluginComposer, profiles: Profile[], catalog: ModelCatalog, t: Translate): TeamRow {
   const { provider, model, thinking } = composer.agent;
+  const running = composer.context === "agent";
   const levels = useThinkingLevels(provider, model);
   let current: ModelOption | null = null;
   if (provider && model) current = catalog.describeRef(modelRef(provider, model));
@@ -387,21 +387,20 @@ function usePlannerRow(composer: PluginComposer, profiles: Profile[], catalog: M
     hint: t("roleHint.composerPlanner"),
     icon: ROLE_ICONS.planner,
     access: "read",
-    options: catalog.options("read"),
-    menuNote: catalog.note("read"),
+    // A running conversation keeps its provider: it can move to another of that provider's models only.
+    options: running
+      ? catalog.options("read").filter((option) => resolveProfile(profiles, option.id)?.provider === provider)
+      : catalog.options("read"),
+    menuNote: running ? t("editor.runningPlannerNote") : catalog.note("read"),
     current,
-    // A running agent keeps its provider; its model is set for good, its reasoning still moves.
-    onSelect:
-      composer.context === "agent"
-        ? undefined
-        : async (option) => {
-            // A profile brings its reasoning level along; a bare model keeps the composer's.
-            const picked = resolveProfile(profiles, option.id);
-            if (!picked) return;
-            if (picked.provider !== provider) await composer.setProvider(picked.provider);
-            await composer.setModel(picked.model);
-            if (picked.thinking) await composer.setThinking(picked.thinking);
-          },
+    onSelect: async (option) => {
+      // A profile brings its reasoning level along; a bare model keeps the composer's.
+      const picked = resolveProfile(profiles, option.id);
+      if (!picked) return;
+      if (picked.provider !== provider) await composer.setProvider(picked.provider);
+      await composer.setModel(picked.model);
+      if (picked.thinking) await composer.setThinking(picked.thinking);
+    },
     levels,
     level: thinking,
     levelIsDefault: thinking === null,

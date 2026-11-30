@@ -2,9 +2,10 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { TextInput } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Text, View } from "react-native";
-import { CAREFUL_WORKFLOW, DEFAULT_WORKFLOW_ID, sameLabel, type WorkflowPreset } from "../shared/settings";
+import { BUILT_IN_WORKFLOWS, sameLabel, type WorkflowPreset } from "../shared/settings";
 import { useText } from "./i18n";
 import { Button, ChoiceChip } from "./kit";
+import { builtInWorkflowText } from "./presentation";
 
 /**
  * The named workflows, one chip each, the one in use marked and flagged when changed since; under them, the
@@ -31,10 +32,12 @@ export function WorkflowPicker({
   const { t } = useText();
   const [name, setName] = useState("");
   const label = name.trim();
-  const builtIn = new Map<string, { name: string; hint: string }>([
-    [DEFAULT_WORKFLOW_ID, { name: t("workflow.defaultName"), hint: t("workflow.defaultHint") }],
-    [CAREFUL_WORKFLOW.id, { name: t("workflow.carefulName"), hint: t("workflow.carefulHint") }],
-  ]);
+  const builtIn = new Map(
+    BUILT_IN_WORKFLOWS.flatMap((preset) => {
+      const text = builtInWorkflowText(t, preset.id);
+      return text ? [[preset.id, text] as const] : [];
+    }),
+  );
   const nameOf = (preset: WorkflowPreset) => builtIn.get(preset.id)?.name ?? preset.label;
   const replaces = presets.some((preset) => !builtIn.has(preset.id) && sameLabel(preset.label, label));
   // A built-in workflow keeps its name: a saved one cannot take it.

@@ -110,6 +110,10 @@ export interface WorkflowStep {
   badge?: string;
   row?: TeamRow;
   options: ReactNode;
+  /** The switch that turns the step on or off, shown beside its title. */
+  toggle?: ReactNode;
+  /** A step turned off: its settings stay, greyed out and inert, under a line that says so. */
+  off?: { note: string };
 }
 
 /** The steps in their order, each a card; a wide room puts the role on the left and the options on the right. */
@@ -130,10 +134,16 @@ export function WorkflowEditor({ steps, theme }: { steps: WorkflowStep[]; theme:
           icon={step.icon}
           title={step.title}
           hint={step.hint}
-          badge={step.badge}
+          badge={step.off ? undefined : step.badge}
           number={index + 1}
+          trailing={step.toggle}
         >
-          <View style={{ flexDirection: twoColumns ? "row" : "column", gap: twoColumns ? 24 : 16 }}>
+          {step.off ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{step.off.note}</Text> : null}
+          <View
+            pointerEvents={step.off ? "none" : "auto"}
+            accessibilityElementsHidden={Boolean(step.off)}
+            style={{ flexDirection: twoColumns ? "row" : "column", gap: twoColumns ? 24 : 16, opacity: step.off ? 0.35 : 1 }}
+          >
             {step.row ? (
               <View style={{ flex: twoColumns ? 1.4 : undefined, minWidth: 0 }}>
                 <RoleControls

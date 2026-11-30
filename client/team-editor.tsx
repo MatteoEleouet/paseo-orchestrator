@@ -105,6 +105,7 @@ export function StepCard({
   hint,
   badge,
   number,
+  trailing,
   children,
 }: {
   theme: PluginTheme;
@@ -115,6 +116,8 @@ export function StepCard({
   badge?: string;
   /** The step's place in the workflow, shown before its title. */
   number?: number;
+  /** A control at the right of the title, such as the switch that turns the step on or off. */
+  trailing?: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -150,6 +153,7 @@ export function StepCard({
           </Text>
         </View>
         {badge ? <Badge theme={theme} label={badge} /> : null}
+        {trailing}
       </View>
       {children}
     </View>
