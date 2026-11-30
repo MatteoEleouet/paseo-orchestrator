@@ -54,6 +54,10 @@ export function builtInWorkflowText(t: Translate, id: string): { name: string; h
   switch (id) {
     case "plan-and-delegate":
       return { name: t("workflow.defaultName"), hint: t("workflow.defaultHint") };
+    case "lead":
+      return { name: t("workflow.leadName"), hint: t("workflow.leadPatternHint") };
+    case "advisor":
+      return { name: t("workflow.advisorName"), hint: t("workflow.advisorPatternHint") };
     case "careful":
       return { name: t("workflow.carefulName"), hint: t("workflow.carefulHint") };
     case "autonomous":
@@ -69,6 +73,11 @@ export function builtInWorkflowText(t: Translate, id: string): { name: string; h
 
 const DELIVERY_TEXT = {
   manual: { label: "workflow.deliveryManual", hint: "workflow.deliveryManualHint", chip: "workflow.chipDeliveryManual" },
+  draft_pull_request: {
+    label: "workflow.deliveryDraftPullRequest",
+    hint: "workflow.deliveryDraftPullRequestHint",
+    chip: "workflow.chipDeliveryDraftPullRequest",
+  },
   pull_request: {
     label: "workflow.deliveryPullRequest",
     hint: "workflow.deliveryPullRequestHint",
@@ -87,6 +96,8 @@ export function deliveryHint(t: Translate, delivery: Delivery): string {
 
 /** The workflow at a glance, as the composer's button reads: "Plan → Code → Review → PR". */
 export function workflowSteps(t: Translate, workflow: Workflow): string {
+  if (workflow.pattern === "advisor") return t("workflow.stepAdvisor");
+  if (workflow.pattern === "lead") return t("workflow.stepLead");
   const steps = [
     t(workflow.autoStart ? "workflow.stepPlanDirect" : "workflow.stepPlan"),
     ...(workflow.planReview ? [t("workflow.stepPlanReview")] : []),
@@ -95,6 +106,7 @@ export function workflowSteps(t: Translate, workflow: Workflow): string {
     ...(workflow.finalReview ? [t("workflow.stepFinalReview")] : []),
   ];
   if (workflow.delivery === "pull_request") steps.push(t("workflow.stepPullRequest"));
+  if (workflow.delivery === "draft_pull_request") steps.push(t("workflow.stepDraftPullRequest"));
   if (workflow.delivery === "merge") steps.push(t("workflow.stepMerge"));
   return steps.join(" → ");
 }

@@ -14,6 +14,8 @@ import {
   withRepoConfig,
   workflowOf,
   applyPreset,
+  ADVISOR_WORKFLOW,
+  patternOf,
   DEFAULT_WORKFLOW,
   holdsPreset,
   presetFrom,
@@ -366,11 +368,12 @@ describe("withRepoConfig", () => {
 describe("workflowOf", () => {
   it("takes the settings' options, a repository's on top, and a conversation's last", () => {
     const host = hostSettings({ parallel: 4, delivery: "pull_request" });
-    assert.deepEqual(workflowOf(host), { autoStart: false, parallel: 4, fixRounds: 2, freshReviewer: false, delivery: "pull_request", review: true, planReview: false, finalReview: false });
+    assert.deepEqual(workflowOf(host), { pattern: "delegate", autoStart: false, parallel: 4, fixRounds: 2, freshReviewer: false, delivery: "pull_request", review: true, planReview: false, finalReview: false, instructions: {} });
     const repo = withRepoConfig(host, RepoConfigSchema.parse({ fixRounds: 1, freshReviewer: true }));
-    assert.deepEqual(workflowOf(repo), { autoStart: false, parallel: 4, fixRounds: 1, freshReviewer: true, delivery: "pull_request", review: true, planReview: false, finalReview: false });
+    assert.deepEqual(workflowOf(repo), { pattern: "delegate", autoStart: false, parallel: 4, fixRounds: 1, freshReviewer: true, delivery: "pull_request", review: true, planReview: false, finalReview: false, instructions: {} });
     const team = composerTeamOf({ "orchestrator.team": { workflow: { fixRounds: 0, autoStart: true, delivery: "merge" } } });
     assert.deepEqual(workflowOf(repo, team?.workflow), {
+      pattern: "delegate",
       autoStart: true,
       parallel: 4,
       fixRounds: 0,
@@ -379,6 +382,7 @@ describe("workflowOf", () => {
       review: true,
       planReview: false,
       finalReview: false,
+      instructions: {},
     });
   });
 
@@ -435,6 +439,21 @@ describe("named workflows", () => {
     assert.ok(holdsPreset(preset, team, null));
     assert.ok(sameLabel(" Rapide", "rapide"));
     assert.ok(!sameLabel("Rapide", "Rapides"));
+  });
+
+  it("keeps the pattern an agent was created with, whatever its team picks later", () => {
+    const team = { workflow: { pattern: "advisor" } };
+    assert.equal(patternOf({ "orchestrator.team": team }), "advisor");
+    assert.equal(patternOf({ "orchestrator.team": team, "orchestrator.pattern": "delegate" }), "delegate");
+    assert.equal(patternOf({}), "delegate");
+  });
+
+  it("switches to the advisor pattern without losing the advisor already picked", () => {
+    const withAdvisor = { ...team, advisor: { profile: "claude/claude-opus-5-5", thinking: "high", mode: null } };
+    const advising = applyPreset(withAdvisor, ADVISOR_WORKFLOW);
+    assert.equal(advising.workflow.pattern, "advisor");
+    assert.deepEqual(advising.advisor, withAdvisor.advisor);
+    assert.equal(workflowOf(hostSettings(), advising.workflow).pattern, "advisor");
   });
 
   it("names a workflow after its label, never taking an id in use or the default's", () => {
@@ -601,6 +620,8 @@ describe("composerTeamOf", () => {
     assert.deepEqual(team, {
       implementer: { profile: "glm", thinking: null, mode: null },
       reviewer: { profile: "hy4", thinking: "max", mode: null },
+      advisor: null,
+      sidekick: null,
       workflow: {},
       preset: null,
       previousMode: null,
@@ -612,6 +633,8 @@ describe("composerTeamOf", () => {
     assert.deepEqual(composerTeamOf({ "orchestrator.team": {} }), {
       implementer: null,
       reviewer: null,
+      advisor: null,
+      sidekick: null,
       workflow: {},
       preset: null,
       previousMode: null,
@@ -692,17 +715,23 @@ describe("prepareRoles", () => {
     await assert.rejects(prepareRoles(paseo, team({ planner: { ...profile("neon"), thinking: "max" } })), /choices: low, high/);
   });
 
-  it("refuses a planner on a provider without a read-only mode, and lets any provider review", async () => {
+  it("lets any provider plan and review: without a read-only mode, a role runs in the mode it has", async () => {
     const buildOnly = {
       ...paseo,
       providers: { ...paseo.providers, listModes: async () => ({ modes: [{ id: "build", label: "Build" }] }) },
     } as unknown as PaseoApi;
-    await assert.rejects(prepareRoles(buildOnly, team()), /no read-only mode/);
-    // Whatever a reviewer changes is undone before the merge: without a read-only mode it runs in the one it has.
-    const reviewer = await prepareRoles(buildOnly, team(), ["reviewer"]);
-    assert.equal(agentConfig(reviewer.reviewer, "reviewer").modeId, "build");
-    // The same error, told in the language of whoever reads it.
-    const error = await prepareRoles(buildOnly, team()).catch((caught: unknown) => caught);
+    const roles = await prepareRoles(buildOnly, team());
+    assert.equal(agentConfig(roles.planner, "planner").modeId, "build");
+    assert.equal(agentConfig(roles.reviewer, "reviewer").modeId, "build");
+    // One whose only modes approve everything cannot take a read role: nothing would stop it writing.
+    const bypassOnly = {
+      ...paseo,
+      providers: { ...paseo.providers, listModes: async () => ({ modes: [{ id: "yolo", label: "YOLO", colorTier: "dangerous" }] }) },
+    } as unknown as PaseoApi;
+    await assert.rejects(prepareRoles(bypassOnly, team(), ["planner"]), /no read-only mode/);
+    // A provider with no mode at all still cannot run a role, said in the reader's language.
+    const none = { ...paseo, providers: { ...paseo.providers, listModes: async () => ({ modes: [] }) } } as unknown as PaseoApi;
+    const error = await prepareRoles(none, team()).catch((caught: unknown) => caught);
     assert.match(messageIn("fr", error), /n'a pas de mode lecture seule/);
   });
 });

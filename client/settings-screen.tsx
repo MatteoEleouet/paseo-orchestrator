@@ -16,6 +16,7 @@ import {
   type RoleChoice,
 } from "../shared/settings";
 import { useModelCatalog } from "./catalog";
+import { InstructionsField } from "./workflow-editor";
 import { useText, type Translate } from "./i18n";
 import { deliveryLabel, workflowSteps } from "./presentation";
 import { ProfileForm } from "./profile-form";
@@ -122,24 +123,39 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
             label={t("settings.planTimeout")}
             format={minutes}
             value={values.timeoutMinutes.plan}
-            choices={[5, 10, 15, 20, 30, 45, 60]}
+            choices={[5, 10, 15, 20, 30, 45, 60, 90, 120]}
             onChange={(plan) => save({ ...values, timeoutMinutes: { ...values.timeoutMinutes, plan } })}
           />
           <NumberSelect
             label={t("settings.implementTimeout")}
             format={minutes}
             value={values.timeoutMinutes.implement}
-            choices={[10, 15, 20, 30, 45, 60, 90, 120]}
+            choices={[10, 15, 20, 30, 45, 60, 90, 120, 180, 240]}
             onChange={(implement) => save({ ...values, timeoutMinutes: { ...values.timeoutMinutes, implement } })}
           />
           <NumberSelect
             label={t("settings.reviewTimeout")}
             format={minutes}
             value={values.timeoutMinutes.review}
-            choices={[5, 10, 15, 20, 30]}
+            choices={[5, 10, 15, 20, 30, 45, 60, 90, 120]}
             onChange={(review) => save({ ...values, timeoutMinutes: { ...values.timeoutMinutes, review } })}
           />
         </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title={t("settings.instructions")} info={t("settings.instructionsInfo")}>
+        <View style={{ gap: 12 }}>
+          {(["planner", "implementer", "reviewer"] as const).map((role) => (
+            <InstructionsField
+              key={role}
+              theme={theme}
+              label={t(`role.${role}`)}
+              placeholder={t(`workflow.instructionsPlaceholder.${role}`)}
+              value={values.instructions[role] ?? ""}
+              onSave={(text) => save({ ...values, instructions: { ...values.instructions, [role]: text.trim() || undefined } })}
+            />
+          ))}
+        </View>
       </SettingsSection>
 
       <SettingsSection title={t("settings.workflows")} info={t("settings.workflowsInfo")}>

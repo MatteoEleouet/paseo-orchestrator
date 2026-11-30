@@ -2,19 +2,35 @@ import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/serv
 import { errorMessage } from "../shared/format";
 import { jsonCandidates } from "../shared/json";
 import { parsePlan, PlanSchema } from "../shared/plan";
-import { composerTeamOf } from "../shared/settings";
-import { turnOutput, WORKER_KEY } from "./agents";
+import { z } from "zod";
+import { composerTeamOf, PATTERN_KEY, patternOf } from "../shared/settings";
+import { ADVISOR_KEY, SIDEKICK_KEY, turnOutput, WORKER_KEY, type PaseoApi } from "./agents";
 import type { Engine } from "./engine";
 import {
+  ASK_ADVISOR_DESCRIPTION,
+  ASK_ADVISOR_TOOL,
+  DELEGATE_DESCRIPTION,
+  DELEGATE_TOOL,
+  EXECUTOR_INSTRUCTIONS,
+  LEAD_INSTRUCTIONS,
   jsonCorrectionPrompt,
   ORCHESTRATOR_INSTRUCTIONS,
   ORCHESTRATOR_REMINDER,
+  userInstructions,
   planReceivedMessage,
   PROPOSE_PLAN_DESCRIPTION,
   PROPOSE_PLAN_TOOL,
 } from "./prompts";
 import { readOnlyModeOf } from "./roles";
-import { inLocale } from "./text";
+import { inLocale, messageIn } from "./text";
+
+/**
+ * A conversation whose composer model works itself, with an advisor or a sidekick, instead of planning for a
+ * team: no plan to catch, no reminder, and the helpers it starts are its own.
+ */
+function advises(metadata: Readonly<Record<string, unknown>> | null | undefined): boolean {
+  return patternOf(metadata) !== "delegate";
+}
 
 /** Set once the orchestrator reminded a planner of its role, so it never repeats it. */
 const REMINDED_KEY = "orchestrator.reminded";
@@ -43,22 +59,78 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     },
   });
 
+  const delegateTask = defineAgentTool({
+    name: DELEGATE_TOOL,
+    title: "Delegate to the sidekick",
+    description: DELEGATE_DESCRIPTION,
+    input: z.object({ brief: z.string().trim().min(1) }),
+    async execute({ brief }, { agent, paseo }) {
+      const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
+      try {
+        return { text: await engine.delegate(agent.id, brief, paseo) };
+      } catch (error) {
+        return { text: messageIn(locale, error), isError: true };
+      }
+    },
+  });
+
+  const askAdvisor = defineAgentTool({
+    name: ASK_ADVISOR_TOOL,
+    title: "Ask the advisor",
+    description: ASK_ADVISOR_DESCRIPTION,
+    input: z.object({ question: z.string().trim().min(1) }),
+    async execute({ question }, { agent, paseo, signal }) {
+      const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
+      try {
+        return { text: await engine.askAdvisor(agent.id, question, paseo, signal) };
+      } catch (error) {
+        // The executor carries on alone; it reads why in its own language.
+        return { text: messageIn(locale, error), isError: true };
+      }
+    },
+  });
+
   server.addHook("agent.create.before", async ({ request }, { paseo }) => {
     const team = composerTeamOf(request.metadata);
     if (!team) return request;
+    // The pattern is set for good here, with the instructions and the mode that go with it.
+    const metadata = { ...request.metadata, [PATTERN_KEY]: team.workflow.pattern ?? "delegate" };
+    if (team.workflow.pattern === "advisor" || team.workflow.pattern === "lead") {
+      // The executor or the lead works in the mode the user picked; it only learns about its helper.
+      const instructions = team.workflow.pattern === "lead" ? LEAD_INSTRUCTIONS : EXECUTOR_INSTRUCTIONS;
+      const systemPrompt = [request.config.systemPrompt, instructions].filter(Boolean).join("\n\n");
+      return { ...request, metadata, config: { ...request.config, systemPrompt } };
+    }
     const modeId = await inLocale(team.locale, () => readOnlyModeOf(paseo, request.config.provider));
-    const systemPrompt = [request.config.systemPrompt, ORCHESTRATOR_INSTRUCTIONS].filter(Boolean).join("\n\n");
-    return { ...request, config: { ...request.config, modeId, systemPrompt } };
+    const planner = userInstructions(await engine.plannerInstructions(team).catch(() => undefined));
+    const systemPrompt = [request.config.systemPrompt, ORCHESTRATOR_INSTRUCTIONS + planner].filter(Boolean).join("\n\n");
+    return { ...request, metadata, config: { ...request.config, modeId, systemPrompt } };
   });
 
   // The team picked for the conversation implements the plan. An agent the planner starts on its own, as
   // some providers do through Paseo's tools, would work outside the plan and its review: it is stopped.
+  // A lead or an executor that ends takes its sidekick or advisor with it: nobody would read their work.
+  const stopHelpers = async ({ agent }: { agent: { metadata: Readonly<Record<string, unknown>> } }, { paseo }: { paseo: PaseoApi }) => {
+    for (const key of [SIDEKICK_KEY, ADVISOR_KEY]) {
+      const helper = agent.metadata[key] as { id?: unknown } | undefined;
+      if (typeof helper?.id !== "string") continue;
+      await paseo.agents
+        .ref(helper.id)
+        .archive()
+        .catch((error: unknown) => console.error(`Orchestrator: stopping helper ${String(helper.id)} failed`, errorMessage(error)));
+    }
+  };
+  server.addHook("agent.archive.after", stopHelpers);
+  server.addHook("agent.close.after", stopHelpers);
+
   server.addHook("agent.create.after", async ({ agent }, { paseo }) => {
     if (!agent.parentAgentId || agent.metadata[WORKER_KEY] !== undefined) return;
     try {
       const parent = paseo.agents.ref(agent.parentAgentId);
       await parent.refresh();
-      if (!composerTeamOf(parent.current()?.metadata)) return;
+      // An executor of the advisor pattern works on its own and may start helpers; a planner may not.
+      const parentMetadata = parent.current()?.metadata;
+      if (!composerTeamOf(parentMetadata) || advises(parentMetadata)) return;
       await paseo.agents.ref(agent.id).archive();
       console.warn(`Orchestrator: stopped agent ${agent.id}, started by planner ${agent.parentAgentId} outside the plan`);
     } catch (error) {
@@ -67,12 +139,17 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
   });
 
   server.addHook("agent.open.before", async ({ request }) => {
-    if (!composerTeamOf(request.metadata)) return undefined;
-    return { ...request, tools: [...request.tools, proposePlan] };
+    const team = composerTeamOf(request.metadata);
+    if (!team) return undefined;
+    const pattern = patternOf(request.metadata);
+    const tool = pattern === "advisor" ? askAdvisor : pattern === "lead" ? delegateTask : proposePlan;
+    return { ...request, tools: [...request.tools, tool] };
   });
 
   server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
-    if (outcome.kind !== "completed" || !composerTeamOf(agent.metadata)) return;
+    const team = composerTeamOf(agent.metadata);
+    // An executor of the advisor pattern hands no plan over: nothing to catch or to remind.
+    if (outcome.kind !== "completed" || !team || advises(agent.metadata)) return;
     const handle = paseo.agents.ref(agent.id);
     const output = await turnOutput(handle, turnId);
     if (output.tools.some((name) => name.endsWith(PROPOSE_PLAN_TOOL))) {

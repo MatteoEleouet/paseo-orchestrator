@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
@@ -20,7 +21,9 @@ import {
   type TaskState,
 } from "../shared/run";
 import {
+  composerTeamOf,
   orchestratorSettings,
+  resolveProfile,
   ROLE_ACCESS,
   ROLES,
   workflowOf,
@@ -37,6 +40,8 @@ import {
   agentConfig,
   finishTurn,
   firstUserMessage,
+  ADVISOR_KEY,
+  SIDEKICK_KEY,
   WORKER_KEY,
   type AgentHandle,
   type PaseoApi,
@@ -67,6 +72,11 @@ import {
   uncommitSince,
 } from "./git";
 import {
+  advisorPrompt,
+  advisorQuestion,
+  sidekickBrief,
+  sidekickPrompt,
+  sidekickReport,
   conflictMarkersVerdict,
   conflictPrompt,
   finalFixPrompt,
@@ -148,6 +158,12 @@ export class Engine {
   private readonly serial = new KeyedQueue();
   /** One plan at a time per composer planner, so two quick proposals cannot both stay launchable. */
   private readonly proposals = new KeyedQueue();
+  /** One advisor question at a time per executor. */
+  private readonly advisors = new KeyedQueue();
+  /** One brief handed over at a time per lead; the sidekick then works on its own. */
+  private readonly sidekicks = new KeyedQueue();
+  /** One sidekick task at a time per sidekick, past the tool call that handed it over. */
+  private readonly sidekickTurns = new KeyedQueue();
   /** Composer planners asked to correct their plan after its review, by planner id. */
   private readonly revisions = new Map<string, { run: Run; resolve(plan: Plan): void }>();
   /** Each agent's usage after its last turn, from which the next turn's own usage is worked out. */
@@ -299,6 +315,154 @@ export class Engine {
     }
   }
 
+  /**
+   * The advisor pattern: answers an executor's question with its advisor, created on the first question in the
+   * executor's workspace, read-only, then continued so the provider serves what it already read from its cache.
+   * One question at a time per executor.
+   */
+  askAdvisor(executorId: string, question: string, paseo: PaseoApi, signal: AbortSignal): Promise<string> {
+    return this.advisors.run(executorId, async () => {
+      // Read now, behind any earlier question: a second call must see the advisor the first one created.
+      const executor = paseo.agents.ref(executorId);
+      await executor.refresh();
+      const snapshot = executor.current();
+      const team = composerTeamOf(snapshot?.metadata);
+      if (!team?.advisor) throw new UserError((t) => t.noAdvisor());
+      if (!snapshot?.workspaceId) throw new UserError((t) => t.executorWithoutWorkspace());
+      const settings = await this.readSettings();
+      // Paseo gives a tool call ten minutes: the advisor answers within nine, or the executor carries on alone.
+      const timeoutMs = Math.min(minutes(settings.timeoutMinutes.review), ADVISOR_MAX_MS);
+      const options = { timeoutMs, signal, access: "read" as const, onPermission: IGNORE_PERMISSION };
+      const choice = JSON.stringify([team.advisor.profile, team.advisor.thinking]);
+      const known = AdvisorRefSchema.safeParse(snapshot.metadata?.[ADVISOR_KEY]).data;
+      if (known) {
+        const advisor = paseo.agents.ref(known.id);
+        const current = await advisor.refresh().then(() => advisor.current(), () => null);
+        const alive = current !== null && !current.archivedAt;
+        if (alive && known.choice === choice) {
+          // The same conversation goes on, even when this turn fails: a cancel or a timeout is the executor's answer.
+          const ask = (ms: number) =>
+            advisor.run(advisorQuestion(question), { timeoutMs: ms, sourceAgentId: executorId, activeTurnBehavior: "queue" });
+          const outcome = await finishTurn(advisor, ask, options);
+          if (!outcome.ok) throw new UserError((t) => t.stepFailed(t.advisorTitle(), outcome.error(t)));
+          return outcome.text;
+        }
+        // Another model picked since: the old advisor stops, a new one starts with it.
+        if (alive) await archiveAgent(advisor);
+      }
+      if (signal.aborted) throw new UserError((t) => t.runCancelled());
+      const profile = resolveProfile(settings.profiles, team.advisor.profile);
+      if (!profile) throw new UserError((t) => t.notAProfileOrModel(t.advisorTitle(), team.advisor?.profile ?? ""));
+      const thinking = team.advisor.thinking ?? profile.thinking;
+      const advisorProfile = { ...profile, ...(thinking ? { thinking } : {}) };
+      const prepared = await prepareRoles(paseo, { planner: advisorProfile, implementer: advisorProfile, reviewer: advisorProfile }, ["planner"]);
+      const advisor = await paseo.workspaces.ref(snapshot.workspaceId).agents.create({
+        config: agentConfig(prepared.planner, "planner"),
+        title: SERVER_TEXT[team.locale].advisorTitle(),
+        prompt: advisorPrompt(question),
+        parent: executorId,
+        labels: { "orchestrator.role": "advisor" },
+        metadata: { [WORKER_KEY]: "advisor" },
+      });
+      try {
+        await executor.setMetadata({ [ADVISOR_KEY]: { id: advisor.id, choice } });
+      } catch (error) {
+        // An advisor nobody can find again would only cost a turn.
+        await archiveAgent(advisor);
+        throw error;
+      }
+      const outcome = await finishTurn(advisor, (ms) => advisor.waitForFinish(ms), options);
+      if (!outcome.ok) throw new UserError((t) => t.stepFailed(t.advisorTitle(), outcome.error(t)));
+      return outcome.text;
+    });
+  }
+
+  /**
+   * The lead pattern: hands a brief to the lead's sidekick, created on the first brief in the lead's workspace and
+   * continued afterwards, then returns at once. The sidekick works beside the lead; its report reaches the lead as
+   * a message. A tool call only waits a few minutes, a sidekick's task may take longer.
+   */
+  delegate(leadId: string, brief: string, paseo: PaseoApi): Promise<string> {
+    return this.sidekicks.run(leadId, async () => {
+      const lead = paseo.agents.ref(leadId);
+      await lead.refresh();
+      const snapshot = lead.current();
+      const team = composerTeamOf(snapshot?.metadata);
+      if (!team?.sidekick) throw new UserError((t) => t.noSidekick());
+      if (!snapshot?.workspaceId) throw new UserError((t) => t.executorWithoutWorkspace());
+      const settings = await this.readSettings();
+      const choice = JSON.stringify([team.sidekick.profile, team.sidekick.thinking, team.sidekick.mode]);
+      const known = AdvisorRefSchema.safeParse(snapshot.metadata?.[SIDEKICK_KEY]).data;
+      let sidekick: AgentHandle | null = null;
+      let start: TurnStart;
+      if (known) {
+        const existing = paseo.agents.ref(known.id);
+        const current = await existing.refresh().then(() => existing.current(), () => null);
+        const alive = current !== null && !current.archivedAt;
+        if (alive && known.choice === choice) {
+          sidekick = existing;
+        } else if (alive) {
+          await archiveAgent(existing);
+        }
+      }
+      if (sidekick) {
+        const ongoing = sidekick;
+        // Sent as the lead's message, so it waits for the sidekick's current task instead of cutting it off.
+        start = (ms) => ongoing.run(sidekickBrief(brief), { timeoutMs: ms, sourceAgentId: leadId, activeTurnBehavior: "queue" });
+      } else {
+        const profile = resolveProfile(settings.profiles, team.sidekick.profile);
+        if (!profile) throw new UserError((t) => t.notAProfileOrModel(t.sidekickTitle(), team.sidekick?.profile ?? ""));
+        const thinking = team.sidekick.thinking ?? profile.thinking;
+        const mode = team.sidekick.mode;
+        const chosen = { ...profile, ...(thinking ? { thinking } : {}), ...(mode ? { writeMode: mode } : {}) };
+        const prepared = await prepareRoles(paseo, { planner: chosen, implementer: chosen, reviewer: chosen }, ["implementer"]);
+        const created = await paseo.workspaces.ref(snapshot.workspaceId).agents.create({
+          config: agentConfig(prepared.implementer, "implementer"),
+          title: SERVER_TEXT[team.locale].sidekickTitle(),
+          prompt: sidekickPrompt(brief),
+          parent: leadId,
+          labels: { "orchestrator.role": "sidekick" },
+          metadata: { [WORKER_KEY]: "sidekick" },
+        });
+        try {
+          await lead.setMetadata({ [SIDEKICK_KEY]: { id: created.id, choice } });
+        } catch (error) {
+          await archiveAgent(created);
+          throw error;
+        }
+        sidekick = created;
+        start = (ms) => created.waitForFinish(ms);
+      }
+      // Beside the lead, past the tool call; one brief at a time, so each report answers its own brief. The report
+      // reaches the lead as the sidekick's message: it waits for the lead's current turn instead of cutting it off.
+      const worker = sidekick;
+      const text = SERVER_TEXT[team.locale];
+      const options = {
+        timeoutMs: minutes(settings.timeoutMinutes.implement),
+        signal: new AbortController().signal,
+        access: "write" as const,
+        onPermission: IGNORE_PERMISSION,
+      };
+      void this.sidekickTurns.run(worker.id, async () => {
+        const outcome = await finishTurn(worker, start, options).catch(
+          (error: unknown): { ok: false; error: Message } => ({ ok: false, error: () => messageIn(team.locale, error) }),
+        );
+        // A sidekick that did not finish stops, so the lead taking the work back is alone in the checkout.
+        if (!outcome.ok) await archiveAgent(worker);
+        const report = sidekickReport(outcome.ok ? outcome.text : outcome.error(text), !outcome.ok);
+        await lead
+          .send(report, { sourceAgentId: worker.id, activeTurnBehavior: "queue" })
+          .catch((error: unknown) => console.error("Orchestrator: the sidekick's report did not reach its lead", errorMessage(error)));
+      });
+      return text.delegated();
+    });
+  }
+
+  /** What the user wrote for the planner, for a composer planner started now: the conversation's, else the settings'. */
+  async plannerInstructions(team: { workflow: { instructions?: { planner?: string } } }): Promise<string | undefined> {
+    return team.workflow.instructions?.planner ?? (await this.readSettings()).instructions.planner;
+  }
+
   /** Shows the team now picked in the planner's composer on its plan waiting for approval. */
   async syncComposerTeam(agentId: string, paseo: PaseoApi): Promise<string | null> {
     const planner = await plannerSnapshot(paseo, agentId);
@@ -401,6 +565,8 @@ export class Engine {
         head: integration.branch,
         title: shorten(run.plan?.goal ?? run.request, 72),
         body: pullRequestBody(run),
+        // A workflow that delivers drafts opens one by hand too.
+        draft: run.workflow?.delivery === "draft_pull_request",
       });
       await this.save(run, paseo);
       return run.pullRequestUrl;
@@ -498,7 +664,7 @@ export class Engine {
     const planner = await paseo.workspaces.ref(run.workspaceId).agents.create({
       config: agentConfig(run.roles.planner, "planner"),
       title: textOf(run).planTitle(shorten(run.request, 60)),
-      prompt: plannerPrompt(run.request),
+      prompt: plannerPrompt(run.request, run.workflow?.instructions.planner),
       labels: labels(run, "planner"),
     });
     this.activeOf(run).planner = planner;
@@ -522,7 +688,16 @@ export class Engine {
     await this.execute(run, paseo, limitsOf(settings, run.workflow));
   }
 
-  private async execute(run: Run, paseo: PaseoApi, limits: Limits): Promise<void> {
+  private async execute(run: Run, paseo: PaseoApi, asked: Limits): Promise<void> {
+    // The plan's and the whole change's reviews need a read-only model: without one, said at the start, not the end.
+    let limits = asked;
+    if ((limits.planReview || limits.finalReview) && run.planReview === null && run.finalReview === null) {
+      const critic = await criticProfile(paseo, run).catch((error: unknown) => messageIn(run.locale, error));
+      if (typeof critic === "string") {
+        run.notes.push(textOf(run).noteReviewsSkipped(critic));
+        limits = { ...limits, planReview: false, finalReview: false };
+      }
+    }
     // Only before any task started: a retry, even one switched to a careful workflow, keeps the work merged.
     const untouched = run.integration === null && run.tasks.every((task) => task.status === "pending");
     if (limits.planReview && untouched && (run.planReview === null || run.planReview.status === "running")) {
@@ -742,7 +917,7 @@ export class Engine {
   private async deliver(run: Run, paseo: PaseoApi, delivery: Delivery): Promise<void> {
     if (delivery === "manual") return;
     try {
-      if (delivery === "pull_request") await this.openPullRequest(run.id, paseo);
+      if (delivery === "pull_request" || delivery === "draft_pull_request") await this.openPullRequest(run.id, paseo);
       else await this.mergeIntoBase(run.id, paseo);
     } catch (error) {
       run.notes.push(textOf(run).deliveryFailed(messageIn(run.locale, error)));
@@ -825,7 +1000,7 @@ export class Engine {
     let replayed: string[] = [];
     const implementer = await this.createWorker(run, workspace, "implementer", {
       title: textOf(run).implementationTitle(task.id),
-      prompt: implementerPrompt(plan, planTask, task.previousAttempt),
+      prompt: implementerPrompt(plan, planTask, task.previousAttempt, run.workflow?.instructions.implementer),
     });
     task.implementerAgentId = implementer.id;
     await this.save(run, paseo);
@@ -940,7 +1115,7 @@ export class Engine {
       const earlier = since && asked ? { findings: asked.findings, summary: since.summary } : null;
       const agent = await this.createWorker(run, workspace, "reviewer", {
         title: textOf(run).reviewTitle(task.id, task.reviewerAgentIds.length + 1),
-        prompt: reviewerPrompt(requirePlan(run), planTask, stat, diff, earlier),
+        prompt: reviewerPrompt(requirePlan(run), planTask, stat, diff, earlier, run.workflow?.instructions.reviewer),
       });
       task.reviewerAgentIds.push(agent.id);
       await this.persist(run);
@@ -1141,6 +1316,12 @@ async function newRun(
   };
 }
 
+/** Below the ten minutes Paseo gives a tool call. */
+const ADVISOR_MAX_MS = 9 * 60_000;
+
+/** What an executor keeps of its advisor: its id, and the model it was started with. */
+const AdvisorRefSchema = z.object({ id: z.string(), choice: z.string() });
+
 /** The roles a run will start agents for: a workflow without any review never needs its reviewer. */
 function rolesAtWork(workflow: Workflow, roles: readonly Role[]): Role[] {
   const reviewing = workflow.review || workflow.planReview || workflow.finalReview;
@@ -1153,10 +1334,13 @@ function rolesAtWork(workflow: Workflow, roles: readonly Role[]): Role[] {
  * or, when that provider has none, the planner, which always has one.
  */
 async function criticProfile(paseo: PaseoApi, run: Run): Promise<Profile> {
-  const reviewer = run.roles.reviewer;
-  const modes = (await paseo.providers.listModes(reviewer.provider).catch(() => ({ modes: [] }))).modes ?? [];
-  const readOnly = pickMode(modes, "read");
-  return readOnly ? { ...reviewer, readMode: readOnly } : run.roles.planner;
+  for (const profile of [run.roles.reviewer, run.roles.planner]) {
+    const modes = (await paseo.providers.listModes(profile.provider).catch(() => ({ modes: [] }))).modes ?? [];
+    const readOnly = pickMode(modes, "read");
+    if (readOnly) return { ...profile, readMode: readOnly };
+  }
+  // Nothing undoes what this review would change: without a read-only model, it does not run.
+  throw new UserError((t) => t.noReadOnlyCritic());
 }
 
 /** The integration branch of a run that can ship. */

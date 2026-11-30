@@ -18,6 +18,10 @@ const PERMISSION_POLL_MS = 3_000;
  * them apart from agents a planner would start on its own, which the orchestrator stops.
  */
 export const WORKER_KEY = "orchestrator.worker";
+/** Set on an executor of the advisor pattern: the id of its advisor, continued from one question to the next. */
+export const ADVISOR_KEY = "orchestrator.advisor";
+/** Set on a lead of the lead pattern: its sidekick, continued from one brief to the next. */
+export const SIDEKICK_KEY = "orchestrator.sidekick";
 
 export interface AgentConfig {
   /** `provider/model`, as Paseo names a model. */
@@ -45,7 +49,7 @@ export interface TurnOptions {
 }
 
 const READ_ONLY_DENIAL =
-  "You are read-only: do not modify anything and answer directly with the requested json block.";
+  "You are read-only: do not modify anything, and answer directly with what you were asked for.";
 
 /**
  * Waits for a turn to end, or for the run to be cancelled. A permission request does not end a turn:
