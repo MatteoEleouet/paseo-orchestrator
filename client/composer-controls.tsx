@@ -282,11 +282,8 @@ function ComposerWorkflowEditor({
   const switching = useRef<Promise<void>>(Promise.resolve());
   const pick = (preset: WorkflowPreset) => {
     const pattern = preset.workflow.pattern ?? "delegate";
-    // A running conversation's instructions and mode were set for its pattern: another one needs a new conversation.
-    if (running && pattern !== patternOf(composer.agent.metadata)) {
-      toast.error(t("workflow.patternFixed"));
-      return;
-    }
+    // A running conversation's instructions and tools were set for its pattern: the picker greys the others out.
+    if (running && pattern !== patternOf(composer.agent.metadata)) return;
     apply((current) => applyPreset(current, preset));
     // The executor writes: it gets back the mode the composer had, or its provider's writing mode.
     const provider = composer.agent.provider;
@@ -509,6 +506,7 @@ function ComposerWorkflowEditor({
         saving={settings.status === "ready" && settings.saving}
         onPick={pick}
         onSave={save}
+        locked={running ? (preset) => (preset.workflow.pattern ?? "delegate") !== patternOf(composer.agent.metadata) : undefined}
       />
       <WorkflowEditor steps={pattern === "advisor" ? advisorSteps : pattern === "lead" ? leadSteps : steps} theme={theme} />
     </>

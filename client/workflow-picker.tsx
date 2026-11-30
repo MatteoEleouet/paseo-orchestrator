@@ -19,6 +19,7 @@ export function WorkflowPicker({
   saving,
   onPick,
   onSave,
+  locked,
 }: {
   theme: PluginTheme;
   /** The default workflow first, then the saved ones. */
@@ -28,6 +29,8 @@ export function WorkflowPicker({
   saving: boolean;
   onPick(preset: WorkflowPreset): void;
   onSave(label: string): void;
+  /** In a started conversation, the workflows that work another way: shown, but only for a new conversation. */
+  locked?: (preset: WorkflowPreset) => boolean;
 }) {
   const { t } = useText();
   const [name, setName] = useState("");
@@ -69,10 +72,14 @@ export function WorkflowPicker({
             theme={theme}
             label={nameOf(preset)}
             selected={preset.id === current}
+            disabled={locked?.(preset) ?? false}
             onPress={() => onPick(preset)}
           />
         ))}
       </View>
+      {presets.some((preset) => locked?.(preset)) ? (
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{t("workflow.patternFixed")}</Text>
+      ) : null}
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
         {builtIn.get(current)?.hint ?? t("workflow.presetHint")}
       </Text>
