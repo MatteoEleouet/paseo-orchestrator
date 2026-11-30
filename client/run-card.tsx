@@ -82,6 +82,12 @@ export function RunCardView({ agentId, item, theme, layout }: PluginTimelineItem
       ))}
       {card.integrationBranch ? <Text style={styles.muted}>{t("run.branch", { branch: card.integrationBranch })}</Text> : null}
       {card.error ? <Text style={styles.error}>{card.error}</Text> : null}
+      {card.checks?.plan ? (
+        <Text style={styles.muted}>{t("workflow.checkLine", { check: t("workflow.checkPlan"), state: t(`check.${card.checks.plan}`) })}</Text>
+      ) : null}
+      {card.checks?.final ? (
+        <Text style={styles.muted}>{t("workflow.checkLine", { check: t("workflow.checkFinal"), state: t(`check.${card.checks.final}`) })}</Text>
+      ) : null}
       {card.notes?.map((note, index) => (
         <Text key={index} style={styles.muted}>
           {note}

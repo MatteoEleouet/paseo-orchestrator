@@ -71,8 +71,10 @@ export function deliveryHint(t: Translate, delivery: Delivery): string {
 export function workflowSteps(t: Translate, workflow: Workflow): string {
   const steps = [
     t(workflow.autoStart ? "workflow.stepPlanDirect" : "workflow.stepPlan"),
+    ...(workflow.planReview ? [t("workflow.stepPlanReview")] : []),
     t("workflow.stepCode"),
     t(workflow.freshReviewer ? "workflow.stepFreshReview" : "workflow.stepReview"),
+    ...(workflow.finalReview ? [t("workflow.stepFinalReview")] : []),
   ];
   if (workflow.delivery === "pull_request") steps.push(t("workflow.stepPullRequest"));
   if (workflow.delivery === "merge") steps.push(t("workflow.stepMerge"));
@@ -83,9 +85,9 @@ export function workflowSteps(t: Translate, workflow: Workflow): string {
 export function workflowChips(t: Translate, workflow: Workflow): Record<"planner" | "implementer" | "reviewer" | "delivery", string> {
   const fixes = workflow.fixRounds === 0 ? t("workflow.chipNoFix") : t("workflow.chipFixRounds", { count: workflow.fixRounds });
   return {
-    planner: t(workflow.autoStart ? "workflow.chipPlanDirect" : "workflow.chipPlanApproval"),
+    planner: [t(workflow.autoStart ? "workflow.chipPlanDirect" : "workflow.chipPlanApproval"), ...(workflow.planReview ? [t("workflow.chipPlanReviewed")] : [])].join(" · "),
     implementer: t("workflow.chipParallel", { count: workflow.parallel }),
     reviewer: `${t(workflow.freshReviewer ? "workflow.chipFreshReviewer" : "workflow.chipSameReviewer")} · ${fixes}`,
-    delivery: t(DELIVERY_TEXT[workflow.delivery].chip),
+    delivery: [...(workflow.finalReview ? [t("workflow.chipFinalReview")] : []), t(DELIVERY_TEXT[workflow.delivery].chip)].join(" · "),
   };
 }

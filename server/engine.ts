@@ -29,7 +29,7 @@ import {
   type Workflow,
 } from "../shared/settings";
 import { addUsage, turnUsage, type UsageSnapshot } from "../shared/usage";
-import { isBlocking, parseVerdict, type Verdict } from "../shared/verdict";
+import { isBlocking, parseVerdict, type Finding, type Verdict } from "../shared/verdict";
 import {
   agentConfig,
   finishTurn,
@@ -65,12 +65,17 @@ import {
 import {
   conflictMarkersVerdict,
   conflictPrompt,
+  finalFixPrompt,
+  finalReviewFollowUpPrompt,
+  finalReviewPrompt,
   fixPrompt,
   implementerPrompt,
   jsonCorrectionPrompt,
   MAX_DIFF_CHARS,
   NO_CHANGES_VERDICT,
   plannerPrompt,
+  planReviewPrompt,
+  planRevisionPrompt,
   redoPrompt,
   reviewerPrompt,
   reviewFollowUpPrompt,
@@ -92,7 +97,8 @@ type StartInput = RpcInput<typeof startRun>;
 type TurnStart = Parameters<typeof finishTurn>[1];
 
 /** What the run needs from the settings once the plan is approved. */
-interface Limits extends Pick<Workflow, "parallel" | "fixRounds" | "freshReviewer" | "delivery"> {
+interface Limits extends Pick<Workflow, "parallel" | "fixRounds" | "freshReviewer" | "delivery" | "planReview" | "finalReview"> {
+  planMs: number;
   implementMs: number;
   reviewMs: number;
 }
@@ -116,7 +122,12 @@ interface ActiveRun {
   workers: Set<AgentHandle>;
   /** Stopped by a cancel only while it is still planning. */
   planner: AgentHandle | null;
+  /** The careful workflow's critic: it reviews the plan, then the whole change in the same conversation. */
+  critic: AgentHandle | null;
 }
+
+/** How long a composer planner's corrected plan may take to arrive once its turn ended, by tool or json. */
+const REVISION_GRACE_MS = 20_000;
 
 const IGNORE_PERMISSION = async () => undefined;
 
@@ -135,6 +146,8 @@ export class Engine {
   private readonly serial = new KeyedQueue();
   /** One plan at a time per composer planner, so two quick proposals cannot both stay launchable. */
   private readonly proposals = new KeyedQueue();
+  /** Composer planners asked to correct their plan after its review, by planner id. */
+  private readonly revisions = new Map<string, { run: Run; resolve(plan: Plan): void }>();
   /** Each agent's usage after its last turn, from which the next turn's own usage is worked out. */
   private readonly usageSeen = new WeakMap<AgentHandle, UsageSnapshot>();
 
@@ -212,6 +225,15 @@ export class Engine {
    * planner still waiting is superseded: the conversation goes on, the newest plan is the one to run.
    */
   proposePlan(agentId: string, plan: Plan, paseo: PaseoApi): Promise<Run> {
+    // A plan the engine asked for after the plan's review corrects the running run, rather than start another.
+    const revision = this.revisions.get(agentId);
+    if (revision) {
+      const graphError = findGraphError(plan.tasks);
+      if (graphError) return Promise.reject(new UserError((t) => t.planRejected(graphError)));
+      this.revisions.delete(agentId);
+      revision.resolve(plan);
+      return Promise.resolve(revision.run);
+    }
     return this.proposals.run(agentId, () => this.recordPlan(agentId, plan, paseo));
   }
 
@@ -451,7 +473,7 @@ export class Engine {
   }
 
   private launch(run: Run, paseo: PaseoApi, work: () => Promise<void>): void {
-    const entry: ActiveRun = { controller: new AbortController(), workers: new Set(), planner: null };
+    const entry: ActiveRun = { controller: new AbortController(), workers: new Set(), planner: null, critic: null };
     this.active.set(run.id, entry);
     const { signal } = entry.controller;
     void work()
@@ -461,7 +483,9 @@ export class Engine {
         stopUnfinishedTasks(run);
         await this.save(run, paseo);
       })
-      .finally(() => {
+      .finally(async () => {
+        // The critic works in the planner's workspace, which no task cleanup archives.
+        if (entry.critic) await archiveAgent(entry.critic);
         if (this.active.get(run.id) !== entry) return;
         this.active.delete(run.id);
       });
@@ -496,6 +520,8 @@ export class Engine {
   }
 
   private async execute(run: Run, paseo: PaseoApi, limits: Limits): Promise<void> {
+    // Once per run: a retry goes on with the plan as reviewed.
+    if (limits.planReview && run.planReview === null) await this.reviewPlan(run, paseo, limits);
     await this.ensureIntegration(run, paseo);
     this.checkpoint(run);
 
@@ -537,13 +563,142 @@ export class Engine {
       );
     } else {
       const unfinished = run.tasks.filter((task) => task.status !== "done").length;
+      if (unfinished === 0 && limits.finalReview) await this.reviewWhole(run, paseo, limits);
       run.status = unfinished === 0 ? "done" : "failed";
       run.error = unfinished === 0 ? null : textOf(run).tasksUnfinished(unfinished);
       // Whether a pull request can be offered: a repository with no remote has nowhere to push.
       if (unfinished === 0) run.remote = await remoteFor(run.repoDir, run.baseRef).catch(() => undefined);
     }
     await this.save(run, paseo);
-    if (run.status === "done") await this.deliver(run, paseo, limits.delivery);
+    // A change the final review still objects to waits for the user's decision on the card.
+    if (run.status === "done" && run.finalReview?.status !== "remaining") await this.deliver(run, paseo, limits.delivery);
+  }
+
+  /**
+   * The careful workflow's first check: a reviewer reads the plan and the code before any task starts. When it
+   * asks for changes, the planner gets them once and its corrected plan replaces this one. A review or a
+   * correction that fails leaves the plan as it was, with a note: it never stops the run.
+   */
+  private async reviewPlan(run: Run, paseo: PaseoApi, limits: Limits): Promise<void> {
+    const plan = requirePlan(run);
+    run.planReview = { status: "running", findings: [] };
+    await this.save(run, paseo);
+    try {
+      const critic = await this.createWorker(run, paseo.workspaces.ref(run.workspaceId), "reviewer", {
+        title: textOf(run).planReviewTitle(),
+        prompt: planReviewPrompt(run.request, plan),
+      });
+      this.activeOf(run).critic = critic;
+      const answer = { timeoutMs: limits.reviewMs, onPermission: IGNORE_PERMISSION };
+      const verdict = await this.askJson(run, critic, "reviewer", (ms) => critic.waitForFinish(ms), parseVerdict, answer);
+      const blocking = verdict.findings.filter((finding) => finding.severity === "blocking");
+      if (!isBlocking(verdict) || blocking.length === 0) {
+        run.planReview = { status: "passed", findings: verdict.findings };
+        return;
+      }
+      run.planReview = { status: "running", findings: blocking };
+      await this.save(run, paseo);
+      const revised = await this.revisePlan(run, paseo, blocking, limits);
+      run.plan = revised;
+      run.tasks = revised.tasks.map(initialTask);
+      run.planReview = { status: "revised", findings: blocking };
+      run.notes.push(textOf(run).notePlanRevised(revised.tasks.length));
+    } catch (error) {
+      this.checkpoint(run);
+      run.planReview = { status: "failed", findings: run.planReview?.findings ?? [] };
+      run.notes.push(textOf(run).notePlanReviewFailed(messageIn(run.locale, error)));
+    } finally {
+      await this.save(run, paseo);
+    }
+  }
+
+  /** The planner's corrected plan: asked of the plugin's own planner, or of the composer's through its tool. */
+  private async revisePlan(run: Run, paseo: PaseoApi, findings: Finding[], limits: Limits): Promise<Plan> {
+    const planner = paseo.agents.ref(requirePlanner(run));
+    if (run.origin === "orchestrator") {
+      const answer = { timeoutMs: limits.planMs, onPermission: IGNORE_PERMISSION };
+      const prompt = planRevisionPrompt(findings, false);
+      return this.askJson(run, planner, "planner", (ms) => planner.run(prompt, { timeoutMs: ms }), parsePlan, answer);
+    }
+    // The composer's planner is the user's conversation: never archived, its plan intercepted on the way in.
+    const plannerId = requirePlanner(run);
+    const revised = new Promise<Plan>((resolve) => this.revisions.set(plannerId, { run, resolve }));
+    try {
+      await planner.run(planRevisionPrompt(findings, true), { timeoutMs: limits.planMs }).catch(() => undefined);
+      const late = new Promise<null>((resolve) => setTimeout(() => resolve(null), REVISION_GRACE_MS));
+      const plan = await Promise.race([revised, late]);
+      if (!plan) throw new UserError((t) => t.planNotRevised());
+      return plan;
+    } finally {
+      this.revisions.delete(plannerId);
+    }
+  }
+
+  /**
+   * The careful workflow's last check, once every task merged: a reviewer judges the whole change, the plan's
+   * critic going on when there is one. Blocking findings get one fix round on the integration branch; what
+   * then still blocks stays uncommitted, and the run waits for the user instead of delivering.
+   */
+  private async reviewWhole(run: Run, paseo: PaseoApi, limits: Limits): Promise<void> {
+    const plan = requirePlan(run);
+    const integration = run.integration;
+    try {
+      if (!integration?.base) throw new UserError((t) => t.finalReviewNoBase());
+      const { stat, diff } = await treeChanges(integration.directory, integration.base, "HEAD");
+      if (diff.length > MAX_DIFF_CHARS) throw new UserError((t) => t.diffTooLarge(MAX_DIFF_CHARS));
+      run.finalReview = { status: "running", findings: [] };
+      await this.save(run, paseo);
+      const workspace = paseo.workspaces.ref(integration.workspaceId);
+      const answer = { timeoutMs: limits.reviewMs, onPermission: IGNORE_PERMISSION };
+      const active = this.activeOf(run);
+      let critic = active.critic;
+      let verdict: Verdict;
+      if (critic) {
+        const reviewer = critic;
+        const prompt = finalReviewFollowUpPrompt(stat, diff);
+        verdict = await this.askJson(run, reviewer, "reviewer", (ms) => reviewer.run(prompt, { timeoutMs: ms }), parseVerdict, answer);
+      } else {
+        const reviewer = await this.createWorker(run, workspace, "reviewer", {
+          title: textOf(run).finalReviewTitle(),
+          prompt: finalReviewPrompt(plan, stat, diff),
+        });
+        critic = reviewer;
+        verdict = await this.askJson(run, reviewer, "reviewer", (ms) => reviewer.waitForFinish(ms), parseVerdict, answer);
+      }
+      if (!isBlocking(verdict)) {
+        run.finalReview = { status: "passed", findings: verdict.findings };
+        return;
+      }
+      run.finalReview = { status: "running", findings: verdict.findings };
+      await this.save(run, paseo);
+      this.checkpoint(run);
+      const fixer = await this.createWorker(run, workspace, "implementer", {
+        title: textOf(run).finalFixTitle(),
+        prompt: finalFixPrompt(plan, verdict),
+      });
+      const options = { timeoutMs: limits.implementMs, access: ROLE_ACCESS.implementer, onPermission: IGNORE_PERMISSION };
+      const summary = await this.turn(run, fixer, "implementer", (ms) => fixer.waitForFinish(ms), options, (t) => t.finalFix());
+      const fixed = await stagedChanges(integration.directory, "HEAD");
+      const reviewer = critic;
+      const followUp = reviewFollowUpPrompt("fix", summary, { ...fixed, whole: false });
+      const second =
+        fixed.diff === ""
+          ? verdict
+          : await this.askJson(run, reviewer, "reviewer", (ms) => reviewer.run(followUp, { timeoutMs: ms }), parseVerdict, answer);
+      if (isBlocking(second)) {
+        run.finalReview = { status: "remaining", findings: second.findings };
+        run.notes.push(textOf(run).noteFinalRemaining());
+        return;
+      }
+      await commitReviewed(integration.directory, "orchestrator: final review fixes");
+      run.finalReview = { status: "fixed", findings: verdict.findings };
+    } catch (error) {
+      this.checkpoint(run);
+      run.finalReview = { status: "failed", findings: run.finalReview?.findings ?? [] };
+      run.notes.push(textOf(run).noteFinalReviewFailed(messageIn(run.locale, error)));
+    } finally {
+      await this.save(run, paseo);
+    }
   }
 
   /** Ships a finished run as its workflow asks; when that fails, the run card still offers both ways by hand. */
@@ -586,7 +741,7 @@ export class Engine {
       title: textOf(run).integrationTitle(shorten(run.request, 40)),
     });
     const directory = await directoryOf(integration);
-    run.integration = { workspaceId: integration.id, branch: await currentBranch(directory), directory };
+    run.integration = { workspaceId: integration.id, branch: await currentBranch(directory), directory, base: await headOf(directory) };
     await this.save(run, paseo);
   }
 
@@ -936,6 +1091,8 @@ async function newRun(
     cleanedAt: null,
     pullRequestUrl: null,
     mergedAt: null,
+    planReview: null,
+    finalReview: null,
     usage: {},
     createdAt: now,
     updatedAt: now,
@@ -999,6 +1156,9 @@ function limitsOf(settings: OrchestratorSettings, workflow: Workflow = workflowO
     fixRounds: workflow.fixRounds,
     freshReviewer: workflow.freshReviewer,
     delivery: workflow.delivery,
+    planReview: workflow.planReview,
+    finalReview: workflow.finalReview,
+    planMs: minutes(settings.timeoutMinutes.plan),
     implementMs: minutes(settings.timeoutMinutes.implement),
     reviewMs: minutes(settings.timeoutMinutes.review),
   };

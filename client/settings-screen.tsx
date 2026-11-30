@@ -89,6 +89,18 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
             onValueChange={(freshReviewer) => save({ ...values, freshReviewer })}
           />
           <SettingsSwitch
+            label={t("settings.planReview")}
+            hint={t("settings.planReviewHint")}
+            value={values.planReview}
+            onValueChange={(planReview) => save({ ...values, planReview })}
+          />
+          <SettingsSwitch
+            label={t("settings.finalReview")}
+            hint={t("settings.finalReviewHint")}
+            value={values.finalReview}
+            onValueChange={(finalReview) => save({ ...values, finalReview })}
+          />
+          <SettingsSwitch
             label={t("settings.autoStart")}
             hint={t("settings.autoStartHint")}
             value={values.autoStart}
