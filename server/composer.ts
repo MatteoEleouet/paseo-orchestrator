@@ -4,7 +4,7 @@ import { jsonCandidates } from "../shared/json";
 import { parsePlan, PlanSchema } from "../shared/plan";
 import { z } from "zod";
 import { composerTeamOf, PATTERN_KEY, patternOf } from "../shared/settings";
-import { turnOutput, WORKER_KEY } from "./agents";
+import { ADVISOR_KEY, SIDEKICK_KEY, turnOutput, WORKER_KEY, type PaseoApi } from "./agents";
 import type { Engine } from "./engine";
 import {
   ASK_ADVISOR_DESCRIPTION,
@@ -109,6 +109,20 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
 
   // The team picked for the conversation implements the plan. An agent the planner starts on its own, as
   // some providers do through Paseo's tools, would work outside the plan and its review: it is stopped.
+  // A lead or an executor that ends takes its sidekick or advisor with it: nobody would read their work.
+  const stopHelpers = async ({ agent }: { agent: { metadata: Readonly<Record<string, unknown>> } }, { paseo }: { paseo: PaseoApi }) => {
+    for (const key of [SIDEKICK_KEY, ADVISOR_KEY]) {
+      const helper = agent.metadata[key] as { id?: unknown } | undefined;
+      if (typeof helper?.id !== "string") continue;
+      await paseo.agents
+        .ref(helper.id)
+        .archive()
+        .catch((error: unknown) => console.error(`Orchestrator: stopping helper ${String(helper.id)} failed`, errorMessage(error)));
+    }
+  };
+  server.addHook("agent.archive.after", stopHelpers);
+  server.addHook("agent.close.after", stopHelpers);
+
   server.addHook("agent.create.after", async ({ agent }, { paseo }) => {
     if (!agent.parentAgentId || agent.metadata[WORKER_KEY] !== undefined) return;
     try {

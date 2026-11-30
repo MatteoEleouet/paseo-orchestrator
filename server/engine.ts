@@ -162,6 +162,8 @@ export class Engine {
   private readonly advisors = new KeyedQueue();
   /** One brief handed over at a time per lead; the sidekick then works on its own. */
   private readonly sidekicks = new KeyedQueue();
+  /** One sidekick task at a time per sidekick, past the tool call that handed it over. */
+  private readonly sidekickTurns = new KeyedQueue();
   /** Composer planners asked to correct their plan after its review, by planner id. */
   private readonly revisions = new Map<string, { run: Run; resolve(plan: Plan): void }>();
   /** Each agent's usage after its last turn, from which the next turn's own usage is worked out. */
@@ -339,7 +341,9 @@ export class Engine {
         const alive = current !== null && !current.archivedAt;
         if (alive && known.choice === choice) {
           // The same conversation goes on, even when this turn fails: a cancel or a timeout is the executor's answer.
-          const outcome = await finishTurn(advisor, (ms) => advisor.run(advisorQuestion(question), { timeoutMs: ms }), options);
+          const ask = (ms: number) =>
+            advisor.run(advisorQuestion(question), { timeoutMs: ms, sourceAgentId: executorId, activeTurnBehavior: "queue" });
+          const outcome = await finishTurn(advisor, ask, options);
           if (!outcome.ok) throw new UserError((t) => t.stepFailed(t.advisorTitle(), outcome.error(t)));
           return outcome.text;
         }
@@ -403,7 +407,8 @@ export class Engine {
       }
       if (sidekick) {
         const ongoing = sidekick;
-        start = (ms) => ongoing.run(sidekickBrief(brief), { timeoutMs: ms });
+        // Sent as the lead's message, so it waits for the sidekick's current task instead of cutting it off.
+        start = (ms) => ongoing.run(sidekickBrief(brief), { timeoutMs: ms, sourceAgentId: leadId, activeTurnBehavior: "queue" });
       } else {
         const profile = resolveProfile(settings.profiles, team.sidekick.profile);
         if (!profile) throw new UserError((t) => t.notAProfileOrModel(t.sidekickTitle(), team.sidekick?.profile ?? ""));
@@ -428,20 +433,28 @@ export class Engine {
         sidekick = created;
         start = (ms) => created.waitForFinish(ms);
       }
-      // Beside the lead, past the tool call: its report comes back as a message to the lead.
+      // Beside the lead, past the tool call; one brief at a time, so each report answers its own brief. The report
+      // reaches the lead as the sidekick's message: it waits for the lead's current turn instead of cutting it off.
       const worker = sidekick;
+      const text = SERVER_TEXT[team.locale];
       const options = {
         timeoutMs: minutes(settings.timeoutMinutes.implement),
         signal: new AbortController().signal,
         access: "write" as const,
         onPermission: IGNORE_PERMISSION,
       };
-      void finishTurn(worker, start, options)
-        .then((outcome) =>
-          lead.send(sidekickReport(outcome.ok ? outcome.text : outcome.error(SERVER_TEXT[team.locale]), !outcome.ok)),
-        )
-        .catch((error: unknown) => console.error("Orchestrator: the sidekick's report did not reach its lead", errorMessage(error)));
-      return SERVER_TEXT[team.locale].delegated();
+      void this.sidekickTurns.run(worker.id, async () => {
+        const outcome = await finishTurn(worker, start, options).catch(
+          (error: unknown): { ok: false; error: Message } => ({ ok: false, error: () => messageIn(team.locale, error) }),
+        );
+        // A sidekick that did not finish stops, so the lead taking the work back is alone in the checkout.
+        if (!outcome.ok) await archiveAgent(worker);
+        const report = sidekickReport(outcome.ok ? outcome.text : outcome.error(text), !outcome.ok);
+        await lead
+          .send(report, { sourceAgentId: worker.id, activeTurnBehavior: "queue" })
+          .catch((error: unknown) => console.error("Orchestrator: the sidekick's report did not reach its lead", errorMessage(error)));
+      });
+      return text.delegated();
     });
   }
 
@@ -675,7 +688,16 @@ export class Engine {
     await this.execute(run, paseo, limitsOf(settings, run.workflow));
   }
 
-  private async execute(run: Run, paseo: PaseoApi, limits: Limits): Promise<void> {
+  private async execute(run: Run, paseo: PaseoApi, asked: Limits): Promise<void> {
+    // The plan's and the whole change's reviews need a read-only model: without one, said at the start, not the end.
+    let limits = asked;
+    if ((limits.planReview || limits.finalReview) && run.planReview === null && run.finalReview === null) {
+      const critic = await criticProfile(paseo, run).catch((error: unknown) => messageIn(run.locale, error));
+      if (typeof critic === "string") {
+        run.notes.push(textOf(run).noteReviewsSkipped(critic));
+        limits = { ...limits, planReview: false, finalReview: false };
+      }
+    }
     // Only before any task started: a retry, even one switched to a careful workflow, keeps the work merged.
     const untouched = run.integration === null && run.tasks.every((task) => task.status === "pending");
     if (limits.planReview && untouched && (run.planReview === null || run.planReview.status === "running")) {

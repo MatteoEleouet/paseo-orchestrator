@@ -723,6 +723,12 @@ describe("prepareRoles", () => {
     const roles = await prepareRoles(buildOnly, team());
     assert.equal(agentConfig(roles.planner, "planner").modeId, "build");
     assert.equal(agentConfig(roles.reviewer, "reviewer").modeId, "build");
+    // One whose only modes approve everything cannot take a read role: nothing would stop it writing.
+    const bypassOnly = {
+      ...paseo,
+      providers: { ...paseo.providers, listModes: async () => ({ modes: [{ id: "yolo", label: "YOLO", colorTier: "dangerous" }] }) },
+    } as unknown as PaseoApi;
+    await assert.rejects(prepareRoles(bypassOnly, team(), ["planner"]), /no read-only mode/);
     // A provider with no mode at all still cannot run a role, said in the reader's language.
     const none = { ...paseo, providers: { ...paseo.providers, listModes: async () => ({ modes: [] }) } } as unknown as PaseoApi;
     const error = await prepareRoles(none, team()).catch((caught: unknown) => caught);

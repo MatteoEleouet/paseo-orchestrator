@@ -129,8 +129,9 @@ export async function prepareRoles(
     if (mode && modes.length > 0 && !modes.some((entry) => entry.id === mode)) {
       throw new UserError((t) => t.modeNotOffered(who(t), profile.provider, mode));
     }
-    // Any provider can plan or review: without a read-only mode, the role runs in the provider's default mode.
-    const usable = mode ?? (access === "read" ? defaultModeOf(modes, "write") : undefined);
+    // Without a read-only mode, a read role runs in a mode that asks before acting: its requests are refused,
+    // which keeps it read-only. A provider whose only modes approve everything cannot take a read role.
+    const usable = mode ?? (access === "read" ? pickMode(modes, "write") : undefined);
     if (access === "read" && !usable) {
       throw new UserError((t) => t.noReadOnlyMode(who(t), profile.provider));
     }
@@ -155,9 +156,10 @@ function modelLabel(profile: Profile, listed: ModelEntry | undefined): string {
 
 /** The read-only mode a provider offers, which an orchestrating agent must run in. */
 export async function readOnlyModeOf(paseo: PaseoApi, provider: string): Promise<string> {
-  // Any provider can plan: one without a read-only mode plans in its own default mode, told not to write.
+  // Any provider can plan: one without a read-only mode plans in a mode that asks before it acts, never in one
+  // that approves everything, since nothing would stop it writing in the user's checkout.
   const modes = (await paseo.providers.listModes(provider)).modes ?? [];
-  const mode = pickMode(modes, "read") ?? defaultModeOf(modes, "write");
+  const mode = pickMode(modes, "read") ?? pickMode(modes, "write");
   if (!mode) throw new UserError((t) => t.cannotPlan(provider));
   return mode;
 }

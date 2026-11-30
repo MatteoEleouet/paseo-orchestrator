@@ -133,9 +133,9 @@ export function OrchestrateToggle() {
         }
         if (settings.status !== "ready") return;
         if (!provider) throw new Error(t("team.pickPlannerFirst"));
-        // Any provider can plan: without a read-only mode, it plans in its default mode, told not to write.
+        // Any provider can plan: without a read-only mode, it plans in a mode that asks before acting.
         const modes = (await paseo.providers.listModes(provider)).modes ?? [];
-        const mode = pickMode(modes, "read") ?? defaultModeOf(modes, "write");
+        const mode = pickMode(modes, "read") ?? pickMode(modes, "write");
         if (!mode) throw new Error(t("team.noReadOnlyMode", { provider }));
         // Both roles start on the default team, which a repository's team file can set.
         await saveTeam(
@@ -265,7 +265,8 @@ function ComposerWorkflowEditor({
       onSave={(text) =>
         apply((current) => ({
           ...current,
-          workflow: { ...current.workflow, instructions: { ...workflow.instructions, ...current.workflow.instructions, [role]: text.trim() || undefined } },
+          // Only this role: an emptied field follows the settings again.
+          workflow: { ...current.workflow, instructions: { ...current.workflow.instructions, [role]: text.trim() || undefined } },
         }))
       }
     />

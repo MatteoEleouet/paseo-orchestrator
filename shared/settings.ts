@@ -139,7 +139,20 @@ export type WorkflowOverrides = z.infer<typeof WorkflowOverridesSchema>;
 /** The workflow of the settings, with a conversation's own options on top. */
 export function workflowOf(settings: OrchestratorSettings, overrides: WorkflowOverrides = {}): Workflow {
   const { pattern, autoStart, parallel, fixRounds, freshReviewer, delivery, review, planReview, finalReview, instructions } = settings;
-  return { pattern, autoStart, parallel, fixRounds, freshReviewer, delivery, review, planReview, finalReview, instructions, ...overrides };
+  // Instructions merge per role: a conversation that sets the reviewer's keeps the settings' for the others.
+  return {
+    pattern,
+    autoStart,
+    parallel,
+    fixRounds,
+    freshReviewer,
+    delivery,
+    review,
+    planReview,
+    finalReview,
+    ...overrides,
+    instructions: { ...instructions, ...overrides.instructions },
+  };
 }
 
 /**
