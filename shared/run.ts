@@ -107,6 +107,8 @@ export const RunSchema = z.object({
       directory: z.string(),
       /** The commit the branch started from: the final review judges everything after it. */
       base: z.string().optional(),
+      /** The commit the run finished on, every task and the final review included: what delivery may ship. */
+      reviewedTip: z.string().optional(),
     })
     .nullable(),
   /** The plan's review before any code, when the workflow asks for it. */

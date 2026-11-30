@@ -28,6 +28,7 @@ import {
   ROLES,
   workflowOf,
   type OrchestratorSettings,
+  type Pattern,
   type Profile,
   type Role,
   type Delivery,
@@ -63,6 +64,7 @@ import {
   pushBranch,
   remoteFor,
   remoteUrl,
+  tipOf,
   replayOnto,
   requireBranch,
   repoRoot,
@@ -178,6 +180,7 @@ export class Engine {
   private readonly sidekicks = new KeyedQueue();
   /** One sidekick task at a time per sidekick, past the tool call that handed it over. */
   private readonly sidekickTurns = new KeyedQueue();
+  private readonly busySidekicks = new Set<string>();
   /** One task review at a time in a planner's conversation, for a workflow where the planner reviews. */
   private readonly plannerReviews = new KeyedQueue();
   private readonly plannerHandles = new Map<string, AgentHandle>();
@@ -350,6 +353,8 @@ export class Engine {
    * One question at a time per executor.
    */
   askAdvisor(executorId: string, question: string, paseo: PaseoApi, signal: AbortSignal): Promise<string> {
+    // Paseo's ten minutes count from the tool call: time spent waiting behind an earlier question is gone.
+    const deadline = Date.now() + ADVISOR_MAX_MS;
     return this.advisors.run(executorId, async () => {
       // Read now, behind any earlier question: a second call must see the advisor the first one created.
       const executor = paseo.agents.ref(executorId);
@@ -360,7 +365,8 @@ export class Engine {
       if (!snapshot?.workspaceId) throw new UserError((t) => t.executorWithoutWorkspace());
       const settings = await this.readSettings();
       // Paseo gives a tool call ten minutes: the advisor answers within nine, or the executor carries on alone.
-      const timeoutMs = Math.min(minutes(settings.timeoutMinutes.review), ADVISOR_MAX_MS);
+      const timeoutMs = Math.min(minutes(settings.timeoutMinutes.review), deadline - Date.now());
+      if (timeoutMs < 30_000) throw new UserError((t) => t.advisorBusy());
       const options = { timeoutMs, signal, access: "read" as const, onPermission: IGNORE_PERMISSION };
       const choice = JSON.stringify([team.advisor.profile, team.advisor.thinking]);
       const known = AdvisorRefSchema.safeParse(snapshot.metadata?.[ADVISOR_KEY]).data;
@@ -430,6 +436,9 @@ export class Engine {
         const alive = current !== null && !current.archivedAt;
         if (alive && known.choice === choice) {
           sidekick = existing;
+        } else if (alive && this.busySidekicks.has(existing.id)) {
+          // Another model was picked while it works: it finishes this brief too, the next one gets the new model.
+          sidekick = existing;
         } else if (alive) {
           await archiveAgent(existing);
         }
@@ -473,18 +482,25 @@ export class Engine {
         onPermission: IGNORE_PERMISSION,
       };
       void this.sidekickTurns.run(worker.id, async () => {
+        this.busySidekicks.add(worker.id);
         const outcome = await finishTurn(worker, start, options).catch(
           (error: unknown): { ok: false; error: Message } => ({ ok: false, error: () => messageIn(team.locale, error) }),
         );
         // A sidekick that did not finish stops, so the lead taking the work back is alone in the checkout.
         if (!outcome.ok) await archiveAgent(worker);
         const report = sidekickReport(outcome.ok ? outcome.text : outcome.error(text), !outcome.ok);
+        this.busySidekicks.delete(worker.id);
         await lead
           .send(report, { sourceAgentId: worker.id, activeTurnBehavior: "queue" })
           .catch((error: unknown) => console.error("Orchestrator: the sidekick's report did not reach its lead", errorMessage(error)));
       });
       return text.delegated();
     });
+  }
+
+  /** The pattern a conversation that picks none works in: the settings'. */
+  async defaultPattern(): Promise<Pattern> {
+    return (await this.readSettings()).pattern;
   }
 
   /** What the user wrote for the planner, for a composer planner started now: the conversation's, else the settings'. */
@@ -589,6 +605,7 @@ export class Engine {
     const integration = shippable(run);
     return this.serial.run(run.id, async () => {
       if (run.pullRequestUrl) return run.pullRequestUrl;
+      await requireReviewedTip(run, integration);
       const remote = await remoteFor(run.repoDir, run.baseRef);
       if (!remote) throw new UserError((t) => t.noRemote());
       await requireGitHubCli(run.repoDir);
@@ -617,6 +634,7 @@ export class Engine {
     // One merge at a time per checkout, whatever the run: two runs merging into it at once would collide.
     await this.serial.run(run.id, () => this.checkouts.run(run.repoDir, async () => {
       if (run.mergedAt) throw new UserError((t) => t.alreadyMerged(run.baseRef));
+      await requireReviewedTip(run, integration);
       const branch = await currentBranch(run.repoDir);
       if (branch !== run.baseRef) throw new UserError((t) => t.checkoutMoved(run.baseRef, branch));
       if (await hasTrackedChanges(run.repoDir)) throw new UserError((t) => t.checkoutDirty(run.baseRef));
@@ -792,6 +810,10 @@ export class Engine {
       const unfinished = run.tasks.filter((task) => task.status !== "done").length;
       if (unfinished === 0 && limits.finalReview) await this.reviewWhole(run, paseo, limits);
       run.status = unfinished === 0 ? "done" : "failed";
+      // The commit everything was reviewed up to: delivery ships exactly this, never what was added after.
+      if (unfinished === 0 && run.integration) {
+        run.integration.reviewedTip = await headOf(run.integration.directory).catch(() => undefined);
+      }
       run.error = unfinished === 0 ? null : textOf(run).tasksUnfinished(unfinished);
       // Whether a pull request can be offered: a repository with no remote has nowhere to push.
       if (unfinished === 0) run.remote = await remoteFor(run.repoDir, run.baseRef).catch(() => undefined);
@@ -999,6 +1021,7 @@ export class Engine {
       const base = await freshestBase(run.repoDir, run.baseRef);
       start = base.ref;
       if (base.lagged) run.notes.push(textOf(run).noteBaseLagged(run.baseRef, base.ref));
+      if (base.unpushed) run.notes.push(textOf(run).noteBaseUnpushed(run.baseRef));
       if (base.fetchError) run.notes.push(textOf(run).noteFetchFailed(run.baseRef, base.fetchError));
     }
     const integration = await paseo.workspaces.create({
@@ -1470,6 +1493,13 @@ async function criticProfile(paseo: PaseoApi, run: Run): Promise<Profile> {
   }
   // Nothing undoes what this review would change: without a read-only model, it does not run.
   throw new UserError((t) => t.noReadOnlyCritic());
+}
+
+/** Refuses to ship an integration branch that moved since the run finished: those commits were never reviewed. */
+async function requireReviewedTip(run: Run, integration: NonNullable<Run["integration"]>): Promise<void> {
+  if (!integration.reviewedTip) return;
+  const tip = await tipOf(run.repoDir, integration.branch);
+  if (tip !== integration.reviewedTip) throw new UserError((t) => t.branchMoved(integration.branch));
 }
 
 /** The integration branch of a run that can ship. */

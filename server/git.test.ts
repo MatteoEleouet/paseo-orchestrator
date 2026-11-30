@@ -399,7 +399,8 @@ describe("freshestBase", () => {
     await writeFile(join(dir, "mine.txt"), "mine\n");
     git(dir, "add", "-A");
     git(dir, "commit", "--quiet", "-m", "mine");
-    assert.deepEqual(await freshestBase(dir, "main"), { ref: "main", lagged: false, fetchError: null });
+    // Diverged from its remote: it stays the base, and a pull request will carry its own commits.
+    assert.deepEqual(await freshestBase(dir, "main"), { ref: "main", lagged: false, fetchError: null, unpushed: true, diverged: true });
   });
 
   it("keeps the local branch when it tracks nothing or the remote cannot be read", async () => {

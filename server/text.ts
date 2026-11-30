@@ -78,6 +78,9 @@ const en = {
   pullRequestAcceptance: () => "Acceptance criteria",
   noteRepoTeam: (path: string) => `Team read from ${path}.`,
   implementerStopped: (reason: string) => `The implementer changed nothing and said: ${reason}`,
+  noteBaseUnpushed: (base: string) => `The local ${base} has commits its remote does not: a pull request will include them.`,
+  branchMoved: (branch: string) =>
+    `${branch} has commits made after the run finished, which nobody reviewed: ship it by hand, or retry the run.`,
   noteBaseLagged: (base: string, upstream: string) =>
     `The local ${base} was behind ${upstream}: the run starts from ${upstream}.`,
   noteFetchFailed: (base: string, reason: string) =>
@@ -101,6 +104,7 @@ const en = {
   escalationTitle: (taskId: string) => `${taskId} · escalated`,
   noteEscalated: (title: string) => `"${title}" did not pass review after its fixes: the planner's model took it over.`,
   advisorTitle: () => "Advisor",
+  advisorBusy: () => "Your advisor is still answering an earlier question: ask again in a moment, or carry on.",
   sidekickTitle: () => "Sidekick",
   noSidekick: () => "No sidekick is set for this conversation: pick one in the Workflow dialog, or do the task yourself.",
   delegated: () => "Handed over: your sidekick is working on it. Its report will arrive as a message; carry on meanwhile, without editing the files you gave it.",
@@ -191,6 +195,9 @@ const fr: ServerText = {
   pullRequestAcceptance: () => "Critères d'acceptation",
   noteRepoTeam: (path) => `Équipe lue dans ${path}.`,
   implementerStopped: (reason) => `L'implémenteur n'a rien modifié et a dit : ${reason}`,
+  noteBaseUnpushed: (base) => `${base} local a des commits que son dépôt distant n'a pas : une pull request les inclura.`,
+  branchMoved: (branch) =>
+    `${branch} a des commits faits après la fin de l'exécution, que personne n'a relus : livre-la à la main, ou relance l'exécution.`,
   noteBaseLagged: (base, upstream) => `${base} local était en retard sur ${upstream} : l'exécution part de ${upstream}.`,
   noteFetchFailed: (base, reason) =>
     `La branche que suit ${base} n'a pas pu être récupérée (${reason}) : l'exécution part de ${base} local.`,
@@ -214,6 +221,7 @@ const fr: ServerText = {
   escalationTitle: (taskId) => `${taskId} · escalade`,
   noteEscalated: (title) => `« ${title} » n'a pas passé la relecture après ses corrections : le modèle du planificateur l'a reprise.`,
   advisorTitle: () => "Conseiller",
+  advisorBusy: () => "Ton conseiller répond encore à une question précédente : redemande dans un instant, ou continue.",
   sidekickTitle: () => "Second",
   noSidekick: () => "Aucun second n'est choisi pour cette conversation : choisis-en un dans le dialogue Workflow, ou fais la tâche toi-même.",
   delegated: () => "Confié : ton second y travaille. Son rapport arrivera en message ; continue en attendant, sans toucher aux fichiers que tu lui as confiés.",

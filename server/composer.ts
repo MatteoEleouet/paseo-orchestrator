@@ -3,6 +3,7 @@ import { errorMessage } from "../shared/format";
 import { jsonCandidates } from "../shared/json";
 import { parsePlan, PlanSchema } from "../shared/plan";
 import { z } from "zod";
+import { isReadOnlyMode, pickMode } from "../shared/provider";
 import { composerTeamOf, PATTERN_KEY, patternOf } from "../shared/settings";
 import { ADVISOR_KEY, SIDEKICK_KEY, turnOutput, WORKER_KEY, type PaseoApi } from "./agents";
 import type { Engine } from "./engine";
@@ -97,13 +98,21 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
   server.addHook("agent.create.before", async ({ request }, { paseo }) => {
     const team = composerTeamOf(request.metadata);
     if (!team) return request;
-    // The pattern is set for good here, with the instructions and the mode that go with it.
-    const metadata = { ...request.metadata, [PATTERN_KEY]: team.workflow.pattern ?? "delegate" };
-    if (team.workflow.pattern === "advisor" || team.workflow.pattern === "lead") {
-      // The executor or the lead works in the mode the user picked; it only learns about its helper.
-      const instructions = team.workflow.pattern === "lead" ? LEAD_INSTRUCTIONS : EXECUTOR_INSTRUCTIONS;
+    // The pattern is set for good here, with the instructions and the mode that go with it: the conversation's,
+    // else the settings'.
+    const pattern = team.workflow.pattern ?? (await engine.defaultPattern().catch(() => "delegate" as const));
+    const metadata = { ...request.metadata, [PATTERN_KEY]: pattern };
+    if (pattern === "advisor" || pattern === "lead") {
+      // The executor or the lead works in the mode the user picked; it only learns about its helper. A read-only
+      // mode left by the toggle would keep it from working: it gets its previous mode, or a writing one.
+      const instructions = pattern === "lead" ? LEAD_INSTRUCTIONS : EXECUTOR_INSTRUCTIONS;
       const systemPrompt = [request.config.systemPrompt, instructions].filter(Boolean).join("\n\n");
-      return { ...request, metadata, config: { ...request.config, systemPrompt } };
+      const modes = (await paseo.providers.listModes(request.config.provider).catch(() => ({ modes: [] }))).modes ?? [];
+      const current = modes.find((mode) => mode.id === request.config.modeId);
+      const previous = modes.some((mode) => mode.id === team.previousMode) ? team.previousMode : null;
+      const modeId =
+        current && isReadOnlyMode(current) ? (previous ?? pickMode(modes, "write") ?? request.config.modeId) : request.config.modeId;
+      return { ...request, metadata, config: { ...request.config, modeId, systemPrompt } };
     }
     const modeId = await inLocale(team.locale, () => readOnlyModeOf(paseo, request.config.provider));
     const planner = userInstructions(await engine.plannerInstructions(team).catch(() => undefined));

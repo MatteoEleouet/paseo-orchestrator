@@ -330,7 +330,10 @@ export async function requireBranch(dir: string, branch: string): Promise<void> 
  * branch with commits of its own stays the base. `lagged` says the remote one was taken; `fetchError`, why the
  * remote could not be read (the run then starts from the local branch).
  */
-export async function freshestBase(dir: string, base: string): Promise<{ ref: string; lagged: boolean; fetchError: string | null }> {
+export async function freshestBase(
+  dir: string,
+  base: string,
+): Promise<{ ref: string; lagged: boolean; fetchError: string | null; unpushed?: boolean; diverged?: boolean }> {
   const local = { ref: base, lagged: false, fetchError: null };
   const remote = await git(dir, ["config", `branch.${base}.remote`]).catch(() => "");
   const merge = await git(dir, ["config", `branch.${base}.merge`]).catch(() => "");
@@ -362,7 +365,13 @@ export async function freshestBase(dir: string, base: string): Promise<{ ref: st
     () => true,
     () => false,
   );
-  return behind ? { ref: upstream, lagged: true, fetchError: null } : local;
+  if (behind) return { ref: upstream, lagged: true, fetchError: null };
+  // The local base has commits of its own: they stay the base, and will be part of a pull request.
+  const ahead = await git(dir, ["merge-base", "--is-ancestor", upstreamCommit, baseCommit]).then(
+    () => false,
+    () => true,
+  );
+  return { ...local, unpushed: true, diverged: ahead };
 }
 
 /** What git said went wrong: its first line on stderr, not the "Command failed" line of the error. */
@@ -376,6 +385,11 @@ function gitReason(error: unknown): string {
 /** Moves the checked-out branch back to `commit`, keeping every change made since staged in the worktree. */
 export async function uncommitSince(dir: string, commit: string): Promise<void> {
   await git(dir, ["reset", "--soft", commit], WRITE_TIMEOUT_MS);
+}
+
+/** The commit a branch points to now. */
+export function tipOf(dir: string, branch: string): Promise<string> {
+  return git(dir, ["rev-parse", "--verify", `refs/heads/${branch}^{commit}`]);
 }
 
 /** Where a remote points to. */

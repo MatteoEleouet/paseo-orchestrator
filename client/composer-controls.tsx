@@ -245,7 +245,8 @@ function ComposerWorkflowEditor({
   const implementer = useTeamRow("implementer", team, change, profiles, catalog, t);
   const reviewer = useTeamRow("reviewer", team, change, profiles, catalog, t);
 
-  const workflow = { ...defaults, ...team.workflow };
+  // As the server reads it: the conversation's options on the defaults, instructions merged role by role.
+  const workflow = { ...defaults, ...team.workflow, instructions: { ...defaults.instructions, ...team.workflow.instructions } };
   const apply = (edit: (current: ComposerTeam) => ComposerTeam) =>
     void change(edit).catch((error: unknown) => toast.error(errorMessage(error)));
   const set = <Key extends keyof Workflow>(key: Key, value: Workflow[Key]) =>
@@ -341,7 +342,8 @@ function ComposerWorkflowEditor({
           <OptionRow {...option("planReview")} label={t("workflow.planReview")} hint={t("workflow.planReviewHint")}>
             <OptionSwitch theme={theme} value={workflow.planReview} onChange={(value) => set("planReview", value)} />
           </OptionRow>
-          {instructionsField("planner")}
+          {/* A started planner's instructions were set when it was created: the field only serves a new one. */}
+          {running ? null : instructionsField("planner")}
         </>
       ),
     },

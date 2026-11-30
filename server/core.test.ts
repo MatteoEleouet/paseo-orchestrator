@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parsePlan, taskAcceptance } from "../shared/plan";
 import { canRetry, canShip, RunSchema, type RunStatus, type TaskState, type TaskStatus } from "../shared/run";
-import { FULL_ACCESS, fullAccessMode, isDangerousMode, modeForNewModel, pickMode, type ModeInfo } from "../shared/provider";
+import { askingModeOf, FULL_ACCESS, fullAccessMode, isDangerousMode, modeForNewModel, pickMode, type ModeInfo } from "../shared/provider";
+import { githubRepoOf } from "./forge";
 import {
   composerTeamOf,
   LEGACY_PROFILES,
@@ -184,6 +185,32 @@ describe("stored runs", () => {
     const stored = RunSchema.shape.workflow.parse({ autoStart: false, parallel: 3, fixRounds: 2, freshReviewer: false, delivery: "manual" });
     assert.equal(stored?.planReview, false);
     assert.equal(stored?.finalReview, false);
+  });
+});
+
+describe("hardening", () => {
+  it("gives a read role without a read-only mode only a mode that asks before acting", () => {
+    const vibe = [
+      { id: "default", label: "Default" },
+      { id: "smart-approve", label: "Smart approve" },
+      { id: "auto-approve", label: "Auto approve", colorTier: "dangerous" },
+    ];
+    assert.equal(askingModeOf(vibe), "default");
+    assert.equal(askingModeOf([{ id: "auto", label: "Auto" }, { id: "yolo", label: "YOLO", colorTier: "dangerous" }]), undefined);
+  });
+
+  it("reads the GitHub repository a remote points to, whatever its form", () => {
+    assert.equal(githubRepoOf("git@github.com:me/plugin.git"), "me/plugin");
+    assert.equal(githubRepoOf("https://github.com/me/plugin"), "me/plugin");
+    assert.equal(githubRepoOf("https://gitlab.com/me/plugin.git"), null);
+  });
+
+  it("lets a run whose final review stopped run it again, and only that one", () => {
+    const tasks = [{ id: "a", title: "a", status: "done" as const, round: 0, waitingPermission: false }];
+    const card = { status: "cancelled" as const, tasks, integrationBranch: "orchestrator/x" };
+    assert.ok(canRetry({ ...card, checks: { final: "running" } }));
+    assert.ok(!canRetry({ ...card, checks: { final: "fixed" } }));
+    assert.ok(!canRetry({ ...card, checks: {} }));
   });
 });
 
