@@ -65,6 +65,12 @@ export const CheckSchema = z.object({
 });
 export type Check = z.infer<typeof CheckSchema>;
 
+/** A run's workflow as stored: runs saved before an option existed read it as off. */
+const StoredWorkflowSchema = WorkflowSchema.extend({
+  planReview: z.boolean().default(false),
+  finalReview: z.boolean().default(false),
+});
+
 export const RunSchema = z.object({
   id: z.string(),
   workspaceId: z.string(),
@@ -85,7 +91,7 @@ export const RunSchema = z.object({
   /** Profiles frozen when the run started, so a plan approved later runs with the same roles. */
   roles: z.object({ planner: RoleProfileSchema, implementer: RoleProfileSchema, reviewer: RoleProfileSchema }),
   /** The step options, frozen with the roles; absent on runs started before the workflow had them. */
-  workflow: WorkflowSchema.optional(),
+  workflow: StoredWorkflowSchema.optional(),
   plannerAgentId: z.string().nullable(),
   plan: PlanSchema.nullable(),
   baseRef: z.string(),
@@ -267,7 +273,7 @@ export const RunCardSchema = z.object({
   status: RunStatusSchema,
   roles: z.object({ planner: z.string(), implementer: z.string(), reviewer: z.string() }),
   /** Absent on cards written before runs had a workflow. */
-  workflow: WorkflowSchema.optional(),
+  workflow: StoredWorkflowSchema.optional(),
   goal: z.string().nullable(),
   tasks: z.array(
     z.object({ id: z.string(), title: z.string(), status: TaskStatusSchema, round: z.number(), waitingPermission: z.boolean() }),

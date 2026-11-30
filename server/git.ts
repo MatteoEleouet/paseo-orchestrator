@@ -311,6 +311,11 @@ function gitReason(error: unknown): string {
   return (line ?? errorMessage(error)).slice(0, 200);
 }
 
+/** Moves the checked-out branch back to `commit`, keeping every change made since staged in the worktree. */
+export async function uncommitSince(dir: string, commit: string): Promise<void> {
+  await git(dir, ["reset", "--soft", commit], WRITE_TIMEOUT_MS);
+}
+
 /** Pushes `branch` to `remote` and makes it track it. */
 export async function pushBranch(dir: string, branch: string, remote: string): Promise<void> {
   await git(dir, ["push", "--set-upstream", remote, branch], WRITE_TIMEOUT_MS);

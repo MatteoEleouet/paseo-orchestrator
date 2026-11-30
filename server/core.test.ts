@@ -177,6 +177,14 @@ describe("scheduling", () => {
   });
 });
 
+describe("stored runs", () => {
+  it("reads a run saved before the careful options existed, with both off", () => {
+    const stored = RunSchema.shape.workflow.parse({ autoStart: false, parallel: 3, fixRounds: 2, freshReviewer: false, delivery: "manual" });
+    assert.equal(stored?.planReview, false);
+    assert.equal(stored?.finalReview, false);
+  });
+});
+
 describe("canRetry and canShip", () => {
   const card = (status: RunStatus, taskStatuses: TaskStatus[], integrationBranch: string | null = "orchestrator/x") => ({
     status,
