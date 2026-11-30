@@ -2,10 +2,14 @@ import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/serv
 import { errorMessage } from "../shared/format";
 import { jsonCandidates } from "../shared/json";
 import { parsePlan, PlanSchema } from "../shared/plan";
-import { composerTeamOf } from "../shared/settings";
+import { z } from "zod";
+import { composerTeamOf, type ComposerTeam } from "../shared/settings";
 import { turnOutput, WORKER_KEY } from "./agents";
 import type { Engine } from "./engine";
 import {
+  ASK_ADVISOR_DESCRIPTION,
+  ASK_ADVISOR_TOOL,
+  EXECUTOR_INSTRUCTIONS,
   jsonCorrectionPrompt,
   ORCHESTRATOR_INSTRUCTIONS,
   ORCHESTRATOR_REMINDER,
@@ -14,7 +18,12 @@ import {
   PROPOSE_PLAN_TOOL,
 } from "./prompts";
 import { readOnlyModeOf } from "./roles";
-import { inLocale } from "./text";
+import { inLocale, messageIn } from "./text";
+
+/** A conversation whose composer model does the request itself and asks an advisor, instead of planning. */
+function advises(team: ComposerTeam): boolean {
+  return team.workflow.pattern === "advisor";
+}
 
 /** Set once the orchestrator reminded a planner of its role, so it never repeats it. */
 const REMINDED_KEY = "orchestrator.reminded";
@@ -43,9 +52,30 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     },
   });
 
+  const askAdvisor = defineAgentTool({
+    name: ASK_ADVISOR_TOOL,
+    title: "Ask the advisor",
+    description: ASK_ADVISOR_DESCRIPTION,
+    input: z.object({ question: z.string().trim().min(1) }),
+    async execute({ question }, { agent, paseo, signal }) {
+      const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
+      try {
+        return { text: await engine.askAdvisor(agent, question, paseo, signal) };
+      } catch (error) {
+        // The executor carries on alone; it reads why in its own language.
+        return { text: messageIn(locale, error), isError: true };
+      }
+    },
+  });
+
   server.addHook("agent.create.before", async ({ request }, { paseo }) => {
     const team = composerTeamOf(request.metadata);
     if (!team) return request;
+    if (advises(team)) {
+      // The executor works in the mode the user picked; it only learns about its advisor.
+      const systemPrompt = [request.config.systemPrompt, EXECUTOR_INSTRUCTIONS].filter(Boolean).join("\n\n");
+      return { ...request, config: { ...request.config, systemPrompt } };
+    }
     const modeId = await inLocale(team.locale, () => readOnlyModeOf(paseo, request.config.provider));
     const systemPrompt = [request.config.systemPrompt, ORCHESTRATOR_INSTRUCTIONS].filter(Boolean).join("\n\n");
     return { ...request, config: { ...request.config, modeId, systemPrompt } };
@@ -58,7 +88,9 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     try {
       const parent = paseo.agents.ref(agent.parentAgentId);
       await parent.refresh();
-      if (!composerTeamOf(parent.current()?.metadata)) return;
+      // An executor of the advisor pattern works on its own and may start helpers; a planner may not.
+      const parentTeam = composerTeamOf(parent.current()?.metadata);
+      if (!parentTeam || advises(parentTeam)) return;
       await paseo.agents.ref(agent.id).archive();
       console.warn(`Orchestrator: stopped agent ${agent.id}, started by planner ${agent.parentAgentId} outside the plan`);
     } catch (error) {
@@ -67,12 +99,15 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
   });
 
   server.addHook("agent.open.before", async ({ request }) => {
-    if (!composerTeamOf(request.metadata)) return undefined;
-    return { ...request, tools: [...request.tools, proposePlan] };
+    const team = composerTeamOf(request.metadata);
+    if (!team) return undefined;
+    return { ...request, tools: [...request.tools, advises(team) ? askAdvisor : proposePlan] };
   });
 
   server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
-    if (outcome.kind !== "completed" || !composerTeamOf(agent.metadata)) return;
+    const team = composerTeamOf(agent.metadata);
+    // An executor of the advisor pattern hands no plan over: nothing to catch or to remind.
+    if (outcome.kind !== "completed" || !team || advises(team)) return;
     const handle = paseo.agents.ref(agent.id);
     const output = await turnOutput(handle, turnId);
     if (output.tools.some((name) => name.endsWith(PROPOSE_PLAN_TOOL))) {

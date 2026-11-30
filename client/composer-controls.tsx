@@ -102,14 +102,16 @@ export function OrchestrateToggle() {
   const provider = composer.agent.provider;
   const readOnlyMode = useReadOnlyModes(provider ? [provider] : []).get(provider ?? "");
   const enabled = team !== null;
+  // The advisor pattern's executor writes code: only a planner is held to read-only.
+  const plans = enabled && team.workflow.pattern !== "advisor";
 
   // Another model, or another mode picked by hand, must not leave the planner able to write.
   useEffect(() => {
-    if (!enabled || !readOnlyMode || composer.agent.mode === readOnlyMode) return;
+    if (!plans || !readOnlyMode || composer.agent.mode === readOnlyMode) return;
     void composer
       .setMode(readOnlyMode)
       .catch((error: unknown) => toast.error(t("team.readOnlyNotApplied", { error: errorMessage(error) })));
-  }, [enabled, readOnlyMode, composer.agent.mode, composer, toast, t]);
+  }, [plans, readOnlyMode, composer.agent.mode, composer, toast, t]);
 
   if (composer.context === "agent") return null;
   return (
@@ -134,7 +136,7 @@ export function OrchestrateToggle() {
         // Both roles start on the default team, which a repository's team file can set.
         await saveTeam(
           composer,
-          { implementer: null, reviewer: null, workflow: {}, preset: null, previousMode: composer.agent.mode, locale },
+          { implementer: null, reviewer: null, advisor: null, workflow: {}, preset: null, previousMode: composer.agent.mode, locale },
           locale,
         );
         await composer.setMode(mode);
@@ -215,7 +217,16 @@ function ComposerWorkflowEditor({
       pending.current -= 1;
     });
   };
-  const planner = usePlannerRow(composer, profiles, catalog, t);
+  const advising = { ...defaults, ...team.workflow }.pattern === "advisor";
+  // The advisor pattern's executor writes code, so any provider can be it; a planner needs a read-only mode.
+  const planner = usePlannerRow(composer, profiles, catalog, t, advising ? "write" : "read");
+  const advisorChoice = useRoleRow("planner", {
+    profiles,
+    catalog,
+    choice: team.advisor ?? { profile: UNSET_ROLE, thinking: null, mode: null },
+    onChange: (choice) => change((current) => ({ ...current, advisor: choice.profile === UNSET_ROLE ? null : choice })),
+    composerPlanner: false,
+  });
   const implementer = useTeamRow("implementer", team, change, profiles, catalog, t);
   const reviewer = useTeamRow("reviewer", team, change, profiles, catalog, t);
 
@@ -239,6 +250,10 @@ function ComposerWorkflowEditor({
   const switching = useRef<Promise<void>>(Promise.resolve());
   const pick = (preset: WorkflowPreset) => {
     apply((current) => applyPreset(current, preset));
+    // The executor writes: it gets back the mode the composer had before orchestration made it read-only.
+    if (preset.workflow.pattern === "advisor" && team.previousMode && composer.context !== "agent") {
+      void composer.setMode(team.previousMode).catch((error: unknown) => toast.error(errorMessage(error)));
+    }
     const picked = preset.planner ? resolveProfile(profiles, preset.planner.profile) : undefined;
     // A running agent keeps its model; a draft takes the workflow's planner, its reasoning included.
     if (!picked || composer.context === "agent") return;
@@ -352,6 +367,38 @@ function ComposerWorkflowEditor({
       ),
     },
   ];
+  // The advisor pattern: two cards, the executor that does the work and the advisor it asks.
+  const advisorSteps: WorkflowStep[] = [
+    {
+      key: "executor",
+      title: t("workflow.executor"),
+      hint: t("workflow.executorHint"),
+      icon: ROLE_ICONS.implementer,
+      badge: t("access.write"),
+      row: { ...planner, key: "executor", title: t("workflow.executor"), hint: t("workflow.executorHint"), access: "write" },
+      options: (
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>
+          {composer.context === "agent" ? t("workflow.executorStartedAsPlanner") : t("workflow.executorNote")}
+        </Text>
+      ),
+    },
+    {
+      key: "advisor",
+      title: t("workflow.advisor"),
+      hint: t("workflow.advisorHint"),
+      icon: "Lightbulb",
+      badge: t("access.read"),
+      row: {
+        ...advisorChoice,
+        key: "advisor",
+        title: t("workflow.advisor"),
+        hint: t("workflow.advisorHint"),
+        options: advisorChoice.options.filter((option) => option.id !== UNSET_ROLE),
+        current: team.advisor ? advisorChoice.current : { id: UNSET_ROLE, label: t("workflow.chooseAdvisor"), detail: "" },
+      },
+      options: <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.advisorNote")}</Text>,
+    },
+  ];
   return (
     <>
       <WorkflowPicker
@@ -363,7 +410,7 @@ function ComposerWorkflowEditor({
         onPick={pick}
         onSave={save}
       />
-      <WorkflowEditor steps={steps} theme={theme} />
+      <WorkflowEditor steps={advising ? advisorSteps : steps} theme={theme} />
     </>
   );
 }
@@ -374,7 +421,13 @@ function plannerOf(composer: PluginComposer) {
 }
 
 /** The planner is the composer's own model: its row drives the composer's pickers. */
-function usePlannerRow(composer: PluginComposer, profiles: Profile[], catalog: ModelCatalog, t: Translate): TeamRow {
+function usePlannerRow(
+  composer: PluginComposer,
+  profiles: Profile[],
+  catalog: ModelCatalog,
+  t: Translate,
+  access: "read" | "write" = "read",
+): TeamRow {
   const { provider, model, thinking } = composer.agent;
   const running = composer.context === "agent";
   const levels = useThinkingLevels(provider, model);
@@ -389,9 +442,9 @@ function usePlannerRow(composer: PluginComposer, profiles: Profile[], catalog: M
     access: "read",
     // A running conversation keeps its provider: it can move to another of that provider's models only.
     options: running
-      ? catalog.options("read").filter((option) => resolveProfile(profiles, option.id)?.provider === provider)
-      : catalog.options("read"),
-    menuNote: running ? t("editor.runningPlannerNote") : catalog.note("read"),
+      ? catalog.options(access).filter((option) => resolveProfile(profiles, option.id)?.provider === provider)
+      : catalog.options(access),
+    menuNote: running ? t("editor.runningPlannerNote") : catalog.note(access),
     current,
     onSelect: async (option) => {
       // A profile brings its reasoning level along; a bare model keeps the composer's.

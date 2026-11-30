@@ -101,8 +101,17 @@ export const DELIVERIES = ["manual", "pull_request", "merge"] as const;
 export const DeliverySchema = z.enum(DELIVERIES);
 export type Delivery = z.infer<typeof DeliverySchema>;
 
+/**
+ * How a request is carried out. `delegate`: the composer's model plans, a team implements and reviews.
+ * `advisor`: the composer's model does the request itself and asks a stronger advisor model when it needs to.
+ */
+export const PATTERNS = ["delegate", "advisor"] as const;
+export const PatternSchema = z.enum(PATTERNS);
+export type Pattern = z.infer<typeof PatternSchema>;
+
 /** The options of a run's steps, beside the model of each role. None adds an agent. */
 export const WorkflowSchema = z.object({
+  pattern: PatternSchema,
   /** A plan the composer's planner proposes starts at once, without waiting for approval. */
   autoStart: z.boolean(),
   parallel: ParallelSchema,
@@ -122,8 +131,8 @@ export type WorkflowOverrides = z.infer<typeof WorkflowOverridesSchema>;
 
 /** The workflow of the settings, with a conversation's own options on top. */
 export function workflowOf(settings: OrchestratorSettings, overrides: WorkflowOverrides = {}): Workflow {
-  const { autoStart, parallel, fixRounds, freshReviewer, delivery, review, planReview, finalReview } = settings;
-  return { autoStart, parallel, fixRounds, freshReviewer, delivery, review, planReview, finalReview, ...overrides };
+  const { pattern, autoStart, parallel, fixRounds, freshReviewer, delivery, review, planReview, finalReview } = settings;
+  return { pattern, autoStart, parallel, fixRounds, freshReviewer, delivery, review, planReview, finalReview, ...overrides };
 }
 
 /**
@@ -137,6 +146,8 @@ export const WorkflowPresetSchema = z.object({
   planner: RoleChoiceSchema.nullable().default(null),
   implementer: RoleChoiceSchema.nullable().default(null),
   reviewer: RoleChoiceSchema.nullable().default(null),
+  /** The advisor's model, for the advisor pattern. */
+  advisor: RoleChoiceSchema.nullable().default(null),
   workflow: WorkflowOverridesSchema.default({}),
 });
 export type WorkflowPreset = z.infer<typeof WorkflowPresetSchema>;
@@ -149,6 +160,7 @@ export const DEFAULT_WORKFLOW: WorkflowPreset = {
   planner: null,
   implementer: null,
   reviewer: null,
+  advisor: null,
   workflow: {},
 };
 
@@ -161,7 +173,9 @@ export interface ComposerPlanner {
 
 /** The conversation's team once a workflow is picked: its roles and options, the rest of the team kept. */
 export function applyPreset(team: ComposerTeam, preset: WorkflowPreset): ComposerTeam {
-  return { ...team, implementer: preset.implementer, reviewer: preset.reviewer, workflow: { ...preset.workflow }, preset: preset.id };
+  // An advisor already picked stays when the workflow names none: the advisor workflow is shipped without one.
+  const advisor = preset.advisor ?? team.advisor;
+  return { ...team, implementer: preset.implementer, reviewer: preset.reviewer, advisor, workflow: { ...preset.workflow }, preset: preset.id };
 }
 
 /** What the dialog holds now, saved under a name: the composer's planner, the roles and the options set. */
@@ -170,7 +184,15 @@ export function presetFrom(team: ComposerTeam, planner: ComposerPlanner, id: str
     planner.provider && planner.model
       ? { profile: modelRef(planner.provider, planner.model), thinking: planner.thinking, mode: null }
       : null;
-  return { id, label, planner: plannerChoice, implementer: team.implementer, reviewer: team.reviewer, workflow: { ...team.workflow } };
+  return {
+    id,
+    label,
+    planner: plannerChoice,
+    implementer: team.implementer,
+    reviewer: team.reviewer,
+    advisor: team.advisor,
+    workflow: { ...team.workflow },
+  };
 }
 
 /**
@@ -180,6 +202,7 @@ export function presetFrom(team: ComposerTeam, planner: ComposerPlanner, id: str
 export function holdsPreset(preset: WorkflowPreset, team: ComposerTeam, planner: ComposerPlanner | null): boolean {
   const same = (a: unknown, b: unknown) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
   if (!same(preset.implementer, team.implementer) || !same(preset.reviewer, team.reviewer)) return false;
+  if (preset.advisor && !same(preset.advisor, team.advisor)) return false;
   if (!same(preset.workflow, team.workflow)) return false;
   // Null: a running agent, whose model a workflow does not change.
   if (!preset.planner || !planner) return true;
@@ -221,12 +244,19 @@ export const AUTONOMOUS_WORKFLOW: WorkflowPreset = {
 /** As fast as it gets: the plan starts at once and tasks merge without review. */
 export const EXPRESS_WORKFLOW: WorkflowPreset = { ...DEFAULT_WORKFLOW, id: "express", workflow: { autoStart: true, review: false } };
 
+/**
+ * Executor and advisor: the composer's model does the whole request, and asks a stronger model when it is stuck
+ * or before a hard choice. The advisor is picked in the dialog.
+ */
+export const ADVISOR_WORKFLOW: WorkflowPreset = { ...DEFAULT_WORKFLOW, id: "advisor", workflow: { pattern: "advisor" } };
+
 /** One task at a time, for a repository where parallel work keeps colliding. */
 export const ONE_AT_A_TIME_WORKFLOW: WorkflowPreset = { ...DEFAULT_WORKFLOW, id: "one-at-a-time", workflow: { parallel: 1 } };
 
 /** The workflows every user has, before the ones they saved; their names come from the app's language. */
 export const BUILT_IN_WORKFLOWS: readonly WorkflowPreset[] = [
   DEFAULT_WORKFLOW,
+  ADVISOR_WORKFLOW,
   CAREFUL_WORKFLOW,
   AUTONOMOUS_WORKFLOW,
   EXPRESS_WORKFLOW,
@@ -257,6 +287,8 @@ export const ComposerTeamSchema = z.object({
   /** Null follows the team of the repository (`.agents/orchestrator.json`) or of the plugin settings. */
   implementer: RoleChoiceSchema.nullable().default(null),
   reviewer: RoleChoiceSchema.nullable().default(null),
+  /** The advisor's model, when this conversation runs the advisor pattern. */
+  advisor: RoleChoiceSchema.nullable().catch(null).default(null),
   /**
    * The workflow options this conversation sets; an absent one follows the repository or the plugin settings.
    * Unreadable options fall back to those, rather than turn the whole orchestration off.
@@ -352,6 +384,7 @@ export const orchestratorSettings = defineSettings({
     autoStart: z.boolean().default(false),
     /** What a run that finished with every task merged does with its integration branch. */
     delivery: DeliverySchema.default("manual"),
+    pattern: PatternSchema.default("delegate"),
     review: z.boolean().default(true),
     planReview: z.boolean().default(false),
     finalReview: z.boolean().default(false),
@@ -418,6 +451,7 @@ export function withRepoConfig(host: OrchestratorSettings, repo: RepoConfig): Or
     review: repo.review === true || host.review,
     planReview: repo.planReview ?? host.planReview,
     finalReview: repo.finalReview ?? host.finalReview,
+    pattern: host.pattern,
     autoStart: host.autoStart,
     delivery: host.delivery,
     workflows: host.workflows,

@@ -20,6 +20,7 @@ import {
   type TaskState,
 } from "../shared/run";
 import {
+  composerTeamOf,
   orchestratorSettings,
   ROLE_ACCESS,
   ROLES,
@@ -37,6 +38,7 @@ import {
   agentConfig,
   finishTurn,
   firstUserMessage,
+  ADVISOR_KEY,
   WORKER_KEY,
   type AgentHandle,
   type PaseoApi,
@@ -67,6 +69,8 @@ import {
   uncommitSince,
 } from "./git";
 import {
+  advisorPrompt,
+  advisorQuestion,
   conflictMarkersVerdict,
   conflictPrompt,
   finalFixPrompt,
@@ -148,6 +152,8 @@ export class Engine {
   private readonly serial = new KeyedQueue();
   /** One plan at a time per composer planner, so two quick proposals cannot both stay launchable. */
   private readonly proposals = new KeyedQueue();
+  /** One advisor question at a time per executor. */
+  private readonly advisors = new KeyedQueue();
   /** Composer planners asked to correct their plan after its review, by planner id. */
   private readonly revisions = new Map<string, { run: Run; resolve(plan: Plan): void }>();
   /** Each agent's usage after its last turn, from which the next turn's own usage is worked out. */
@@ -297,6 +303,45 @@ export class Engine {
       run.notes.push(textOf(run).autoStartFailed(messageIn(run.locale, error)));
       await this.save(run, paseo);
     }
+  }
+
+  /**
+   * The advisor pattern: answers an executor's question with its advisor, created on the first question in the
+   * executor's workspace, read-only, then continued so the provider serves what it already read from its cache.
+   * One question at a time per executor.
+   */
+  askAdvisor(executor: { id: string; workspaceId: string | null; metadata: Readonly<Record<string, unknown>> }, question: string, paseo: PaseoApi, signal: AbortSignal): Promise<string> {
+    return this.advisors.run(executor.id, async () => {
+      const team = composerTeamOf(executor.metadata);
+      if (!team?.advisor) throw new UserError((t) => t.noAdvisor());
+      if (!executor.workspaceId) throw new UserError((t) => t.plannerWithoutWorkspace());
+      const settings = await this.readSettings();
+      const options = (timeoutMs: number) => ({ timeoutMs, signal, access: "read" as const, onPermission: IGNORE_PERMISSION });
+      const timeoutMs = minutes(settings.timeoutMinutes.review);
+      const known = executor.metadata[ADVISOR_KEY];
+      if (typeof known === "string") {
+        const advisor = paseo.agents.ref(known);
+        const current = await advisor.refresh().then(() => advisor.current(), () => null);
+        if (current && !current.archivedAt) {
+          const outcome = await finishTurn(advisor, (ms) => advisor.run(advisorQuestion(question), { timeoutMs: ms }), options(timeoutMs));
+          if (outcome.ok) return outcome.text;
+        }
+      }
+      const [profile] = Object.values(selectRoles(settings, { planner: team.advisor }));
+      const prepared = await prepareRoles(paseo, { planner: profile, implementer: profile, reviewer: profile }, ["planner"]);
+      const advisor = await paseo.workspaces.ref(executor.workspaceId).agents.create({
+        config: agentConfig(prepared.planner, "planner"),
+        title: SERVER_TEXT[team.locale].advisorTitle(),
+        prompt: advisorPrompt(question),
+        parent: executor.id,
+        labels: { "orchestrator.role": "advisor" },
+        metadata: { [WORKER_KEY]: "advisor" },
+      });
+      await paseo.agents.ref(executor.id).setMetadata({ [ADVISOR_KEY]: advisor.id });
+      const outcome = await finishTurn(advisor, (ms) => advisor.waitForFinish(ms), options(timeoutMs));
+      if (!outcome.ok) throw new UserError((t) => t.stepFailed(t.advisorTitle(), outcome.error(t)));
+      return outcome.text;
+    });
   }
 
   /** Shows the team now picked in the planner's composer on its plan waiting for approval. */

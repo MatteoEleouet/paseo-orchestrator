@@ -14,6 +14,7 @@ import {
   withRepoConfig,
   workflowOf,
   applyPreset,
+  ADVISOR_WORKFLOW,
   DEFAULT_WORKFLOW,
   holdsPreset,
   presetFrom,
@@ -366,11 +367,12 @@ describe("withRepoConfig", () => {
 describe("workflowOf", () => {
   it("takes the settings' options, a repository's on top, and a conversation's last", () => {
     const host = hostSettings({ parallel: 4, delivery: "pull_request" });
-    assert.deepEqual(workflowOf(host), { autoStart: false, parallel: 4, fixRounds: 2, freshReviewer: false, delivery: "pull_request", review: true, planReview: false, finalReview: false });
+    assert.deepEqual(workflowOf(host), { pattern: "delegate", autoStart: false, parallel: 4, fixRounds: 2, freshReviewer: false, delivery: "pull_request", review: true, planReview: false, finalReview: false });
     const repo = withRepoConfig(host, RepoConfigSchema.parse({ fixRounds: 1, freshReviewer: true }));
-    assert.deepEqual(workflowOf(repo), { autoStart: false, parallel: 4, fixRounds: 1, freshReviewer: true, delivery: "pull_request", review: true, planReview: false, finalReview: false });
+    assert.deepEqual(workflowOf(repo), { pattern: "delegate", autoStart: false, parallel: 4, fixRounds: 1, freshReviewer: true, delivery: "pull_request", review: true, planReview: false, finalReview: false });
     const team = composerTeamOf({ "orchestrator.team": { workflow: { fixRounds: 0, autoStart: true, delivery: "merge" } } });
     assert.deepEqual(workflowOf(repo, team?.workflow), {
+      pattern: "delegate",
       autoStart: true,
       parallel: 4,
       fixRounds: 0,
@@ -435,6 +437,14 @@ describe("named workflows", () => {
     assert.ok(holdsPreset(preset, team, null));
     assert.ok(sameLabel(" Rapide", "rapide"));
     assert.ok(!sameLabel("Rapide", "Rapides"));
+  });
+
+  it("switches to the advisor pattern without losing the advisor already picked", () => {
+    const withAdvisor = { ...team, advisor: { profile: "claude/claude-opus-5-5", thinking: "high", mode: null } };
+    const advising = applyPreset(withAdvisor, ADVISOR_WORKFLOW);
+    assert.equal(advising.workflow.pattern, "advisor");
+    assert.deepEqual(advising.advisor, withAdvisor.advisor);
+    assert.equal(workflowOf(hostSettings(), advising.workflow).pattern, "advisor");
   });
 
   it("names a workflow after its label, never taking an id in use or the default's", () => {
@@ -601,6 +611,7 @@ describe("composerTeamOf", () => {
     assert.deepEqual(team, {
       implementer: { profile: "glm", thinking: null, mode: null },
       reviewer: { profile: "hy4", thinking: "max", mode: null },
+      advisor: null,
       workflow: {},
       preset: null,
       previousMode: null,
@@ -612,6 +623,7 @@ describe("composerTeamOf", () => {
     assert.deepEqual(composerTeamOf({ "orchestrator.team": {} }), {
       implementer: null,
       reviewer: null,
+      advisor: null,
       workflow: {},
       preset: null,
       previousMode: null,

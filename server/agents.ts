@@ -18,6 +18,8 @@ const PERMISSION_POLL_MS = 3_000;
  * them apart from agents a planner would start on its own, which the orchestrator stops.
  */
 export const WORKER_KEY = "orchestrator.worker";
+/** Set on an executor of the advisor pattern: the id of its advisor, continued from one question to the next. */
+export const ADVISOR_KEY = "orchestrator.advisor";
 
 export interface AgentConfig {
   /** `provider/model`, as Paseo names a model. */
