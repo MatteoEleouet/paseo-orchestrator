@@ -378,6 +378,11 @@ export async function uncommitSince(dir: string, commit: string): Promise<void> 
   await git(dir, ["reset", "--soft", commit], WRITE_TIMEOUT_MS);
 }
 
+/** Where a remote points to. */
+export function remoteUrl(dir: string, remote: string): Promise<string> {
+  return git(dir, ["remote", "get-url", remote]);
+}
+
 /** Pushes `branch` to `remote` and makes it track it. */
 export async function pushBranch(dir: string, branch: string, remote: string): Promise<void> {
   await git(dir, ["push", "--set-upstream", remote, branch], WRITE_TIMEOUT_MS);

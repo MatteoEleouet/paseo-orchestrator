@@ -48,7 +48,7 @@ import {
   type TurnOptions,
   type WorkspaceHandle,
 } from "./agents";
-import { openGitHubPullRequest, requireGitHubCli } from "./forge";
+import { githubRepoOf, openGitHubPullRequest, requireGitHubCli } from "./forge";
 import {
   commitReviewed,
   commonDir,
@@ -58,9 +58,11 @@ import {
   hasTrackedChanges,
   hasUncommittedChanges,
   headOf,
+  keepLeftovers,
   mergeBranch,
   pushBranch,
   remoteFor,
+  remoteUrl,
   replayOnto,
   requireBranch,
   repoRoot,
@@ -167,6 +169,9 @@ export class Engine {
   private readonly serial = new KeyedQueue();
   /** One plan at a time per composer planner, so two quick proposals cannot both stay launchable. */
   private readonly proposals = new KeyedQueue();
+  private disposing = false;
+  /** Merges into a user's checkout, one at a time per checkout. */
+  private readonly checkouts = new KeyedQueue();
   /** One advisor question at a time per executor. */
   private readonly advisors = new KeyedQueue();
   /** One brief handed over at a time per lead; the sidekick then works on its own. */
@@ -193,6 +198,9 @@ export class Engine {
     const directory = workspace.workspaceDirectory;
     const [root, gitDir] = await Promise.all([repoRoot(directory), commonDir(directory)]);
     await this.store.load(gitDir);
+    for (const run of this.store.takeInterrupted()) {
+      await this.save(run, paseo).catch((error: unknown) => console.error(`Orchestrator: saving interrupted run ${run.id} failed`, errorMessage(error)));
+    }
     return { root, gitDir };
   }
 
@@ -526,6 +534,8 @@ export class Engine {
       await this.save(run, paseo);
       return;
     }
+    // A run that finished, delivering or not, is not turned into a cancelled one by a late tap.
+    if (!isActive(run.status)) throw new UserError((t) => t.runNotActive());
     const wasPlanning = run.status === "planning";
     active.controller.abort();
     // Shown at once: an agent still being created cannot be interrupted, the run finishes stopping behind.
@@ -584,6 +594,7 @@ export class Engine {
       await requireGitHubCli(run.repoDir);
       await pushBranch(run.repoDir, integration.branch, remote);
       run.pullRequestUrl = await openGitHubPullRequest(run.repoDir, {
+        repo: githubRepoOf(await remoteUrl(run.repoDir, remote).catch(() => "")),
         base: run.baseRef,
         head: integration.branch,
         title: shorten(run.plan?.goal ?? run.request, 72),
@@ -603,7 +614,8 @@ export class Engine {
   async mergeIntoBase(runId: string, paseo: PaseoApi, workspaceId?: string): Promise<void> {
     const run = await this.runOf(runId, paseo, workspaceId);
     const integration = shippable(run);
-    await this.serial.run(run.id, async () => {
+    // One merge at a time per checkout, whatever the run: two runs merging into it at once would collide.
+    await this.serial.run(run.id, () => this.checkouts.run(run.repoDir, async () => {
       if (run.mergedAt) throw new UserError((t) => t.alreadyMerged(run.baseRef));
       const branch = await currentBranch(run.repoDir);
       if (branch !== run.baseRef) throw new UserError((t) => t.checkoutMoved(run.baseRef, branch));
@@ -613,7 +625,7 @@ export class Engine {
       if (conflicts.length > 0) throw new UserError((t) => t.mergeConflict(integration.branch, conflicts));
       run.mergedAt = new Date().toISOString();
       await this.save(run, paseo);
-    });
+    }));
   }
 
   /** Archives the workspaces a finished run left behind (failed tasks, integration); branches stay. */
@@ -647,6 +659,8 @@ export class Engine {
 
   /** Stops orchestrating; agents keep their history and the runs read as interrupted on next load. */
   dispose(): void {
+    // The plugin stops, not the user: runs in progress become interrupted, to retry, and keep their worktrees.
+    this.disposing = true;
     for (const { controller } of this.active.values()) controller.abort();
   }
 
@@ -670,8 +684,8 @@ export class Engine {
     const { signal } = entry.controller;
     void work()
       .catch(async (error: unknown) => {
-        run.status = signal.aborted ? "cancelled" : "failed";
-        run.error = signal.aborted ? null : messageIn(run.locale, error);
+        run.status = this.disposing ? "interrupted" : signal.aborted ? "cancelled" : "failed";
+        run.error = this.disposing ? textOf(run).pluginStopped() : signal.aborted ? null : messageIn(run.locale, error);
         stopUnfinishedTasks(run);
         await this.save(run, paseo);
       })
@@ -763,7 +777,12 @@ export class Engine {
       await Promise.race(running.values());
     }
 
-    if (signal.aborted) {
+    if (signal.aborted && this.disposing) {
+      // Stopped with the plugin: everything stays as it is, to retry once it is back.
+      stopUnfinishedTasks(run);
+      run.status = "interrupted";
+      run.error = textOf(run).pluginStopped();
+    } else if (signal.aborted) {
       for (const task of run.tasks) if (task.status === "pending") task.status = "cancelled";
       run.status = "cancelled";
       await Promise.all(
@@ -817,8 +836,9 @@ export class Engine {
       run.notes.push(textOf(run).notePlanRevised(revised.tasks.length));
     } catch (error) {
       run.planReview = { status: "failed", findings: run.planReview?.findings ?? [] };
-      // A critic whose turn failed was archived: the final review starts a reviewer of its own.
+      // The final review starts a reviewer of its own; this critic stops, whether its turn or the correction failed.
       const active = this.active.get(run.id);
+      if (active?.critic) await archiveAgent(active.critic);
       if (active) active.critic = null;
       this.checkpoint(run);
       run.notes.push(textOf(run).notePlanReviewFailed(messageIn(run.locale, error)));
@@ -861,7 +881,8 @@ export class Engine {
       return plan;
     } finally {
       stop();
-      this.revisions.delete(plannerId);
+      // Only this run's request: another run of the same planner may be waiting for its own corrected plan.
+      if (this.revisions.get(plannerId)?.run === run) this.revisions.delete(plannerId);
     }
   }
 
@@ -1191,6 +1212,8 @@ export class Engine {
       const prompt = plannerReviewPrompt(requirePlan(run), planTask, stat, diff, asked, since?.summary ?? "");
       const send = { sourceAgentId: task.implementerAgentId ?? undefined, activeTurnBehavior: "queue" as const };
       verdict = await this.plannerReviews.run(plannerId, () => {
+        // A review still queued when the run was cancelled is not posted into the planner's conversation.
+        this.checkpoint(run);
         const planner = this.plannerHandle(paseo, run, plannerId);
         return this.askJson(run, planner, "planner", (ms) => planner.run(prompt, { timeoutMs: ms, ...send }), parseVerdict, answer, send);
       });
@@ -1296,6 +1319,16 @@ export class Engine {
   /** Archives a task's worktree workspace (its branch stays) and forgets it once Paseo confirms. */
   private async archiveTaskWorkspace(run: Run, task: TaskState, paseo: PaseoApi): Promise<boolean> {
     if (task.workspaceId === null) return false;
+    // An attempt that did not merge keeps its work on its own branch, to read or to start again from.
+    if (task.status !== "done") {
+      const workspace = await paseo.workspaces.ref(task.workspaceId).refresh().catch(() => null);
+      const directory = workspace?.workspaceDirectory;
+      if (directory && existsSync(directory)) {
+        await keepLeftovers(directory, `chore(orchestrator): unfinished ${task.title}`).catch((error: unknown) =>
+          console.error(`Orchestrator: keeping the work of ${task.id} failed`, errorMessage(error)),
+        );
+      }
+    }
     const archived = await archiveWorkspace(paseo, task.workspaceId);
     if (archived) {
       task.workspaceId = null;
