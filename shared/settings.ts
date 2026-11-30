@@ -179,11 +179,12 @@ export function presetFrom(team: ComposerTeam, planner: ComposerPlanner, id: str
  * Whether the conversation still holds what a workflow sets, so the dialog can say it was changed since. A
  * workflow that names no planner leaves the composer's model free.
  */
-export function holdsPreset(preset: WorkflowPreset, team: ComposerTeam, planner: ComposerPlanner): boolean {
+export function holdsPreset(preset: WorkflowPreset, team: ComposerTeam, planner: ComposerPlanner | null): boolean {
   const same = (a: unknown, b: unknown) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
   if (!same(preset.implementer, team.implementer) || !same(preset.reviewer, team.reviewer)) return false;
   if (!same(preset.workflow, team.workflow)) return false;
-  if (!preset.planner) return true;
+  // Null: a running agent, whose model a workflow does not change.
+  if (!preset.planner || !planner) return true;
   const ref = planner.provider && planner.model ? modelRef(planner.provider, planner.model) : null;
   return ref === preset.planner.profile && (preset.planner.thinking === null || preset.planner.thinking === planner.thinking);
 }
@@ -198,6 +199,11 @@ function sorted(value: unknown): unknown {
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([key, entry]) => [key, sorted(entry)]),
   );
+}
+
+/** Two workflow names people would read as the same. */
+export function sameLabel(a: string, b: string): boolean {
+  return a.trim().toLocaleLowerCase() === b.trim().toLocaleLowerCase();
 }
 
 /** A preset id from a name people typed, unique among the ones taken. */
@@ -285,8 +291,14 @@ export const orchestratorSettings = defineSettings({
     autoStart: z.boolean().default(false),
     /** What a run that finished with every task merged does with its integration branch. */
     delivery: DeliverySchema.default("manual"),
-    /** Workflows the user saved under a name, offered in the composer's Workflow dialog. */
-    workflows: z.array(WorkflowPresetSchema).default([]),
+    /**
+     * Workflows the user saved under a name, offered in the composer's Workflow dialog. One a later version can
+     * no longer read is dropped, rather than make every setting unreadable.
+     */
+    workflows: z
+      .array(z.unknown())
+      .default([])
+      .transform((entries) => entries.flatMap((entry) => WorkflowPresetSchema.safeParse(entry).data ?? [])),
     timeoutMinutes: TimeoutsSchema.prefault({}),
   }),
 });

@@ -250,7 +250,7 @@ export const NO_CHANGES_VERDICT: Verdict = {
       severity: "blocking",
       location: "",
       problem: "No file was modified.",
-      fix: "Implement the task in the allowed files.",
+      fix: "Implement the task in the allowed files; if it cannot be done honestly there, answer only with why.",
     },
   ],
 };

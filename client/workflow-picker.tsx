@@ -2,7 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { TextInput } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Text, View } from "react-native";
-import { DEFAULT_WORKFLOW_ID, type WorkflowPreset } from "../shared/settings";
+import { DEFAULT_WORKFLOW_ID, sameLabel, type WorkflowPreset } from "../shared/settings";
 import { useText } from "./i18n";
 import { Button, ChoiceChip } from "./kit";
 
@@ -15,6 +15,7 @@ export function WorkflowPicker({
   presets,
   current,
   modified,
+  saving,
   onPick,
   onSave,
 }: {
@@ -23,14 +24,22 @@ export function WorkflowPicker({
   presets: WorkflowPreset[];
   current: string;
   modified: boolean;
+  saving: boolean;
   onPick(preset: WorkflowPreset): void;
   onSave(label: string): void;
 }) {
   const { t } = useText();
   const [name, setName] = useState("");
   const label = name.trim();
-  const replaces = presets.some((preset) => preset.id !== DEFAULT_WORKFLOW_ID && preset.label === label);
   const nameOf = (preset: WorkflowPreset) => (preset.id === DEFAULT_WORKFLOW_ID ? t("workflow.defaultName") : preset.label);
+  const replaces = presets.some((preset) => preset.id !== DEFAULT_WORKFLOW_ID && sameLabel(preset.label, label));
+  // The default follows the settings: a saved workflow cannot take its name.
+  const savable = label !== "" && !saving && !sameLabel(label, t("workflow.defaultName"));
+  const submit = () => {
+    if (!savable) return;
+    onSave(label);
+    setName("");
+  };
   return (
     <View
       style={{
@@ -68,11 +77,7 @@ export function WorkflowPicker({
           placeholder={t("workflow.savePlaceholder")}
           placeholderTextColor={theme.colors.foregroundMuted}
           accessibilityLabel={t("workflow.saveLabel")}
-          onSubmitEditing={() => {
-            if (label === "") return;
-            onSave(label);
-            setName("");
-          }}
+          onSubmitEditing={submit}
           style={{
             flex: 1,
             minWidth: 0,
@@ -90,11 +95,8 @@ export function WorkflowPicker({
           theme={theme}
           tone="secondary"
           label={replaces ? t("workflow.replace") : t("workflow.save")}
-          disabled={label === ""}
-          onPress={() => {
-            onSave(label);
-            setName("");
-          }}
+          disabled={!savable}
+          onPress={submit}
         />
       </View>
     </View>

@@ -18,6 +18,7 @@ import {
   holdsPreset,
   presetFrom,
   presetIdFor,
+  sameLabel,
   type OrchestratorSettings,
   type Profile,
 } from "../shared/settings";
@@ -404,6 +405,21 @@ describe("named workflows", () => {
     const reset = applyPreset(team, DEFAULT_WORKFLOW);
     assert.deepEqual([reset.implementer, reset.reviewer, reset.workflow], [null, null, {}]);
     assert.ok(holdsPreset(DEFAULT_WORKFLOW, reset, { provider: null, model: null, thinking: null }));
+  });
+
+  it("keeps the other settings readable when a saved workflow no longer is", () => {
+    const stored = orchestratorSettings.schema.parse({
+      workflows: [{ id: "ok", label: "OK" }, { id: "bad", label: "Trop", workflow: { parallel: 99 } }, "junk"],
+    });
+    assert.deepEqual(stored.workflows.map((preset) => preset.id), ["ok"]);
+    assert.deepEqual(orchestratorSettings.schema.parse({}).workflows, []);
+  });
+
+  it("leaves a running agent's planner out of the comparison, and compares names without case", () => {
+    const preset = presetFrom(team, planner, "quick", "Rapide");
+    assert.ok(holdsPreset(preset, team, null));
+    assert.ok(sameLabel(" Rapide", "rapide"));
+    assert.ok(!sameLabel("Rapide", "Rapides"));
   });
 
   it("names a workflow after its label, never taking an id in use or the default's", () => {

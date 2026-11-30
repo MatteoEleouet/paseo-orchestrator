@@ -74,6 +74,7 @@ const en = {
   pullRequestTasks: () => "Tasks",
   pullRequestAcceptance: () => "Acceptance criteria",
   noteRepoTeam: (path: string) => `Team read from ${path}.`,
+  implementerStopped: (reason: string) => `The implementer changed nothing and said: ${reason}`,
   noteBaseLagged: (base: string, upstream: string) =>
     `The local ${base} was behind ${upstream}: the run starts from ${upstream}.`,
   noteFetchFailed: (base: string, reason: string) =>
@@ -160,6 +161,7 @@ const fr: ServerText = {
   pullRequestTasks: () => "Tâches",
   pullRequestAcceptance: () => "Critères d'acceptation",
   noteRepoTeam: (path) => `Équipe lue dans ${path}.`,
+  implementerStopped: (reason) => `L'implémenteur n'a rien modifié et a dit : ${reason}`,
   noteBaseLagged: (base, upstream) => `${base} local était en retard sur ${upstream} : l'exécution part de ${upstream}.`,
   noteFetchFailed: (base, reason) =>
     `La branche que suit ${base} n'a pas pu être récupérée (${reason}) : l'exécution part de ${base} local.`,

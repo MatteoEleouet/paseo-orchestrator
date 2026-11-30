@@ -32,6 +32,7 @@ import {
   presetFrom,
   presetIdFor,
   REPO_CONFIG_PATH,
+  sameLabel,
   resolveProfile,
   ROLE_ACCESS,
   workflowOf,
@@ -154,7 +155,7 @@ export function WorkflowButton({ theme, layout }: PluginComposerItemProps) {
   const steps = workflowSteps(t, workflow);
   const named = settings.values.workflows.find((preset) => preset.id === team.preset);
   const title = named
-    ? t("workflow.buttonNamed", { name: holdsPreset(named, team, composer.agent) ? named.label : `${named.label}*`, steps })
+    ? t("workflow.buttonNamed", { name: holdsPreset(named, team, plannerOf(composer)) ? named.label : `${named.label}*`, steps })
     : t("workflow.button", { steps });
   return (
     <>
@@ -226,31 +227,36 @@ function ComposerWorkflowEditor({
   const saved = settings.status === "ready" ? settings.values.workflows : [];
   const presets = [DEFAULT_WORKFLOW, ...saved];
   const current = presets.find((preset) => preset.id === team.preset) ?? DEFAULT_WORKFLOW;
+  // Planner switches run one after the other: a quick second pick must not interleave with the first.
+  const switching = useRef<Promise<void>>(Promise.resolve());
   const pick = (preset: WorkflowPreset) => {
     apply((current) => applyPreset(current, preset));
     const picked = preset.planner ? resolveProfile(profiles, preset.planner.profile) : undefined;
     // A running agent keeps its model; a draft takes the workflow's planner, its reasoning included.
     if (!picked || composer.context === "agent") return;
-    void (async () => {
-      if (picked.provider !== composer.agent.provider) await composer.setProvider(picked.provider);
-      await composer.setModel(picked.model);
-      const thinking = preset.planner?.thinking ?? picked.thinking;
-      if (thinking) await composer.setThinking(thinking);
-    })().catch((error: unknown) => toast.error(errorMessage(error)));
+    switching.current = switching.current
+      .then(async () => {
+        if (picked.provider !== composer.agent.provider) await composer.setProvider(picked.provider);
+        await composer.setModel(picked.model);
+        const thinking = preset.planner?.thinking ?? picked.thinking;
+        if (thinking) await composer.setThinking(thinking);
+      })
+      .catch((error: unknown) => toast.error(errorMessage(error)));
   };
   const save = (label: string) => {
-    if (settings.status !== "ready") return;
+    if (settings.status !== "ready" || settings.saving) return;
     const { values, revision } = settings;
-    const replaced = values.workflows.find((preset) => preset.label === label);
+    const replaced = values.workflows.find((preset) => sameLabel(preset.label, label));
     const id = replaced?.id ?? presetIdFor(label, new Set(values.workflows.map((preset) => preset.id)));
     const preset = presetFrom(latest.current, composer.agent, id, label);
     const workflows = replaced
       ? values.workflows.map((entry) => (entry.id === id ? preset : entry))
       : [...values.workflows, preset];
-    settings
-      .save({ ...values, workflows }, revision)
-      .then(() => apply((current) => ({ ...current, preset: id })))
-      .catch((error: unknown) => toast.error(t("workflow.saveFailed", { error: errorMessage(error) })));
+    // Saving never throws: it says whether it stored, which a newer version saved elsewhere can prevent.
+    void settings.save({ ...values, workflows }, revision).then((stored) => {
+      if (stored) apply((current) => ({ ...current, preset: id }));
+      else toast.error(t("workflow.saveFailed", { error: settings.saveError ?? "" }));
+    });
   };
 
   const steps: WorkflowStep[] = [
@@ -334,13 +340,19 @@ function ComposerWorkflowEditor({
         theme={theme}
         presets={presets}
         current={current.id}
-        modified={!holdsPreset(current, team, composer.agent)}
+        modified={!holdsPreset(current, team, plannerOf(composer))}
+        saving={settings.status === "ready" && settings.saving}
         onPick={pick}
         onSave={save}
       />
       <WorkflowEditor steps={steps} theme={theme} />
     </>
   );
+}
+
+/** The planner a workflow can set: a draft's; a running agent keeps its model, so none. */
+function plannerOf(composer: PluginComposer) {
+  return composer.context === "agent" ? null : composer.agent;
 }
 
 /** The planner is the composer's own model: its row drives the composer's pickers. */

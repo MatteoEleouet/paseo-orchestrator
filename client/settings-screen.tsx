@@ -52,7 +52,11 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
       modes: choice.mode ? { ...modes, [role]: choice.mode } : modes,
     });
   };
-  const assigned = new Set(Object.values(values.roles));
+  // A profile a role or a saved workflow uses stays: deleting it would leave them pointing at nothing.
+  const assigned = new Set([
+    ...Object.values(values.roles),
+    ...values.workflows.flatMap((preset) => [preset.planner, preset.implementer, preset.reviewer].flatMap((role) => (role ? [role.profile] : []))),
+  ]);
   const minutes = (count: number) => t("settings.minutes", { count });
 
   return (
