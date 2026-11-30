@@ -72,7 +72,7 @@ export const en = {
   team: {
     toggle: "Orchestrate: this model plans, a team implements and reviews",
     default: "Default team",
-    defaultDetail: "from the repository ({{path}}) or the settings",
+    defaultDetail: "from the repository ({{path}}) or the settings, otherwise the planner's model",
     defaultEffort: "from the default team",
     compactOption: "{{role}} · {{model}}",
     pickPlannerFirst: "Pick the model that will plan first.",
@@ -387,7 +387,7 @@ export const fr: Strings<typeof en> = {
   team: {
     toggle: "Orchestrer : ce modèle planifie, une équipe implémente et relit",
     default: "Équipe par défaut",
-    defaultDetail: "celle du dépôt ({{path}}) ou des réglages",
+    defaultDetail: "celle du dépôt ({{path}}) ou des réglages, sinon le modèle du planificateur",
     defaultEffort: "celui de l'équipe par défaut",
     compactOption: "{{role}} · {{model}}",
     pickPlannerFirst: "Choisis d'abord le modèle qui planifiera.",
