@@ -29,6 +29,7 @@ const en = {
   stepFailed: (step: string, reason: string) => `${step}: ${reason}`,
   implementation: () => "Implementation",
   fix: () => "Fix",
+  escalation: () => "Escalation",
   finalFix: () => "Final fixes",
   answer: () => "Answer",
   correctedAnswer: () => "Corrected answer",
@@ -77,6 +78,9 @@ const en = {
   pullRequestAcceptance: () => "Acceptance criteria",
   noteRepoTeam: (path: string) => `Team read from ${path}.`,
   implementerStopped: (reason: string) => `The implementer changed nothing and said: ${reason}`,
+  noteBaseUnpushed: (base: string) => `The local ${base} has commits its remote does not: a pull request will include them.`,
+  branchMoved: (branch: string) =>
+    `${branch} has commits made after the run finished, which nobody reviewed: ship it by hand, or retry the run.`,
   noteBaseLagged: (base: string, upstream: string) =>
     `The local ${base} was behind ${upstream}: the run starts from ${upstream}.`,
   noteFetchFailed: (base: string, reason: string) =>
@@ -85,6 +89,10 @@ const en = {
     busy
       ? "This plan waits for you: an earlier plan of this conversation is still running."
       : "This plan waits for you: the same plan already ran in this conversation.",
+  commitRefused: (reason: string) => `The reviewed work could not be committed, usually a commit hook refusing it: ${reason}`,
+  noteHookChanged: (title: string, files: string) =>
+    `A commit hook of the repository changed "${title}" while committing it (${files || "some files"}): those changes were not reviewed.`,
+  autoStartJson: () => "This plan was found in a json block of the planner's answer, which may be a draft: it waits for you.",
   autoStartFailed: (reason: string) => `The plan could not start on its own: ${reason} Start it from this card.`,
   deliveryFailed: (reason: string) => `The automatic delivery failed: ${reason} Ship the run from this card.`,
   noteDirty: () => "Uncommitted changes in the workspace are not included: the run starts from the last commit.",
@@ -93,8 +101,15 @@ const en = {
   taskTitle: (title: string) => `Task · ${title}`,
   implementationTitle: (taskId: string) => `${taskId} · implementation`,
   reviewTitle: (taskId: string, round: number) => `${taskId} · review ${round}`,
+  reviewerTitle: () => "Reviewer",
+  companionReviewFailed: (reason: string) => `The review could not run (${reason}): check these changes yourself.`,
   planReviewTitle: () => "Plan review",
+  escalationTitle: (taskId: string) => `${taskId} · escalated`,
+  noteEscalated: (title: string) => `"${title}" did not pass review after its fixes: the planner's model took it over.`,
   advisorTitle: () => "Advisor",
+  plannerBusy: () => "The planner's conversation stayed busy too long to take this request.",
+  switchNotFound: () => "The conversation to switch was not found: open it again and retry.",
+  advisorBusy: () => "Your advisor is still answering an earlier question: ask again in a moment, or carry on.",
   sidekickTitle: () => "Sidekick",
   noSidekick: () => "No sidekick is set for this conversation: pick one in the Workflow dialog, or do the task yourself.",
   delegated: () => "Handed over: your sidekick is working on it. Its report will arrive as a message; carry on meanwhile, without editing the files you gave it.",
@@ -138,6 +153,7 @@ const fr: ServerText = {
   stepFailed: (step, reason) => `${step} : ${reason}`,
   implementation: () => "Implémentation",
   fix: () => "Correction",
+  escalation: () => "Escalade",
   finalFix: () => "Corrections finales",
   answer: () => "Réponse",
   correctedAnswer: () => "Réponse corrigée",
@@ -184,6 +200,9 @@ const fr: ServerText = {
   pullRequestAcceptance: () => "Critères d'acceptation",
   noteRepoTeam: (path) => `Équipe lue dans ${path}.`,
   implementerStopped: (reason) => `L'implémenteur n'a rien modifié et a dit : ${reason}`,
+  noteBaseUnpushed: (base) => `${base} local a des commits que son dépôt distant n'a pas : une pull request les inclura.`,
+  branchMoved: (branch) =>
+    `${branch} a des commits faits après la fin de l'exécution, que personne n'a relus : livre-la à la main, ou relance l'exécution.`,
   noteBaseLagged: (base, upstream) => `${base} local était en retard sur ${upstream} : l'exécution part de ${upstream}.`,
   noteFetchFailed: (base, reason) =>
     `La branche que suit ${base} n'a pas pu être récupérée (${reason}) : l'exécution part de ${base} local.`,
@@ -191,6 +210,10 @@ const fr: ServerText = {
     busy
       ? "Ce plan t'attend : un plan précédent de cette conversation est encore en cours."
       : "Ce plan t'attend : le même plan a déjà tourné dans cette conversation.",
+  commitRefused: (reason) => `Le travail relu n'a pas pu être commité, en général un hook de commit qui le refuse : ${reason}`,
+  noteHookChanged: (title, files) =>
+    `Un hook de commit du dépôt a modifié « ${title} » en la commitant (${files || "des fichiers"}) : ces changements n'ont pas été relus.`,
+  autoStartJson: () => "Ce plan a été trouvé dans un bloc json de la réponse du planificateur, peut-être un brouillon : il t'attend.",
   autoStartFailed: (reason) => `Le plan n'a pas pu démarrer seul : ${reason} Lance-le depuis cette carte.`,
   deliveryFailed: (reason) => `La livraison automatique a échoué : ${reason} Livre l'exécution depuis cette carte.`,
   noteDirty: () =>
@@ -200,8 +223,15 @@ const fr: ServerText = {
   taskTitle: (title) => `Tâche · ${title}`,
   implementationTitle: (taskId) => `${taskId} · implémentation`,
   reviewTitle: (taskId, round) => `${taskId} · relecture ${round}`,
+  reviewerTitle: () => "Relecteur",
+  companionReviewFailed: (reason) => `La relecture n'a pas pu se faire (${reason}) : vérifie ces changements toi-même.`,
   planReviewTitle: () => "Revue du plan",
+  escalationTitle: (taskId) => `${taskId} · escalade`,
+  noteEscalated: (title) => `« ${title} » n'a pas passé la relecture après ses corrections : le modèle du planificateur l'a reprise.`,
   advisorTitle: () => "Conseiller",
+  plannerBusy: () => "La conversation du planificateur est restée occupée trop longtemps pour prendre cette demande.",
+  switchNotFound: () => "Conversation introuvable pour changer de façon de travailler : rouvre-la et réessaie.",
+  advisorBusy: () => "Ton conseiller répond encore à une question précédente : redemande dans un instant, ou continue.",
   sidekickTitle: () => "Second",
   noSidekick: () => "Aucun second n'est choisi pour cette conversation : choisis-en un dans le dialogue Workflow, ou fais la tâche toi-même.",
   delegated: () => "Confié : ton second y travaille. Son rapport arrivera en message ; continue en attendant, sans toucher aux fichiers que tu lui as confiés.",

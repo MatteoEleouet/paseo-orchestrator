@@ -95,6 +95,21 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
             value={values.review}
             onValueChange={(review) => save({ ...values, review })}
           />
+          <SettingsSelect
+            label={t("workflow.reviewBy")}
+            value={values.reviewBy}
+            options={[
+              { label: t("workflow.reviewByReviewer"), value: "reviewer" },
+              { label: t("workflow.reviewByPlanner"), value: "planner" },
+            ]}
+            onValueChange={(reviewBy) => save({ ...values, reviewBy: reviewBy === "planner" ? "planner" : "reviewer" })}
+          />
+          <SettingsSwitch
+            label={t("workflow.escalate")}
+            hint={t("workflow.escalateHint")}
+            value={values.escalate}
+            onValueChange={(escalate) => save({ ...values, escalate })}
+          />
           <SettingsSwitch
             label={t("settings.planReview")}
             hint={t("settings.planReviewHint")}
@@ -106,6 +121,12 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
             hint={t("settings.finalReviewHint")}
             value={values.finalReview}
             onValueChange={(finalReview) => save({ ...values, finalReview })}
+          />
+          <SettingsSwitch
+            label={t("settings.companionReview")}
+            hint={t("settings.companionReviewHint")}
+            value={values.companionReview}
+            onValueChange={(companionReview) => save({ ...values, companionReview })}
           />
           <SettingsSwitch
             label={t("settings.autoStart")}
@@ -145,11 +166,11 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
 
       <SettingsSection title={t("settings.instructions")} info={t("settings.instructionsInfo")}>
         <View style={{ gap: 12 }}>
-          {(["planner", "implementer", "reviewer"] as const).map((role) => (
+          {(["planner", "implementer", "reviewer", "lead", "sidekick", "executor", "advisor"] as const).map((role) => (
             <InstructionsField
               key={role}
               theme={theme}
-              label={t(`role.${role}`)}
+              label={role === "planner" || role === "implementer" || role === "reviewer" ? t(`role.${role}`) : t(`workflow.${role}`)}
               placeholder={t(`workflow.instructionsPlaceholder.${role}`)}
               value={values.instructions[role] ?? ""}
               onSave={(text) => save({ ...values, instructions: { ...values.instructions, [role]: text.trim() || undefined } })}

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parsePlan, taskAcceptance } from "../shared/plan";
 import { canRetry, canShip, RunSchema, type RunStatus, type TaskState, type TaskStatus } from "../shared/run";
-import { FULL_ACCESS, fullAccessMode, isDangerousMode, modeForNewModel, pickMode, type ModeInfo } from "../shared/provider";
+import { askingModeOf, FULL_ACCESS, fullAccessMode, isDangerousMode, modeForNewModel, pickMode, type ModeInfo } from "../shared/provider";
+import { githubRepoOf } from "./forge";
 import {
   composerTeamOf,
   LEGACY_PROFILES,
@@ -18,6 +19,7 @@ import {
   patternOf,
   DEFAULT_WORKFLOW,
   holdsPreset,
+  LEAD_WORKFLOW,
   presetFrom,
   presetIdFor,
   sameLabel,
@@ -27,7 +29,7 @@ import {
 import { addUsage, cachedShare, compactCount, turnUsage } from "../shared/usage";
 import { isBlocking, parseVerdict } from "../shared/verdict";
 import { agentConfig, type PaseoApi } from "./agents";
-import { implementerPrompt, planReviewPrompt, planRevisionPrompt, reviewerPrompt, reviewFollowUpPrompt } from "./prompts";
+import { implementerPrompt, plannerReviewPrompt, planReviewPrompt, planRevisionPrompt, reviewerPrompt, reviewFollowUpPrompt } from "./prompts";
 import { prepareRoles, selectRoles } from "./roles";
 import { pullRequestBody } from "./engine";
 import { blockedTasks, readyTasks, retryTasks } from "./schedule";
@@ -184,6 +186,32 @@ describe("stored runs", () => {
     const stored = RunSchema.shape.workflow.parse({ autoStart: false, parallel: 3, fixRounds: 2, freshReviewer: false, delivery: "manual" });
     assert.equal(stored?.planReview, false);
     assert.equal(stored?.finalReview, false);
+  });
+});
+
+describe("hardening", () => {
+  it("gives a read role without a read-only mode only a mode that asks before acting", () => {
+    const vibe = [
+      { id: "default", label: "Default" },
+      { id: "smart-approve", label: "Smart approve" },
+      { id: "auto-approve", label: "Auto approve", colorTier: "dangerous" },
+    ];
+    assert.equal(askingModeOf(vibe), "default");
+    assert.equal(askingModeOf([{ id: "auto", label: "Auto" }, { id: "yolo", label: "YOLO", colorTier: "dangerous" }]), undefined);
+  });
+
+  it("reads the GitHub repository a remote points to, whatever its form", () => {
+    assert.equal(githubRepoOf("git@github.com:me/plugin.git"), "me/plugin");
+    assert.equal(githubRepoOf("https://github.com/me/plugin"), "me/plugin");
+    assert.equal(githubRepoOf("https://gitlab.com/me/plugin.git"), null);
+  });
+
+  it("lets a run whose final review stopped run it again, and only that one", () => {
+    const tasks = [{ id: "a", title: "a", status: "done" as const, round: 0, waitingPermission: false }];
+    const card = { status: "cancelled" as const, tasks, integrationBranch: "orchestrator/x" };
+    assert.ok(canRetry({ ...card, checks: { final: "running" } }));
+    assert.ok(!canRetry({ ...card, checks: { final: "fixed" } }));
+    assert.ok(!canRetry({ ...card, checks: {} }));
   });
 });
 
@@ -368,12 +396,12 @@ describe("withRepoConfig", () => {
 describe("workflowOf", () => {
   it("takes the settings' options, a repository's on top, and a conversation's last", () => {
     const host = hostSettings({ parallel: 4, delivery: "pull_request" });
-    assert.deepEqual(workflowOf(host), { pattern: "delegate", autoStart: false, parallel: 4, fixRounds: 2, freshReviewer: false, delivery: "pull_request", review: true, planReview: false, finalReview: false, instructions: {} });
+    assert.deepEqual(workflowOf(host), { pattern: "lead", autoStart: true, parallel: 4, fixRounds: 2, freshReviewer: false, delivery: "pull_request", review: true, planReview: false, finalReview: false, escalate: true, reviewBy: "planner", companionReview: false, instructions: {} });
     const repo = withRepoConfig(host, RepoConfigSchema.parse({ fixRounds: 1, freshReviewer: true }));
-    assert.deepEqual(workflowOf(repo), { pattern: "delegate", autoStart: false, parallel: 4, fixRounds: 1, freshReviewer: true, delivery: "pull_request", review: true, planReview: false, finalReview: false, instructions: {} });
+    assert.deepEqual(workflowOf(repo), { pattern: "lead", autoStart: true, parallel: 4, fixRounds: 1, freshReviewer: true, delivery: "pull_request", review: true, planReview: false, finalReview: false, escalate: true, reviewBy: "planner", companionReview: false, instructions: {} });
     const team = composerTeamOf({ "orchestrator.team": { workflow: { fixRounds: 0, autoStart: true, delivery: "merge" } } });
     assert.deepEqual(workflowOf(repo, team?.workflow), {
-      pattern: "delegate",
+      pattern: "lead",
       autoStart: true,
       parallel: 4,
       fixRounds: 0,
@@ -382,12 +410,15 @@ describe("workflowOf", () => {
       review: true,
       planReview: false,
       finalReview: false,
+      escalate: true,
+      reviewBy: "planner",
+      companionReview: false,
       instructions: {},
     });
   });
 
   it("never lets a repository start a plan alone, push or merge", () => {
-    const repo = withRepoConfig(hostSettings(), RepoConfigSchema.parse({ autoStart: true, delivery: "merge" }));
+    const repo = withRepoConfig(hostSettings({ autoStart: false }), RepoConfigSchema.parse({ autoStart: true, delivery: "merge" }));
     assert.equal(workflowOf(repo).autoStart, false);
     assert.equal(workflowOf(repo).delivery, "manual");
   });
@@ -422,7 +453,7 @@ describe("named workflows", () => {
     // Key order does not count, and the default workflow leaves the planner free.
     assert.ok(holdsPreset(preset, { ...team, workflow: { delivery: "pull_request", parallel: 2 } }, planner));
     const reset = applyPreset(team, DEFAULT_WORKFLOW);
-    assert.deepEqual([reset.implementer, reset.reviewer, reset.workflow], [null, null, {}]);
+    assert.deepEqual([reset.implementer, reset.reviewer, reset.workflow], [null, null, { pattern: "delegate" }]);
     assert.ok(holdsPreset(DEFAULT_WORKFLOW, reset, { provider: null, model: null, thinking: null }));
   });
 
@@ -475,10 +506,20 @@ describe("careful workflow", () => {
     assert.ok(!planRevisionPrompt([finding], false).includes("propose_plan"));
   });
 
-  it("keeps the careful workflow's id for itself", () => {
-    assert.equal(presetIdFor("careful", new Set()), "careful-2");
-    assert.equal(presetIdFor("Express", new Set()), "express-2");
-    assert.equal(presetIdFor("One at a time", new Set()), "one-at-a-time-2");
+  it("asks the planner to review a task as its architect, with what it asked before and the task's criteria", () => {
+    const own = { ...task("a"), acceptance: ["ValueError levée"] };
+    const plan = { goal: "but", decisions: [], tasks: [own, task("b")], acceptance: [], outOfScope: [] };
+    const finding = { severity: "blocking" as const, location: "a.py:3", problem: "pas de test", fix: "ajouter le test" };
+    const prompt = plannerReviewPrompt(plan, own, "stat", "+x", [finding], "test ajouté");
+    assert.ok(prompt.includes("- ValueError levée"));
+    assert.ok(prompt.includes("pas de test"));
+    assert.ok(prompt.includes("```text\ntest ajouté\n```"));
+    assert.ok(prompt.includes("do not call propose_plan"));
+  });
+
+  it("keeps the built-in workflows' ids for themselves", () => {
+    assert.equal(presetIdFor("Lead", new Set()), "lead-2");
+    assert.equal(presetIdFor("Advisor", new Set()), "advisor-2");
   });
 });
 
@@ -576,7 +617,30 @@ describe("migrateSettings", () => {
 
   it("leaves settings of the current version alone", () => {
     const saved = { profiles: [] };
-    assert.equal(migrateSettings(saved, 3), saved);
+    assert.equal(migrateSettings(saved, 5), saved);
+  });
+
+  it("moves settings left on the old defaults to the Devin Fusion ones, and keeps a real choice", () => {
+    const migrated = migrateSettings({ pattern: "delegate", autoStart: false, escalate: false, reviewBy: "reviewer", parallel: 5 }, 3) as Record<string, unknown>;
+    assert.deepEqual(
+      [migrated.pattern, migrated.autoStart, migrated.escalate, migrated.reviewBy, migrated.parallel],
+      ["lead", true, true, "planner", 5],
+    );
+    assert.equal((migrateSettings({ pattern: "advisor" }, 3) as Record<string, unknown>).pattern, "advisor");
+  });
+
+  it("gives a workflow saved before ways of working existed the one there was then", () => {
+    const migrated = migrateSettings({ workflows: [{ id: "x", label: "X", workflow: { parallel: 1 } }, { id: "y", label: "Y", workflow: { pattern: "advisor" } }] }, 4) as {
+      workflows: { workflow: Record<string, unknown> }[];
+    };
+    assert.deepEqual(migrated.workflows.map((preset) => preset.workflow.pattern), ["delegate", "advisor"]);
+  });
+
+  it("reads a workflow switched off and on again, or set to its default, as unchanged", () => {
+    const defaults = workflowOf(hostSettings());
+    const team = composerTeamOf({ "orchestrator.team": { workflow: { autoStart: defaults.autoStart, pattern: "lead" } } })!;
+    assert.ok(holdsPreset(LEAD_WORKFLOW, { ...team, preset: "lead" }, null, defaults));
+    assert.ok(!holdsPreset(LEAD_WORKFLOW, { ...team, workflow: { ...team.workflow, parallel: 9 } }, null, defaults));
   });
 
   it("keeps the profiles and team older settings relied on, now that new installs get none", () => {

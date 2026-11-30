@@ -58,14 +58,6 @@ export function builtInWorkflowText(t: Translate, id: string): { name: string; h
       return { name: t("workflow.leadName"), hint: t("workflow.leadPatternHint") };
     case "advisor":
       return { name: t("workflow.advisorName"), hint: t("workflow.advisorPatternHint") };
-    case "careful":
-      return { name: t("workflow.carefulName"), hint: t("workflow.carefulHint") };
-    case "autonomous":
-      return { name: t("workflow.autonomousName"), hint: t("workflow.autonomousHint") };
-    case "express":
-      return { name: t("workflow.expressName"), hint: t("workflow.expressHint") };
-    case "one-at-a-time":
-      return { name: t("workflow.oneAtATimeName"), hint: t("workflow.oneAtATimeHint") };
     default:
       return undefined;
   }
@@ -96,8 +88,10 @@ export function deliveryHint(t: Translate, delivery: Delivery): string {
 
 /** The workflow at a glance, as the composer's button reads: "Plan → Code → Review → PR". */
 export function workflowSteps(t: Translate, workflow: Workflow): string {
-  if (workflow.pattern === "advisor") return t("workflow.stepAdvisor");
-  if (workflow.pattern === "lead") return t("workflow.stepLead");
+  // The other ways of working read as their name, with their review when it is on.
+  const reviewed = workflow.companionReview ? ` + ${t("workflow.withReview")}` : "";
+  if (workflow.pattern === "advisor") return t("workflow.stepAdvisor") + reviewed;
+  if (workflow.pattern === "lead") return t("workflow.stepLead") + reviewed;
   const steps = [
     t(workflow.autoStart ? "workflow.stepPlanDirect" : "workflow.stepPlan"),
     ...(workflow.planReview ? [t("workflow.stepPlanReview")] : []),
@@ -116,10 +110,12 @@ export function workflowChips(t: Translate, workflow: Workflow): Record<"planner
   const fixes = workflow.fixRounds === 0 ? t("workflow.chipNoFix") : t("workflow.chipFixRounds", { count: workflow.fixRounds });
   return {
     planner: [t(workflow.autoStart ? "workflow.chipPlanDirect" : "workflow.chipPlanApproval"), ...(workflow.planReview ? [t("workflow.chipPlanReviewed")] : [])].join(" · "),
-    implementer: t("workflow.chipParallel", { count: workflow.parallel }),
-    reviewer: workflow.review
-      ? `${t(workflow.freshReviewer ? "workflow.chipFreshReviewer" : "workflow.chipSameReviewer")} · ${fixes}`
-      : t("workflow.chipNoReview"),
+    implementer: [t("workflow.chipParallel", { count: workflow.parallel }), ...(workflow.escalate ? [t("workflow.chipEscalate")] : [])].join(" · "),
+    reviewer: !workflow.review
+      ? t("workflow.chipNoReview")
+      : workflow.reviewBy === "planner"
+        ? `${t("workflow.chipPlannerReviews")} · ${fixes}`
+        : `${t(workflow.freshReviewer ? "workflow.chipFreshReviewer" : "workflow.chipSameReviewer")} · ${fixes}`,
     delivery: [...(workflow.finalReview ? [t("workflow.chipFinalReview")] : []), t(DELIVERY_TEXT[workflow.delivery].chip)].join(" · "),
   };
 }

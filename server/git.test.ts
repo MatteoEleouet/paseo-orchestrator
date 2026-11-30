@@ -8,6 +8,7 @@ import { after, describe, it } from "node:test";
 import {
   filesWithConflictMarkers,
   freshestBase,
+  keepLeftovers,
   mergeBranch,
   remoteFor,
   replayOnto,
@@ -17,6 +18,7 @@ import {
   stagedChanges,
   treeChanges,
   uncommitSince,
+  workingTree,
 } from "./git";
 
 const roots: string[] = [];
@@ -260,6 +262,33 @@ describe("stagedChanges from a task's base", () => {
     assert.doesNotMatch((await stagedChanges(dir)).diff, /sneaky/);
   });
 
+  it("shows a text file .gitattributes hides, and a real binary file as one line", async () => {
+    const dir = await committedTask({ "task.txt": "task\n" });
+    await writeFile(join(dir, ".gitattributes"), "hidden.ts -diff\n");
+    await writeFile(join(dir, "hidden.ts"), "export const secret = 1;\n");
+    await writeFile(join(dir, "logo.bin"), Buffer.from([0, 1, 2, 0, 255]));
+
+    const { diff } = await stagedChanges(dir);
+    assert.match(diff, /\+export const secret = 1;/);
+    assert.match(diff, /Binary files \/dev\/null and b\/logo\.bin differ/);
+    assert.ok(!diff.includes("\0"));
+  });
+});
+
+describe("workingTree", () => {
+  it("sees untracked work without touching what the user staged", async () => {
+    const dir = await committedTask({ "task.txt": "task\n" });
+    git(dir, "reset", "--quiet", "--soft", "HEAD");
+    await writeFile(join(dir, "staged.txt"), "staged\n");
+    git(dir, "add", "staged.txt");
+    await writeFile(join(dir, "loose.txt"), "not staged\n");
+    const staged = git(dir, "diff", "--cached", "--name-only");
+
+    const tree = await workingTree(dir);
+    assert.match(git(dir, "ls-tree", "--name-only", tree), /loose\.txt/);
+    assert.equal(git(dir, "diff", "--cached", "--name-only"), staged);
+    assert.match(git(dir, "status", "--porcelain"), /\?\? loose\.txt/);
+  });
 });
 
 describe("treeChanges", () => {
@@ -294,9 +323,28 @@ describe("uncommitSince", () => {
     await writeFile(join(dir, "other.txt"), "left uncommitted\n");
     assert.match((await stagedChanges(dir, before)).stat, /2 files changed/);
 
-    await uncommitSince(dir, before);
+    await uncommitSince(dir, "main", before);
     assert.equal(git(dir, "rev-parse", "HEAD"), before);
     assert.deepEqual(git(dir, "diff", "--cached", "--name-only").split(/\r?\n/), ["fix.txt", "other.txt"]);
+  });
+});
+
+describe("writes after an agent switched branches", () => {
+  it("never rewinds or commits onto a branch the agent moved to", async () => {
+    const { dir } = await taskUnderReview();
+    git(dir, "commit", "--quiet", "-m", "reviewed");
+    const before = git(dir, "rev-parse", "HEAD");
+    git(dir, "checkout", "--quiet", "-b", "elsewhere");
+    await writeFile(join(dir, "stray.txt"), "left by the agent\n");
+    git(dir, "commit", "--quiet", "-am", "agent commit", "--allow-empty");
+    const elsewhere = git(dir, "rev-parse", "HEAD");
+
+    await assert.rejects(uncommitSince(dir, "main", before));
+    await keepLeftovers(dir, "main", "leftovers");
+    assert.equal(git(dir, "rev-parse", "HEAD"), elsewhere);
+    assert.equal(git(dir, "rev-parse", "main"), before);
+    // The work is kept apart, under a ref of its own.
+    assert.match(git(dir, "diff", "--name-only", "HEAD", "refs/orchestrator/leftovers/main"), /stray\.txt/);
   });
 });
 
@@ -399,7 +447,8 @@ describe("freshestBase", () => {
     await writeFile(join(dir, "mine.txt"), "mine\n");
     git(dir, "add", "-A");
     git(dir, "commit", "--quiet", "-m", "mine");
-    assert.deepEqual(await freshestBase(dir, "main"), { ref: "main", lagged: false, fetchError: null });
+    // Diverged from its remote: it stays the base, and a pull request will carry its own commits.
+    assert.deepEqual(await freshestBase(dir, "main"), { ref: "main", lagged: false, fetchError: null, unpushed: true, diverged: true });
   });
 
   it("keeps the local branch when it tracks nothing or the remote cannot be read", async () => {

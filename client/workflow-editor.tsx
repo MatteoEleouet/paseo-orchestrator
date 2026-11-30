@@ -188,9 +188,8 @@ export function OptionRow({
         {children}
       </View>
       {hint ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{hint}</Text> : null}
-      {isDefault ? (
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>{t("workflow.isDefault")}</Text>
-      ) : (
+      {/* Quiet while it follows the settings; once changed, a link brings the settings' value back. */}
+      {isDefault ? null : (
         <Pressable accessibilityRole="button" onPress={onReset} style={{ alignSelf: "flex-start" }}>
           <Text style={{ color: theme.colors.accent, fontSize: 11, fontWeight: "600" }}>{t("workflow.reset")}</Text>
         </Pressable>

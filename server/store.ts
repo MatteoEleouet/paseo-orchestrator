@@ -17,6 +17,7 @@ export class RunStore {
   private readonly listeners = new Set<Listener>();
   /** Parallel tasks save the same run; writes are chained so two never race on the same file. */
   private readonly writes = new KeyedQueue();
+  private readonly interrupted = new Set<string>();
 
   /** Reads a repository's history once. Runs a stopped plugin left active become interrupted. */
   load(gitDir: string): Promise<void> {
@@ -30,6 +31,16 @@ export class RunStore {
       this.loaded.set(gitDir, loading);
     }
     return loading;
+  }
+
+  /**
+   * Runs found interrupted at load, handed once to the engine, which saves them: their file and their card in the
+   * conversation then say so, instead of a card left showing a run in progress forever.
+   */
+  takeInterrupted(): Run[] {
+    const runs = [...this.interrupted].flatMap((id) => this.runs.get(id) ?? []);
+    this.interrupted.clear();
+    return runs;
   }
 
   /** Every run loaded so far, newest first. */
@@ -72,7 +83,10 @@ export class RunStore {
     for (const file of files.filter((name) => name.endsWith(".json"))) {
       const run = await readRunFile(join(dir, file));
       if (!run || this.runs.has(run.id)) continue;
-      if (!TERMINAL_RUN_STATUSES.includes(run.status) && run.status !== "plan_ready") markInterrupted(run);
+      if (!TERMINAL_RUN_STATUSES.includes(run.status) && run.status !== "plan_ready") {
+        markInterrupted(run);
+        this.interrupted.add(run.id);
+      }
       this.runs.set(run.id, run);
     }
   }

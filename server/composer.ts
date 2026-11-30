@@ -3,7 +3,9 @@ import { errorMessage } from "../shared/format";
 import { jsonCandidates } from "../shared/json";
 import { parsePlan, PlanSchema } from "../shared/plan";
 import { z } from "zod";
-import { composerTeamOf, PATTERN_KEY, patternOf } from "../shared/settings";
+import { isReadOnlyMode, pickMode } from "../shared/provider";
+import { switchPattern } from "../shared/run";
+import { composerTeamOf, CREATED_PATTERN_KEY, PATTERN_KEY, PatternSchema, patternOf, SWITCH_KEY } from "../shared/settings";
 import { ADVISOR_KEY, SIDEKICK_KEY, turnOutput, WORKER_KEY, type PaseoApi } from "./agents";
 import type { Engine } from "./engine";
 import {
@@ -22,7 +24,7 @@ import {
   PROPOSE_PLAN_TOOL,
 } from "./prompts";
 import { readOnlyModeOf } from "./roles";
-import { inLocale, messageIn } from "./text";
+import { inLocale, messageIn, UserError } from "./text";
 
 /**
  * A conversation whose composer model works itself, with an advisor or a sidekick, instead of planning for a
@@ -30,6 +32,37 @@ import { inLocale, messageIn } from "./text";
  */
 function advises(metadata: Readonly<Record<string, unknown>> | null | undefined): boolean {
   return patternOf(metadata) !== "delegate";
+}
+
+/** Tools that change files, which a planner is refused whatever its mode. */
+const WRITING_TOOL =
+  /^(write|edit|multiedit|multi_edit|notebookedit|notebook_edit|str_replace|str_replace_editor|apply_patch|apply_diff|patch|create_file|write_file|edit_file|delete_file)$/i;
+const PLANNER_WRITE_DENIAL = "You are the planner: you do not modify files. Put this change in the plan instead.";
+
+/** Opens the instructions of a conversation switched to another way of working. */
+const SWITCHED_PREFACE =
+  "The user switched this conversation to another way of working. The orchestrator instructions below replace " +
+  "any earlier ones in this prompt about planning, delegating or asking an advisor; follow only these.\n\n";
+
+/** How many pages of active agents a switch looks through for the one the composer marked. */
+const SWITCH_PAGES = 5;
+
+/** The active agent the composer marked with `nonce`, or null; it was just updated, so it is near the top. */
+async function agentMarked(paseo: PaseoApi, nonce: string) {
+  let cursor: string | undefined;
+  for (let page = 0; page < SWITCH_PAGES; page += 1) {
+    const result = await paseo.agents.list({
+      scope: "active",
+      includeBackground: false,
+      sort: [{ key: "updated_at", direction: "desc" }],
+      page: { limit: 200, ...(cursor ? { cursor } : {}) },
+    });
+    const found = result.entries.find((entry) => entry.agent.metadata?.[SWITCH_KEY] === nonce);
+    if (found) return found.agent;
+    if (!result.pageInfo.hasMore || !result.pageInfo.nextCursor) return null;
+    cursor = result.pageInfo.nextCursor;
+  }
+  return null;
 }
 
 /** Set once the orchestrator reminded a planner of its role, so it never repeats it. */
@@ -93,13 +126,22 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
   server.addHook("agent.create.before", async ({ request }, { paseo }) => {
     const team = composerTeamOf(request.metadata);
     if (!team) return request;
-    // The pattern is set for good here, with the instructions and the mode that go with it.
-    const metadata = { ...request.metadata, [PATTERN_KEY]: team.workflow.pattern ?? "delegate" };
-    if (team.workflow.pattern === "advisor" || team.workflow.pattern === "lead") {
-      // The executor or the lead works in the mode the user picked; it only learns about its helper.
-      const instructions = team.workflow.pattern === "lead" ? LEAD_INSTRUCTIONS : EXECUTOR_INSTRUCTIONS;
+    // The pattern is set for good here, with the instructions and the mode that go with it: the conversation's,
+    // else the settings'.
+    const pattern = team.workflow.pattern ?? (await engine.defaultPattern().catch(() => "delegate" as const));
+    const metadata = { ...request.metadata, [PATTERN_KEY]: pattern };
+    if (pattern === "advisor" || pattern === "lead") {
+      // The executor or the lead works in the mode the user picked; it only learns about its helper. A read-only
+      // mode left by the toggle would keep it from working: it gets its previous mode, or a writing one.
+      const own = await engine.roleInstructions(team, pattern === "lead" ? "lead" : "executor").catch(() => undefined);
+      const instructions = (pattern === "lead" ? LEAD_INSTRUCTIONS : EXECUTOR_INSTRUCTIONS) + userInstructions(own);
       const systemPrompt = [request.config.systemPrompt, instructions].filter(Boolean).join("\n\n");
-      return { ...request, metadata, config: { ...request.config, systemPrompt } };
+      const modes = (await paseo.providers.listModes(request.config.provider).catch(() => ({ modes: [] }))).modes ?? [];
+      const current = modes.find((mode) => mode.id === request.config.modeId);
+      const previous = modes.some((mode) => mode.id === team.previousMode) ? team.previousMode : null;
+      const modeId =
+        current && isReadOnlyMode(current) ? (previous ?? pickMode(modes, "write") ?? request.config.modeId) : request.config.modeId;
+      return { ...request, metadata, config: { ...request.config, modeId, systemPrompt } };
     }
     const modeId = await inLocale(team.locale, () => readOnlyModeOf(paseo, request.config.provider));
     const planner = userInstructions(await engine.plannerInstructions(team).catch(() => undefined));
@@ -138,20 +180,71 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     }
   });
 
+  // A planner never writes, whatever mode it ended up in: Paseo asks the plugin before the user, and a request to
+  // change files is refused at once. Commands that only read still reach the user.
+  server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
+    if (!composerTeamOf(agent.metadata) || patternOf(agent.metadata) !== "delegate") return;
+    // Paseo's own reading of the request first, then the tool's own name, never its title: a read such as
+    // `grep createUser` must not read as a write.
+    if (request.kind !== "tool") return;
+    const detail = (request as { detail?: { type?: unknown } }).detail?.type;
+    const name = request.name.split(/[.:/]|__/).at(-1) ?? "";
+    if (detail !== "edit" && detail !== "write" && !WRITING_TOOL.test(name)) return;
+    await paseo.agents
+      .ref(agent.id)
+      .respondToPermission({ requestId: request.id, response: { behavior: "deny", message: PLANNER_WRITE_DENIAL } })
+      .catch((error: unknown) => console.error("Orchestrator: refusing a planner's write failed", errorMessage(error)));
+  });
+
   server.addHook("agent.open.before", async ({ request }) => {
     const team = composerTeamOf(request.metadata);
     if (!team) return undefined;
     const pattern = patternOf(request.metadata);
     const tool = pattern === "advisor" ? askAdvisor : pattern === "lead" ? delegateTask : proposePlan;
-    return { ...request, tools: [...request.tools, tool] };
+    // A conversation switched to another way of working: its saved system prompt holds the first one's
+    // instructions, so the new ones come with each open and say they replace them.
+    const created = PatternSchema.safeParse(request.metadata[CREATED_PATTERN_KEY]).data;
+    if (!created || created === pattern) return { ...request, tools: [...request.tools, tool] };
+    const role = pattern === "advisor" ? "executor" : pattern === "lead" ? "lead" : "planner";
+    const standing = pattern === "advisor" ? EXECUTOR_INSTRUCTIONS : pattern === "lead" ? LEAD_INSTRUCTIONS : ORCHESTRATOR_INSTRUCTIONS;
+    const instructions = standing + userInstructions(await engine.roleInstructions(team, role).catch(() => undefined));
+    const appendSystemPrompt = [...(request.appendSystemPrompt ?? []), SWITCHED_PREFACE + instructions];
+    return { ...request, tools: [...request.tools, tool], appendSystemPrompt };
   });
+
+  // A switch to another way of working: the composer marked its agent, which is found by that mark, given its new
+  // pattern and reloaded, so it opens again with that pattern's tools and instructions.
+  server.handle(switchPattern, ({ nonce, pattern, locale }, { paseo }) =>
+    inLocale(locale, async () => {
+      const agent = await agentMarked(paseo, nonce);
+      if (!agent) throw new UserError((t) => t.switchNotFound());
+      const handle = paseo.agents.ref(agent.id);
+      const created = PatternSchema.safeParse(agent.metadata?.[CREATED_PATTERN_KEY]).data ?? patternOf(agent.metadata);
+      await handle.setMetadata({ [PATTERN_KEY]: pattern, [CREATED_PATTERN_KEY]: created, [SWITCH_KEY]: null });
+      await handle.reload();
+      return { agentId: agent.id };
+    }),
+  );
 
   server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
     const team = composerTeamOf(agent.metadata);
-    // An executor of the advisor pattern hands no plan over: nothing to catch or to remind.
-    if (outcome.kind !== "completed" || !team || advises(agent.metadata)) return;
+    if (outcome.kind !== "completed" || !team) return;
+    // An executor hands no plan over: its turn may only be reviewed, beside the conversation.
+    if (patternOf(agent.metadata) === "advisor") {
+      const said = await turnOutput(paseo.agents.ref(agent.id), turnId).catch(() => ({ text: "", tools: [] }));
+      void engine
+        .reviewExecutorTurn(paseo, agent.id, said.text)
+        .catch((error: unknown) => console.error("Orchestrator: reviewing an executor's turn failed", errorMessage(error)));
+      return;
+    }
+    // A lead hands no plan over either: nothing to catch or to remind.
+    if (advises(agent.metadata)) return;
     const handle = paseo.agents.ref(agent.id);
     const output = await turnOutput(handle, turnId);
+    // An empty answer means a newer turn already started: nothing to read, and nothing to send into it.
+    if (output.text.trim() === "" && output.tools.length === 0) return;
+    // The orchestrator speaks only to an idle conversation: a message sent now would cut the user's new turn off.
+    const idle = async () => (await handle.refresh().then(() => handle.current()?.status, () => undefined)) === "idle";
     if (output.tools.some((name) => name.endsWith(PROPOSE_PLAN_TOOL))) {
       corrected.delete(agent.id);
       return;
@@ -160,10 +253,19 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     if (jsonCandidates(output.text).length > 0 && PLAN_JSON.test(output.text)) {
       const parsed = parsePlan(output.text);
       if (parsed.ok) {
-        corrected.delete(agent.id);
         const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
-        await inLocale(locale, () => engine.proposePlan(agent.id, parsed.value, paseo));
-      } else if (!corrected.has(agent.id)) {
+        // A plan found in a json block may be a draft the planner was only showing: it waits for the user.
+        try {
+          await inLocale(locale, () => engine.proposePlan(agent.id, parsed.value, paseo, false));
+          corrected.delete(agent.id);
+        } catch (error) {
+          // Thrown in a hook, nobody would read it: the planner hears why, once, when it is free.
+          if (!corrected.has(agent.id) && (await idle())) {
+            corrected.add(agent.id);
+            await handle.send(jsonCorrectionPrompt(errorMessage(error)));
+          }
+        }
+      } else if (!corrected.has(agent.id) && (await idle())) {
         corrected.add(agent.id);
         await handle.send(jsonCorrectionPrompt(parsed.error));
       }
@@ -174,6 +276,7 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     // was working on something, and a reminder would only interrupt it.
     if (output.text.trim().endsWith("?") || output.tools.length > 0) return;
     if (agent.metadata[REMINDED_KEY] === true || (await engine.hasPlanFrom(paseo, agent.id, agent.workspaceId))) return;
+    if (!(await idle())) return;
     await handle.setMetadata({ [REMINDED_KEY]: true });
     await handle.send(ORCHESTRATOR_REMINDER);
   });

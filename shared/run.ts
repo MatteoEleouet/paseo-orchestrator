@@ -2,7 +2,7 @@ import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 import { LocaleSchema } from "./locale";
 import { PlanSchema } from "./plan";
-import { PerRoleSchema, ProfileSchema, RoleChoiceSchema, RoleProfileSchema, WorkflowSchema, type Profile } from "./settings";
+import { PatternSchema, PerRoleSchema, ProfileSchema, RoleChoiceSchema, RoleProfileSchema, WorkflowSchema, type Profile } from "./settings";
 import { RunUsageSchema } from "./usage";
 import { FindingSchema, VerdictSchema } from "./verdict";
 
@@ -68,10 +68,13 @@ export type Check = z.infer<typeof CheckSchema>;
 /** A run's workflow as stored: runs saved before an option existed read it as off. */
 const StoredWorkflowSchema = WorkflowSchema.extend({
   pattern: WorkflowSchema.shape.pattern.default("delegate"),
+  escalate: z.boolean().default(false),
+  reviewBy: z.enum(["reviewer", "planner"]).default("reviewer"),
   instructions: WorkflowSchema.shape.instructions.default({}),
   review: z.boolean().default(true),
   planReview: z.boolean().default(false),
   finalReview: z.boolean().default(false),
+  companionReview: z.boolean().default(false),
 });
 
 export const RunSchema = z.object({
@@ -105,10 +108,14 @@ export const RunSchema = z.object({
       directory: z.string(),
       /** The commit the branch started from: the final review judges everything after it. */
       base: z.string().optional(),
+      /** The commit the run finished on, every task and the final review included: what delivery may ship. */
+      reviewedTip: z.string().optional(),
     })
     .nullable(),
   /** The plan's review before any code, when the workflow asks for it. */
   planReview: CheckSchema.nullable().default(null),
+  /** A commit hook rewrote reviewed work: only a final review that read the whole change lets it ship on its own. */
+  hookRewrote: z.boolean().optional(),
   /** The whole change's review once every task merged, when the workflow asks for it. */
   finalReview: CheckSchema.nullable().default(null),
   tasks: z.array(TaskStateSchema),
@@ -150,8 +157,14 @@ export function stopUnfinishedTasks(run: Run): void {
  * A stopped run whose implementation began can try its unfinished tasks again. A plan cancelled before
  * it started has nothing to retry: it is approved, not retried.
  */
-export function canRetry(run: Pick<RunCard, "status" | "tasks" | "integrationBranch">): boolean {
-  if (run.tasks.length === 0 || run.tasks.every((task) => task.status === "done")) return false;
+export function canRetry(run: Pick<RunCard, "status" | "tasks" | "integrationBranch" | "checks">): boolean {
+  if (run.tasks.length === 0) return false;
+  // Every task merged, but the final review stopped before it cleared the change: it can run again.
+  if (run.tasks.every((task) => task.status === "done")) {
+    const final = run.checks?.final;
+    const stopped = run.status === "failed" || run.status === "cancelled" || run.status === "interrupted";
+    return stopped && run.integrationBranch !== null && final !== undefined && final !== "passed" && final !== "fixed";
+  }
   // A cancelled run whose agents are still stopping has tasks in progress: it is not stopped yet.
   if (run.tasks.some((task) => IN_PROGRESS.includes(task.status))) return false;
   if (run.status === "failed" || run.status === "interrupted") return true;
@@ -250,6 +263,17 @@ export const syncComposerTeam = defineRpc({
   name: "orchestrator.team.sync",
   input: z.object({ agentId: z.string(), locale: LocaleSchema.default("en") }),
   output: z.object({ runId: z.string().nullable() }),
+});
+
+/**
+ * Switches a started conversation to another way of working. The composer knows no agent id: it marks its agent
+ * with `nonce` in metadata first, and the daemon finds it by that mark, then reloads it with the new pattern's
+ * instructions and tools.
+ */
+export const switchPattern = defineRpc({
+  name: "orchestrator.pattern.switch",
+  input: z.object({ nonce: z.string().min(8), pattern: PatternSchema, locale: LocaleSchema.default("en") }),
+  output: z.object({ agentId: z.string() }),
 });
 
 /** Streams every run of the repository that owns the workspace, newest first. */

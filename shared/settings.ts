@@ -92,7 +92,16 @@ export const MAX_FIX_ROUNDS = 10;
 
 /** The user's own words for each role, added to what the orchestrator tells it. */
 export const RoleInstructionsSchema = z
-  .object({ planner: z.string().max(4_000), implementer: z.string().max(4_000), reviewer: z.string().max(4_000) })
+  .object({
+    planner: z.string().max(4_000),
+    implementer: z.string().max(4_000),
+    reviewer: z.string().max(4_000),
+    /** The other ways of working's roles: the chef and its second, the executor and its advisor. */
+    lead: z.string().max(4_000),
+    sidekick: z.string().max(4_000),
+    executor: z.string().max(4_000),
+    advisor: z.string().max(4_000),
+  })
   .partial();
 export type RoleInstructions = z.infer<typeof RoleInstructionsSchema>;
 
@@ -130,6 +139,15 @@ export const WorkflowSchema = z.object({
   planReview: z.boolean(),
   /** A reviewer judges the whole change once every task merged, before delivery. More tokens. */
   finalReview: z.boolean(),
+  /** A task still refused after its fixes goes to the planner's model, once, instead of failing. Tokens only then. */
+  escalate: z.boolean(),
+  /** Who reviews each task: a reviewer of its own, or the planner in its conversation (its cache, its intent). */
+  reviewBy: z.enum(["reviewer", "planner"]),
+  /**
+   * The other ways of working, reviewed too: each task the second finishes, or each turn of the executor that
+   * changed files, is read by a reviewer before the chef or the user goes on. More tokens.
+   */
+  companionReview: z.boolean(),
   instructions: RoleInstructionsSchema,
 });
 export type Workflow = z.infer<typeof WorkflowSchema>;
@@ -138,7 +156,21 @@ export type WorkflowOverrides = z.infer<typeof WorkflowOverridesSchema>;
 
 /** The workflow of the settings, with a conversation's own options on top. */
 export function workflowOf(settings: OrchestratorSettings, overrides: WorkflowOverrides = {}): Workflow {
-  const { pattern, autoStart, parallel, fixRounds, freshReviewer, delivery, review, planReview, finalReview, instructions } = settings;
+  const {
+    pattern,
+    autoStart,
+    parallel,
+    fixRounds,
+    freshReviewer,
+    delivery,
+    review,
+    reviewBy,
+    planReview,
+    finalReview,
+    escalate,
+    companionReview,
+    instructions,
+  } = settings;
   // Instructions merge per role: a conversation that sets the reviewer's keeps the settings' for the others.
   return {
     pattern,
@@ -150,6 +182,9 @@ export function workflowOf(settings: OrchestratorSettings, overrides: WorkflowOv
     review,
     planReview,
     finalReview,
+    escalate,
+    reviewBy,
+    companionReview,
     ...overrides,
     instructions: { ...instructions, ...overrides.instructions },
   };
@@ -174,7 +209,7 @@ export const WorkflowPresetSchema = z.object({
 });
 export type WorkflowPreset = z.infer<typeof WorkflowPresetSchema>;
 
-/** The workflow every conversation starts on: plan, implement in parallel, review each task, as the settings say. */
+/** Plan and delegate: a JSON plan, the team implements in parallel, each task reviewed. */
 export const DEFAULT_WORKFLOW_ID = "plan-and-delegate";
 export const DEFAULT_WORKFLOW: WorkflowPreset = {
   id: DEFAULT_WORKFLOW_ID,
@@ -184,7 +219,7 @@ export const DEFAULT_WORKFLOW: WorkflowPreset = {
   reviewer: null,
   advisor: null,
   sidekick: null,
-  workflow: {},
+  workflow: { pattern: "delegate" },
 };
 
 /** The planner a composer runs, as a workflow records it. */
@@ -224,12 +259,29 @@ export function presetFrom(team: ComposerTeam, planner: ComposerPlanner, id: str
  * Whether the conversation still holds what a workflow sets, so the dialog can say it was changed since. A
  * workflow that names no planner leaves the composer's model free.
  */
-export function holdsPreset(preset: WorkflowPreset, team: ComposerTeam, planner: ComposerPlanner | null): boolean {
+export function holdsPreset(
+  preset: WorkflowPreset,
+  team: ComposerTeam,
+  planner: ComposerPlanner | null,
+  defaults?: Workflow,
+): boolean {
   const same = (a: unknown, b: unknown) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
   if (!same(preset.implementer, team.implementer) || !same(preset.reviewer, team.reviewer)) return false;
   if (preset.advisor && !same(preset.advisor, team.advisor)) return false;
   if (preset.sidekick && !same(preset.sidekick, team.sidekick)) return false;
-  if (!same(preset.workflow, team.workflow)) return false;
+  // What each option ends up being, when the defaults are known: an option set to its default value, or switched
+  // off and on again, is not a change.
+  const effective = (workflow: WorkflowOverrides) =>
+    defaults
+      ? {
+          ...defaults,
+          ...workflow,
+          instructions: Object.fromEntries(
+            Object.entries({ ...defaults.instructions, ...workflow.instructions }).filter(([, text]) => text),
+          ),
+        }
+      : workflow;
+  if (!same(effective(preset.workflow), effective(team.workflow))) return false;
   // Null: a running agent, whose model a workflow does not change.
   if (!preset.planner || !planner) return true;
   const ref = planner.provider && planner.model ? modelRef(planner.provider, planner.model) : null;
@@ -253,23 +305,6 @@ export function sameLabel(a: string, b: string): boolean {
   return a.trim().toLocaleLowerCase() === b.trim().toLocaleLowerCase();
 }
 
-/** The careful workflow: the default one, with the plan reviewed before any code and the whole change after. */
-export const CAREFUL_WORKFLOW: WorkflowPreset = {
-  ...DEFAULT_WORKFLOW,
-  id: "careful",
-  workflow: { planReview: true, finalReview: true },
-};
-
-/** Launch and leave: the plan starts at once, the whole change is reviewed, then a pull request opens. */
-export const AUTONOMOUS_WORKFLOW: WorkflowPreset = {
-  ...DEFAULT_WORKFLOW,
-  id: "autonomous",
-  workflow: { autoStart: true, finalReview: true, delivery: "pull_request" },
-};
-
-/** As fast as it gets: the plan starts at once and tasks merge without review. */
-export const EXPRESS_WORKFLOW: WorkflowPreset = { ...DEFAULT_WORKFLOW, id: "express", workflow: { autoStart: true, review: false } };
-
 /**
  * Executor and advisor: the composer's model does the whole request, and asks a stronger model when it is stuck
  * or before a hard choice. The advisor is picked in the dialog.
@@ -282,19 +317,8 @@ export const ADVISOR_WORKFLOW: WorkflowPreset = { ...DEFAULT_WORKFLOW, id: "advi
  */
 export const LEAD_WORKFLOW: WorkflowPreset = { ...DEFAULT_WORKFLOW, id: "lead", workflow: { pattern: "lead" } };
 
-/** One task at a time, for a repository where parallel work keeps colliding. */
-export const ONE_AT_A_TIME_WORKFLOW: WorkflowPreset = { ...DEFAULT_WORKFLOW, id: "one-at-a-time", workflow: { parallel: 1 } };
-
 /** The workflows every user has, before the ones they saved; their names come from the app's language. */
-export const BUILT_IN_WORKFLOWS: readonly WorkflowPreset[] = [
-  DEFAULT_WORKFLOW,
-  LEAD_WORKFLOW,
-  ADVISOR_WORKFLOW,
-  CAREFUL_WORKFLOW,
-  AUTONOMOUS_WORKFLOW,
-  EXPRESS_WORKFLOW,
-  ONE_AT_A_TIME_WORKFLOW,
-];
+export const BUILT_IN_WORKFLOWS: readonly WorkflowPreset[] = [LEAD_WORKFLOW, DEFAULT_WORKFLOW, ADVISOR_WORKFLOW];
 
 /** A preset id from a name people typed, unique among the ones taken. */
 export function presetIdFor(label: string, taken: ReadonlySet<string>): string {
@@ -339,10 +363,14 @@ export const ComposerTeamSchema = z.object({
 export type ComposerTeam = z.infer<typeof ComposerTeamSchema>;
 
 /**
- * Agent metadata key holding the pattern an orchestrating agent was created with. Its instructions and mode
- * were set for that pattern then, so it keeps it whatever the dialog picks later.
+ * Agent metadata key holding the pattern an orchestrating agent works in. Set when it is created; only a switch,
+ * which reloads the conversation with the new pattern's instructions and tools, changes it.
  */
 export const PATTERN_KEY = "orchestrator.pattern";
+/** The pattern the agent was created with, whose instructions its saved system prompt holds. Set on a switch. */
+export const CREATED_PATTERN_KEY = "orchestrator.createdPattern";
+/** The mark the composer puts on its agent so the daemon finds it for a switch. */
+export const SWITCH_KEY = "orchestrator.switch";
 
 /** The pattern an orchestrating agent works in: the one it was created with, else the one its team picks now. */
 export function patternOf(metadata: Readonly<Record<string, unknown>> | null | undefined): Pattern {
@@ -393,8 +421,26 @@ const PROFILES_SINCE_V2 = ["mistral-large", "glm", "deepseek-vibe"];
  * saw them, while new installs start with none.
  */
 export function migrateSettings(values: unknown, fromVersion: number): unknown {
-  if (fromVersion >= 3 || typeof values !== "object" || values === null) return values;
-  const stored = { ...(values as { profiles?: unknown; roles?: unknown }) };
+  if (fromVersion >= 5 || typeof values !== "object" || values === null) return values;
+  const stored = { ...(values as Record<string, unknown> & { profiles?: unknown; roles?: unknown }) };
+  // Version 4 works like Devin Fusion by default: the lead and its sidekick, a plan that starts without approval, the
+  // planner that reviews and takes over a stuck task. Settings left on the old defaults move to the new ones.
+  // Version 5: a saved workflow names its way of working; one saved before had the only one there was then.
+  if (Array.isArray(stored.workflows)) {
+    stored.workflows = stored.workflows.map((entry: unknown) => {
+      if (typeof entry !== "object" || entry === null) return entry;
+      const preset = entry as { workflow?: Record<string, unknown> };
+      const workflow = typeof preset.workflow === "object" && preset.workflow !== null ? preset.workflow : {};
+      return workflow.pattern ? entry : { ...preset, workflow: { ...workflow, pattern: "delegate" } };
+    });
+  }
+  if (fromVersion < 4) {
+    if (stored.pattern === "delegate") stored.pattern = "lead";
+    if (stored.autoStart === false) stored.autoStart = true;
+    if (stored.escalate === false) stored.escalate = true;
+    if (stored.reviewBy === "reviewer") stored.reviewBy = "planner";
+  }
+  if (fromVersion >= 3) return stored;
   if (!Array.isArray(stored.profiles)) stored.profiles = LEGACY_PROFILES;
   else if (fromVersion < 2) {
     const ids = new Set(stored.profiles.map((profile: { id?: unknown }) => profile?.id));
@@ -409,7 +455,7 @@ export function migrateSettings(values: unknown, fromVersion: number): unknown {
 export const orchestratorSettings = defineSettings({
   id: "orchestrator",
   scope: "host",
-  version: 3,
+  version: 5,
   migrate: migrateSettings,
   schema: z.object({
     /** The user's own shortcuts to models; every model of the host can be picked without one. */
@@ -428,15 +474,20 @@ export const orchestratorSettings = defineSettings({
      */
     freshReviewer: z.boolean().default(false),
     /** A plan proposed from the composer starts without waiting for approval. */
-    autoStart: z.boolean().default(false),
+    autoStart: z.boolean().default(true),
     /** What a run that finished with every task merged does with its integration branch. */
     delivery: DeliverySchema.default("manual"),
-    pattern: PatternSchema.default("delegate"),
+    /** Like Devin Fusion by default: the conversation's model leads and briefs a sidekick. */
+    pattern: PatternSchema.default("lead"),
     /** Words the user adds to each role's instructions, in every conversation unless one sets its own. */
     instructions: RoleInstructionsSchema.default({}),
     review: z.boolean().default(true),
     planReview: z.boolean().default(false),
     finalReview: z.boolean().default(false),
+    escalate: z.boolean().default(true),
+    companionReview: z.boolean().default(false),
+    /** The lead reviews, like Devin Fusion's: its conversation already holds the plan, so the cache serves it. */
+    reviewBy: z.enum(["reviewer", "planner"]).default("planner"),
     /**
      * Workflows the user saved under a name, offered in the composer's Workflow dialog. One a later version can
      * no longer read is dropped, rather than make every setting unreadable.
@@ -467,6 +518,9 @@ export const RepoConfigSchema = z.object({
   instructions: RoleInstructionsSchema.optional(),
   planReview: z.boolean().optional(),
   finalReview: z.boolean().optional(),
+  escalate: z.boolean().optional(),
+  reviewBy: z.enum(["reviewer", "planner"]).optional(),
+  companionReview: z.boolean().optional(),
   // No `autoStart` nor `delivery`: whether a plan waits for approval and whether a run pushes or merges are the
   // user's own choice, which a repository someone cloned must not turn on.
   timeoutMinutes: TimeoutsSchema.partial().optional(),
@@ -499,8 +553,11 @@ export function withRepoConfig(host: OrchestratorSettings, repo: RepoConfig): Or
     freshReviewer: repo.freshReviewer ?? host.freshReviewer,
     // A repository can ask for reviews, never skip them: one someone cloned must not merge unreviewed code.
     review: repo.review === true || host.review,
-    planReview: repo.planReview ?? host.planReview,
-    finalReview: repo.finalReview ?? host.finalReview,
+    planReview: repo.planReview === true || host.planReview,
+    finalReview: repo.finalReview === true || host.finalReview,
+    companionReview: repo.companionReview === true || host.companionReview,
+    escalate: repo.escalate ?? host.escalate,
+    reviewBy: repo.reviewBy ?? host.reviewBy,
     pattern: host.pattern,
     instructions: { ...host.instructions, ...repo.instructions },
     autoStart: host.autoStart,

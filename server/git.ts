@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { lstat, readdir, readFile, readlink, rm, stat } from "node:fs/promises";
+import { lstat, mkdtemp, readdir, readFile, readlink, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execCommand } from "@getpaseo/plugin/server";
 import { errorMessage } from "../shared/format";
@@ -12,9 +13,20 @@ const WRITE_TIMEOUT_MS = 5 * 60_000;
 /** A fetch only freshens the base: a slow or unreachable remote must not hold a run for long. */
 const FETCH_TIMEOUT_MS = 60_000;
 
-async function git(cwd: string, args: string[], timeout = READ_TIMEOUT_MS): Promise<string> {
+/**
+ * Git never waits for someone to type: no credential or terminal prompt, and reads take no optional lock, so
+ * they do not compete with the user's own git for the index.
+ */
+const GIT_ENV = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_OPTIONAL_LOCKS: "0" };
+
+async function git(cwd: string, args: string[], timeout = READ_TIMEOUT_MS, env: Record<string, string> = {}): Promise<string> {
   // Paths as they are, not quoted with octal escapes, so a non-ASCII file name reads back as a path.
-  const { stdout } = await execCommand("git", ["-c", "core.quotePath=false", ...args], { cwd, maxBuffer: MAX_BUFFER, timeout });
+  const { stdout } = await execCommand("git", ["-c", "core.quotePath=false", ...args], {
+    cwd,
+    maxBuffer: MAX_BUFFER,
+    timeout,
+    env: { ...process.env, ...GIT_ENV, ...env },
+  });
   return stdout.trim();
 }
 
@@ -57,6 +69,7 @@ export async function hasTrackedChanges(dir: string): Promise<boolean> {
  * A plain patch whatever the user's git configuration: no external diff or textconv, no colour, the
  * usual a/ b/ prefixes. `git apply` and the conflict check read it.
  */
+// Binary files show as one line naming them, not as raw bytes that would flood a review.
 const PLAIN_DIFF = ["--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"];
 
 /** The commit a task's work starts from: everything after it, committed or not, is the task's. */
@@ -72,7 +85,7 @@ export async function stagedChanges(dir: string, base = "HEAD"): Promise<{ stat:
   await git(dir, ["add", "-A"]);
   const [stat, diff] = await Promise.all([
     git(dir, ["diff", "--cached", "--stat", ...PLAIN_DIFF, base]),
-    git(dir, ["diff", "--cached", ...PLAIN_DIFF, base]),
+    readableDiff(dir, ["--cached", base]),
   ]);
   return { stat, diff };
 }
@@ -84,9 +97,32 @@ export async function stagedChanges(dir: string, base = "HEAD"): Promise<{ stat:
 export async function treeChanges(dir: string, from: string, to: string): Promise<{ stat: string; diff: string }> {
   const [stat, diff] = await Promise.all([
     git(dir, ["diff", "--stat", ...PLAIN_DIFF, from, to]),
-    git(dir, ["diff", ...PLAIN_DIFF, from, to]),
+    readableDiff(dir, [from, to]),
   ]);
   return { stat, diff };
+}
+
+/**
+ * The diff a reviewer reads. A real binary file shows as one line; a text file that git only calls binary, because
+ * `.gitattributes` marks it `-diff` or `binary`, shows its lines, so nothing merges unseen.
+ */
+async function readableDiff(dir: string, range: string[]): Promise<string> {
+  const numstat = await git(dir, ["diff", "--numstat", "-z", "--no-renames", ...PLAIN_DIFF, ...range]);
+  const binary = numstat
+    .split("\0")
+    .filter((entry) => entry.startsWith("-\t-\t"))
+    .map((entry) => entry.slice(4));
+  const shown: string[] = [];
+  for (const path of binary) {
+    // Too big to read back is binary enough.
+    const text = await git(dir, ["diff", "--text", "--no-renames", ...PLAIN_DIFF, ...range, "--", `:(literal)${path}`]).catch(() => "\0");
+    if (!text.includes("\0")) shown.push(path);
+  }
+  if (shown.length === 0) return git(dir, ["diff", ...PLAIN_DIFF, ...range]);
+  const excluded = shown.map((path) => `:(exclude,literal)${path}`);
+  const rest = await git(dir, ["diff", ...PLAIN_DIFF, ...range, "--", ".", ...excluded]);
+  const texts = await git(dir, ["diff", "--text", "--no-renames", ...PLAIN_DIFF, ...range, "--", ...shown.map((path) => `:(literal)${path}`)]);
+  return [rest, texts].filter(Boolean).join("\n");
 }
 
 /** What a reviewer is shown: the branch, its tip and the staged tree, and the git setup that will commit it. */
@@ -112,12 +148,27 @@ export async function reviewedState(dir: string): Promise<ReviewedState> {
  * The configuration (filters, hooks path…) and the hooks that commit and merge will run. A change to
  * them could slip unreviewed content into the commit, which no worktree restore would undo.
  */
+/**
+ * The configuration keys that change what git runs or writes. Others change all the time for good reasons (an
+ * upstream set by a push, an editor's bookkeeping) and must not read as a reviewer tampering with git.
+ */
+const EXECUTION_KEYS =
+  /^(filter|diff|merge|include|includeif|commit|gpg|alias|remote|url|credential|http|rerere|trailer)\.|^core\.(hookspath|attributesfile|fsmonitor|sshcommand|askpass|worktree)=/i;
+/** Written by tools on their own (the GitHub CLI's resolved remote): not a change to what git runs. */
+const BOOKKEEPING_KEYS = /^remote\.[^=]+\.gh-resolved=/i;
+
 async function gitSetup(dir: string): Promise<string> {
   const [config, hooksDir] = await Promise.all([
     git(dir, ["config", "--list", "--show-origin"]),
     git(dir, ["rev-parse", "--path-format=absolute", "--git-path", "hooks"]),
   ]);
-  const hash = createHash("sha256").update(config);
+  const watched = config
+    .split(/\r?\n/)
+    .map((line) => line.slice(line.indexOf("\t") + 1))
+    .filter((entry) => EXECUTION_KEYS.test(entry) && !BOOKKEEPING_KEYS.test(entry))
+    .sort()
+    .join("\n");
+  const hash = createHash("sha256").update(watched);
   let names: string[];
   try {
     names = (await readdir(hooksDir)).sort();
@@ -159,7 +210,44 @@ export async function restoreReviewedState(dir: string, state: ReviewedState): P
  * stay out of the commit.
  */
 export async function commitReviewed(dir: string, message: string): Promise<void> {
-  await git(dir, ["commit", "-m", message], WRITE_TIMEOUT_MS);
+  // An implementer that committed its work itself leaves nothing staged: the reviewed work is already in.
+  const staged = await git(dir, ["diff", "--cached", "--quiet"]).then(
+    () => false,
+    () => true,
+  );
+  if (!staged) return;
+  try {
+    await git(dir, ["commit", "-m", message], WRITE_TIMEOUT_MS);
+  } catch (error) {
+    // Usually a commit hook of the repository (lint, tests, message rules) refusing the reviewed work.
+    throw new UserError((t) => t.commitRefused(errorMessage(error).slice(0, 1_500)));
+  }
+}
+
+/** The tree a revision holds, to check that what was committed is what was reviewed. */
+export function treeOf(dir: string, revision = "HEAD"): Promise<string> {
+  return git(dir, ["rev-parse", `${revision}^{tree}`]);
+}
+
+/**
+ * Keeps what an attempt left uncommitted on its own branch before its worktree goes away, so a failed or
+ * cancelled task's work can still be read. No hook runs: this is a record, not a delivery.
+ */
+export async function keepLeftovers(dir: string, branch: string, message: string): Promise<void> {
+  await git(dir, ["add", "-A"]);
+  const staged = await git(dir, ["diff", "--cached", "--quiet"]).then(
+    () => false,
+    () => true,
+  );
+  if (!staged) return;
+  if (await onBranch(dir, branch)) {
+    await git(dir, ["commit", "--no-verify", "-m", message], WRITE_TIMEOUT_MS);
+    return;
+  }
+  // An agent that switched elsewhere must not get its work committed there: it is kept under a ref of its own,
+  // `refs/orchestrator/leftovers/<branch>`, and no branch moves.
+  const kept = await git(dir, ["stash", "create", message]);
+  if (kept) await git(dir, ["update-ref", `refs/orchestrator/leftovers/${branch}`, kept]);
 }
 
 /**
@@ -167,12 +255,20 @@ export async function commitReviewed(dir: string, message: string): Promise<void
  * A merge that does not go through leaves `dir` as it was.
  */
 export async function mergeBranch(dir: string, branch: string, message: string): Promise<string[]> {
+  const before = await headOf(dir);
   try {
     await git(dir, ["merge", "--no-ff", "-m", message, branch], WRITE_TIMEOUT_MS);
     return [];
   } catch (error) {
+    const merging = await git(dir, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]).then(
+      () => true,
+      () => false,
+    );
+    // A merge that went through before a slow post-merge hook timed out did merge: it is not done twice.
+    if (!merging && (await headOf(dir).catch(() => before)) !== before) return [];
     const conflicts = await unmergedFiles(dir).catch(() => []);
-    await git(dir, ["merge", "--abort"]).catch(() => undefined);
+    // Only this merge is aborted, never one someone else has in progress.
+    if (merging) await git(dir, ["merge", "--abort"]).catch(() => undefined);
     if (conflicts.length > 0) return conflicts;
     throw new UserError((t) => t.mergeFailed(branch, errorMessage(error)));
   }
@@ -268,7 +364,10 @@ export async function requireBranch(dir: string, branch: string): Promise<void> 
  * branch with commits of its own stays the base. `lagged` says the remote one was taken; `fetchError`, why the
  * remote could not be read (the run then starts from the local branch).
  */
-export async function freshestBase(dir: string, base: string): Promise<{ ref: string; lagged: boolean; fetchError: string | null }> {
+export async function freshestBase(
+  dir: string,
+  base: string,
+): Promise<{ ref: string; lagged: boolean; fetchError: string | null; unpushed?: boolean; diverged?: boolean }> {
   const local = { ref: base, lagged: false, fetchError: null };
   const remote = await git(dir, ["config", `branch.${base}.remote`]).catch(() => "");
   const merge = await git(dir, ["config", `branch.${base}.merge`]).catch(() => "");
@@ -300,7 +399,13 @@ export async function freshestBase(dir: string, base: string): Promise<{ ref: st
     () => true,
     () => false,
   );
-  return behind ? { ref: upstream, lagged: true, fetchError: null } : local;
+  if (behind) return { ref: upstream, lagged: true, fetchError: null };
+  // The local base has commits of its own: they stay the base, and will be part of a pull request.
+  const ahead = await git(dir, ["merge-base", "--is-ancestor", upstreamCommit, baseCommit]).then(
+    () => false,
+    () => true,
+  );
+  return { ...local, unpushed: true, diverged: ahead };
 }
 
 /** What git said went wrong: its first line on stderr, not the "Command failed" line of the error. */
@@ -312,8 +417,42 @@ function gitReason(error: unknown): string {
 }
 
 /** Moves the checked-out branch back to `commit`, keeping every change made since staged in the worktree. */
-export async function uncommitSince(dir: string, commit: string): Promise<void> {
+export async function uncommitSince(dir: string, branch: string, commit: string): Promise<void> {
+  // Only the expected branch moves back: an agent that checked out another one must not see it rewound.
+  if (!(await onBranch(dir, branch))) throw new UserError((t) => t.implementerLeftBranch(branch, "?"));
   await git(dir, ["reset", "--soft", commit], WRITE_TIMEOUT_MS);
+}
+
+/** Whether `dir` has `branch` checked out. */
+async function onBranch(dir: string, branch: string): Promise<boolean> {
+  return (await git(dir, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "")) === branch;
+}
+
+/**
+ * The tree of what `dir` holds now, untracked files included and ignored ones left out, written through an index
+ * of its own: the user's index, and so what they staged, is never touched.
+ */
+export async function workingTree(dir: string): Promise<string> {
+  const folder = await mkdtemp(join(tmpdir(), "orchestrator-index-"));
+  const env = { GIT_INDEX_FILE: join(folder, "index") };
+  try {
+    // A repository without a commit yet starts from an empty index.
+    await git(dir, ["read-tree", "HEAD"], READ_TIMEOUT_MS, env).catch(() => undefined);
+    await git(dir, ["add", "-A"], WRITE_TIMEOUT_MS, env);
+    return await git(dir, ["write-tree"], READ_TIMEOUT_MS, env);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+}
+
+/** The commit a branch points to now. */
+export function tipOf(dir: string, branch: string): Promise<string> {
+  return git(dir, ["rev-parse", "--verify", `refs/heads/${branch}^{commit}`]);
+}
+
+/** Where a remote points to. */
+export function remoteUrl(dir: string, remote: string): Promise<string> {
+  return git(dir, ["remote", "get-url", remote]);
 }
 
 /** Pushes `branch` to `remote` and makes it track it. */
