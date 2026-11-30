@@ -123,6 +123,12 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
             onValueChange={(finalReview) => save({ ...values, finalReview })}
           />
           <SettingsSwitch
+            label={t("settings.companionReview")}
+            hint={t("settings.companionReviewHint")}
+            value={values.companionReview}
+            onValueChange={(companionReview) => save({ ...values, companionReview })}
+          />
+          <SettingsSwitch
             label={t("settings.autoStart")}
             hint={t("settings.autoStartHint")}
             value={values.autoStart}
@@ -160,11 +166,11 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
 
       <SettingsSection title={t("settings.instructions")} info={t("settings.instructionsInfo")}>
         <View style={{ gap: 12 }}>
-          {(["planner", "implementer", "reviewer"] as const).map((role) => (
+          {(["planner", "implementer", "reviewer", "lead", "sidekick", "executor", "advisor"] as const).map((role) => (
             <InstructionsField
               key={role}
               theme={theme}
-              label={t(`role.${role}`)}
+              label={role === "planner" || role === "implementer" || role === "reviewer" ? t(`role.${role}`) : t(`workflow.${role}`)}
               placeholder={t(`workflow.instructionsPlaceholder.${role}`)}
               value={values.instructions[role] ?? ""}
               onSave={(text) => save({ ...values, instructions: { ...values.instructions, [role]: text.trim() || undefined } })}
