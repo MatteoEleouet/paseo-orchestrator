@@ -1,4 +1,4 @@
-import type { Plan, PlanTask } from "../shared/plan";
+import { taskAcceptance, type Plan, type PlanTask } from "../shared/plan";
 import type { TaskState } from "../shared/run";
 import type { Finding, Verdict } from "../shared/verdict";
 
@@ -21,10 +21,11 @@ const PLAN_SHAPE = `{
       "files": ["path/relative/to/the/repository"],
       "instructions": "precise, self-contained instructions",
       "verify": "a command that proves the task works",
-      "dependsOn": ["id of a task to finish first"]
+      "dependsOn": ["id of a task to finish first"],
+      "acceptance": ["what this task's reviewer must be able to observe once it is done"]
     }
   ],
-  "acceptance": ["what the reviewer must be able to observe"],
+  "acceptance": ["what the whole change must achieve; each criterion is also in the acceptance of the task that delivers it"],
   "outOfScope": ["what must not be touched"]
 }`;
 
@@ -43,7 +44,7 @@ const TEAM_CONTEXT =
   "Other agents, often less capable, will implement your plan in parallel, each in its own git worktree and without seeing this conversation; a fresh reviewer will then check each task. Your plan is all they will have: it must be precise and self-contained.";
 
 const PLANNING_RULES = `Read the code you need. Do not modify any file. Follow the repository's rules (AGENTS.md, CLAUDE.md, GEMINI.md when they exist).
-Split the work into small tasks. Two tasks that do not depend on each other must never modify the same files, since they run at the same time. For each task, give the exact files, self-contained instructions and a verification command. Paths are relative to the repository root.
+Split the work into small tasks. Two tasks that do not depend on each other must never modify the same files, since they run at the same time. For each task, give the exact files, self-contained instructions, a verification command and its own acceptance criteria. Each task's reviewer judges only that task: a criterion of the plan that no task lists is checked by nobody, so put every one in the task that delivers it. Paths are relative to the repository root.
 ${LANGUAGE_RULE}`;
 
 /** The tool a composer planner calls to hand its plan over. */
@@ -121,7 +122,7 @@ Instructions:
 ${task.instructions}
 
 Verification: \`${task.verify}\`
-${previous ? previousAttemptSection(previous) : ""}`;
+${bulletSection("Acceptance criteria of your task (the reviewer checks each one)", taskAcceptance(plan, task))}${previous ? previousAttemptSection(previous) : ""}`;
 }
 
 /** Why the last attempt at a retried task did not succeed. Its code is not in the new worktree. */
@@ -140,7 +141,7 @@ Resolve every conflict so that your task and the other changes both work: keep t
 
 const REVIEWER_RULES = `You are the reviewer. You did not write this code and you do not see the conversation that produced it: judge only the changes you are given against the task. You may read other files of the repository for context and, if your mode allows it, run commands such as the verification; do not modify anything, since any change you make is discarded before the merge.
 
-Check that the task is fully done, that there is no bug (edge cases, errors, encoding), that nothing goes beyond the allowed files and that the tests really test the behaviour. Only a blocking finding justifies CHANGES_REQUESTED; do not invent findings. Write the findings in the language of the task's instructions.
+Check that the task is fully done and meets each of its acceptance criteria, that there is no bug (edge cases, errors, encoding), that nothing goes beyond the allowed files and that the tests really test the behaviour. Only a blocking finding justifies CHANGES_REQUESTED; do not invent findings. Write the findings in the language of the task's instructions.
 
 ${READ_ONLY_ANSWER}
 
@@ -156,13 +157,13 @@ export interface EarlierReview {
 
 export function reviewerPrompt(plan: Plan, task: PlanTask, stat: string, diff: string, earlier: EarlierReview | null = null): string {
   return `${REVIEWER_RULES}
-${bulletSection("Acceptance criteria of the whole plan (context: some concern other tasks, run in parallel in other worktrees; judge only what belongs to your task)", plan.acceptance)}
+${bulletSection("Acceptance criteria of the whole plan (context: other tasks, run in parallel in other worktrees, deliver some of them)", plan.acceptance)}
 Task (${task.id}): ${task.title}
 Allowed files: ${task.files.join(", ")}
 Instructions given to the implementer:
 ${task.instructions}
 Planned verification: ${task.verify}
-${earlier ? earlierReviewSection(earlier) : ""}
+${bulletSection("Acceptance criteria of this task (each one must hold: one that does not is a blocking finding)", taskAcceptance(plan, task))}${earlier ? earlierReviewSection(earlier) : ""}
 ${changesSection(stat, diff)}
 
 Answer with the json code block described above.`;

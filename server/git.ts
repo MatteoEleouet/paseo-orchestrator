@@ -9,6 +9,8 @@ const MAX_BUFFER = 64 * 1024 * 1024;
 /** Reads answer fast; commits and merges can run hooks. A hung hook or signing prompt must not hang a run. */
 const READ_TIMEOUT_MS = 2 * 60_000;
 const WRITE_TIMEOUT_MS = 5 * 60_000;
+/** A fetch only freshens the base: a slow or unreachable remote must not hold a run for long. */
+const FETCH_TIMEOUT_MS = 60_000;
 
 async function git(cwd: string, args: string[], timeout = READ_TIMEOUT_MS): Promise<string> {
   // Paths as they are, not quoted with octal escapes, so a non-ASCII file name reads back as a path.
@@ -258,6 +260,41 @@ export function filesWithConflictMarkers(diff: string): string[] {
 export async function requireBranch(dir: string, branch: string): Promise<void> {
   const current = await git(dir, ["rev-parse", "--abbrev-ref", "HEAD"]);
   if (current !== branch) throw new UserError((t) => t.implementerLeftBranch(branch, current));
+}
+
+/**
+ * Where a run should branch from: `base` itself, or the branch it tracks once fetched when the local branch
+ * only lags behind it, so a run does not work on old code and end in a conflicting pull request. A local
+ * branch with commits of its own stays the base. `lagged` says the remote one was taken; `fetchError`, why the
+ * remote could not be read (the run then starts from the local branch).
+ */
+export async function freshestBase(dir: string, base: string): Promise<{ ref: string; lagged: boolean; fetchError: string | null }> {
+  const local = { ref: base, lagged: false, fetchError: null };
+  const remote = await git(dir, ["config", `branch.${base}.remote`]).catch(() => "");
+  const merge = await git(dir, ["config", `branch.${base}.merge`]).catch(() => "");
+  // "." tracks a local branch; a branch tracking nothing has nothing to catch up with.
+  if (!remote || remote === "." || !merge.startsWith("refs/heads/")) return local;
+  const upstream = `${remote}/${merge.slice("refs/heads/".length)}`;
+  try {
+    // Never prompt: a fetch that needs credentials fails at once instead of waiting for someone to type them.
+    await execCommand("git", ["fetch", "--quiet", "--no-tags", remote, merge], {
+      cwd: dir,
+      timeout: FETCH_TIMEOUT_MS,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" },
+    });
+  } catch (error) {
+    return { ...local, fetchError: errorMessage(error).split(/\r?\n/)[0].slice(0, 200) };
+  }
+  const [baseCommit, upstreamCommit] = await Promise.all([
+    git(dir, ["rev-parse", "--verify", `${base}^{commit}`]),
+    git(dir, ["rev-parse", "--verify", `refs/remotes/${upstream}^{commit}`]).catch(() => ""),
+  ]);
+  if (!upstreamCommit || upstreamCommit === baseCommit) return local;
+  const behind = await git(dir, ["merge-base", "--is-ancestor", baseCommit, upstreamCommit]).then(
+    () => true,
+    () => false,
+  );
+  return behind ? { ref: upstream, lagged: true, fetchError: null } : local;
 }
 
 /** Pushes `branch` to `remote` and makes it track it. */

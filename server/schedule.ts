@@ -3,10 +3,42 @@ import { isBlocking, type Finding } from "../shared/verdict";
 
 const UNREACHABLE = new Set<TaskState["status"]>(["failed", "blocked", "cancelled"]);
 
-/** Pending tasks whose dependencies have all merged. */
+const IN_PROGRESS = new Set<TaskState["status"]>(["implementing", "reviewing", "fixing", "resolving", "merging"]);
+
+/**
+ * Pending tasks whose dependencies have all merged, in plan order, leaving out any that shares a file with a
+ * task in progress or with one listed before it. The planner is told never to let two parallel tasks touch the
+ * same files; when it does, they run one after the other instead of conflicting at the merge.
+ */
 export function readyTasks(tasks: TaskState[]): TaskState[] {
   const done = new Set(tasks.filter((task) => task.status === "done").map((task) => task.id));
-  return tasks.filter((task) => task.status === "pending" && task.dependsOn.every((id) => done.has(id)));
+  const taken = tasks.filter((task) => IN_PROGRESS.has(task.status)).flatMap((task) => task.files.map(fileKey));
+  const ready: TaskState[] = [];
+  for (const task of tasks) {
+    if (task.status !== "pending" || !task.dependsOn.every((id) => done.has(id))) continue;
+    const files = task.files.map(fileKey);
+    if (files.some((file) => taken.some((other) => overlaps(file, other)))) continue;
+    ready.push(task);
+    taken.push(...files);
+  }
+  return ready;
+}
+
+/**
+ * A path as the plan wrote it, compared without case, `./` or backslashes. A glob keeps only the folder before
+ * its first wildcard, which then covers everything under it.
+ */
+function fileKey(path: string): string {
+  const plain = path.replace(/\\/g, "/").replace(/^(\.\/)+/, "").toLowerCase();
+  const wildcard = plain.search(/[*?[{]/);
+  return wildcard === -1 ? plain.replace(/\/+$/, "") : plain.slice(0, plain.lastIndexOf("/", wildcard) + 1);
+}
+
+/** Same file, or one inside the other's folder; an empty key (a glob at the root) covers every path. */
+function overlaps(a: string, b: string): boolean {
+  if (a === "" || b === "" || a === b) return true;
+  const folder = (key: string) => (key.endsWith("/") ? key : `${key}/`);
+  return a.startsWith(folder(b)) || b.startsWith(folder(a));
 }
 
 /** Pending tasks that can never start because a dependency failed, was blocked or was cancelled. */

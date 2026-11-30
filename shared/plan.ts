@@ -8,6 +8,8 @@ export const PlanTaskSchema = z.object({
   instructions: z.string().min(1),
   verify: z.string().min(1),
   dependsOn: z.array(z.string()).default([]),
+  /** What the reviewer must observe once this task is done; each one it does not see blocks the task. */
+  acceptance: z.array(z.string()).default([]),
 });
 export type PlanTask = z.infer<typeof PlanTaskSchema>;
 
@@ -19,6 +21,15 @@ export const PlanSchema = z.object({
   outOfScope: z.array(z.string()).default([]),
 });
 export type Plan = z.infer<typeof PlanSchema>;
+
+/**
+ * The criteria a task's reviewer judges. A planner that gave the task none, in a plan of one task, meant the
+ * plan's: they are all that task's. Otherwise a task without its own has none, and the plan's stay context.
+ */
+export function taskAcceptance(plan: Plan, task: PlanTask): string[] {
+  if (task.acceptance.length > 0) return task.acceptance;
+  return plan.tasks.length === 1 ? plan.acceptance : [];
+}
 
 /** Parses the planner's answer and checks that its tasks form a schedulable graph. */
 export function parsePlan(text: string): ParseResult<Plan> {
