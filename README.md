@@ -6,7 +6,7 @@ A [Paseo](https://paseo.sh) plugin that turns one request into a reviewed change
 
 Each role runs the model you pick, with its own reasoning level: Claude Opus or Sonnet, Gemini, Codex, any OpenCode model, Mistral Vibe… The orchestration is plugin code in the Paseo daemon, not a model asked to follow steps: the plan is validated, tasks start in dependency order, review and merge are enforced.
 
-![The Team dialog: each role's model, effort and mode](assets/team-dialog.png)
+![The Workflow dialog: each step in order, with its role's model, effort and mode, and its options](assets/workflow-dialog.png)
 
 ## Features
 
