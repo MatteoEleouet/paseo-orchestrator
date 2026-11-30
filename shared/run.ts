@@ -69,6 +69,7 @@ export type Check = z.infer<typeof CheckSchema>;
 const StoredWorkflowSchema = WorkflowSchema.extend({
   pattern: WorkflowSchema.shape.pattern.default("delegate"),
   escalate: z.boolean().default(false),
+  reviewBy: z.enum(["reviewer", "planner"]).default("reviewer"),
   instructions: WorkflowSchema.shape.instructions.default({}),
   review: z.boolean().default(true),
   planReview: z.boolean().default(false),

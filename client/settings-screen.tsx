@@ -95,6 +95,15 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
             value={values.review}
             onValueChange={(review) => save({ ...values, review })}
           />
+          <SettingsSelect
+            label={t("workflow.reviewBy")}
+            value={values.reviewBy}
+            options={[
+              { label: t("workflow.reviewByReviewer"), value: "reviewer" },
+              { label: t("workflow.reviewByPlanner"), value: "planner" },
+            ]}
+            onValueChange={(reviewBy) => save({ ...values, reviewBy: reviewBy === "planner" ? "planner" : "reviewer" })}
+          />
           <SettingsSwitch
             label={t("workflow.escalate")}
             hint={t("workflow.escalateHint")}

@@ -8,7 +8,7 @@ import {
 import { Action, Select, Toggle, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { Text } from "react-native";
+import { Text, View } from "react-native";
 import { errorMessage } from "../shared/format";
 import {
   defaultModeOf,
@@ -58,7 +58,7 @@ import {
 } from "./catalog";
 import type { Locale } from "../shared/locale";
 import { useText, type Translate } from "./i18n";
-import { Button } from "./kit";
+import { Button, ChoiceChip } from "./kit";
 import { ROLE_ICONS, useRoleRow } from "./role-row";
 import type { TeamRow } from "./team-editor";
 import { builtInWorkflowText, deliveryHint, deliveryLabel, workflowSteps } from "./presentation";
@@ -376,11 +376,30 @@ function ComposerWorkflowEditor({
       hint: t("workflow.reviewHint"),
       icon: ROLE_ICONS.reviewer,
       badge: t("access.read"),
-      row: reviewer,
+      // The planner reviewing needs no reviewer of its own: its model is the planner's, above.
+      row: workflow.reviewBy === "planner" ? undefined : reviewer,
       toggle: <OptionSwitch theme={theme} value={workflow.review} onChange={(value) => set("review", value)} />,
       off: workflow.review ? undefined : { note: t("workflow.reviewOffHint") },
       options: (
         <>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            {(["reviewer", "planner"] as const).map((by) => (
+              <ChoiceChip
+                key={by}
+                theme={theme}
+                label={t(by === "planner" ? "workflow.reviewByPlanner" : "workflow.reviewByReviewer")}
+                selected={workflow.reviewBy === by}
+                onPress={() => set("reviewBy", by)}
+              />
+            ))}
+          </View>
+          <OptionRow
+            {...option("reviewBy")}
+            label={t(workflow.reviewBy === "planner" ? "workflow.reviewByPlanner" : "workflow.reviewByReviewer")}
+            hint={t(workflow.reviewBy === "planner" ? "workflow.reviewByPlannerHint" : "workflow.reviewByReviewerHint")}
+          >
+            {null}
+          </OptionRow>
           <OptionRow {...option("fixRounds")} label={t("workflow.fixRounds")} hint={t("workflow.fixRoundsHint")}>
             <Stepper
               theme={theme}

@@ -349,6 +349,20 @@ ${bulletSection("The review still asks for", verdict.findings.map(describeFindin
 ${implementerSaid(said)}`;
 }
 
+/**
+ * A task's review asked of the planner, in its own conversation: it already knows the plan and the code it read,
+ * so it gets only the task, what it asked last time, what the implementer says, and the change.
+ */
+export function plannerReviewPrompt(plan: Plan, task: PlanTask, stat: string, diff: string, asked: Finding[], summary: string): string {
+  return `Review task ${task.id} (${task.title}) of your plan, as its architect: the implementer reports it done. Judge whether the change does what you meant, meets each acceptance criterion of the task, stays within its files and has no bug. Only a blocking finding justifies CHANGES_REQUESTED; do not invent findings. Do not modify anything, do not propose a new plan and do not call ${PROPOSE_PLAN_TOOL}.
+${bulletSection("Acceptance criteria of this task (each one must hold)", taskAcceptance(plan, task))}${bulletSection("Last time you asked for", asked.map(describeFinding))}${implementerSaid(summary)}
+
+${changesSection(stat, diff)}
+
+Answer only with a json code block of this shape:
+${VERDICT_SHAPE}`;
+}
+
 export function fixPrompt(verdict: Verdict): string {
   const findings = verdict.findings.map((finding) => `- ${describeFinding(finding)}`).join("\n");
   return `The reviewer asks for fixes:

@@ -132,6 +132,8 @@ export const WorkflowSchema = z.object({
   finalReview: z.boolean(),
   /** A task still refused after its fixes goes to the planner's model, once, instead of failing. Tokens only then. */
   escalate: z.boolean(),
+  /** Who reviews each task: a reviewer of its own, or the planner in its conversation (its cache, its intent). */
+  reviewBy: z.enum(["reviewer", "planner"]),
   instructions: RoleInstructionsSchema,
 });
 export type Workflow = z.infer<typeof WorkflowSchema>;
@@ -140,7 +142,8 @@ export type WorkflowOverrides = z.infer<typeof WorkflowOverridesSchema>;
 
 /** The workflow of the settings, with a conversation's own options on top. */
 export function workflowOf(settings: OrchestratorSettings, overrides: WorkflowOverrides = {}): Workflow {
-  const { pattern, autoStart, parallel, fixRounds, freshReviewer, delivery, review, planReview, finalReview, escalate, instructions } = settings;
+  const { pattern, autoStart, parallel, fixRounds, freshReviewer, delivery, review, reviewBy, planReview, finalReview, escalate, instructions } =
+    settings;
   // Instructions merge per role: a conversation that sets the reviewer's keeps the settings' for the others.
   return {
     pattern,
@@ -153,6 +156,7 @@ export function workflowOf(settings: OrchestratorSettings, overrides: WorkflowOv
     planReview,
     finalReview,
     escalate,
+    reviewBy,
     ...overrides,
     instructions: { ...instructions, ...overrides.instructions },
   };
@@ -441,6 +445,7 @@ export const orchestratorSettings = defineSettings({
     planReview: z.boolean().default(false),
     finalReview: z.boolean().default(false),
     escalate: z.boolean().default(false),
+    reviewBy: z.enum(["reviewer", "planner"]).default("reviewer"),
     /**
      * Workflows the user saved under a name, offered in the composer's Workflow dialog. One a later version can
      * no longer read is dropped, rather than make every setting unreadable.
@@ -472,6 +477,7 @@ export const RepoConfigSchema = z.object({
   planReview: z.boolean().optional(),
   finalReview: z.boolean().optional(),
   escalate: z.boolean().optional(),
+  reviewBy: z.enum(["reviewer", "planner"]).optional(),
   // No `autoStart` nor `delivery`: whether a plan waits for approval and whether a run pushes or merges are the
   // user's own choice, which a repository someone cloned must not turn on.
   timeoutMinutes: TimeoutsSchema.partial().optional(),
@@ -507,6 +513,7 @@ export function withRepoConfig(host: OrchestratorSettings, repo: RepoConfig): Or
     planReview: repo.planReview ?? host.planReview,
     finalReview: repo.finalReview ?? host.finalReview,
     escalate: repo.escalate ?? host.escalate,
+    reviewBy: repo.reviewBy ?? host.reviewBy,
     pattern: host.pattern,
     instructions: { ...host.instructions, ...repo.instructions },
     autoStart: host.autoStart,

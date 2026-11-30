@@ -75,6 +75,7 @@ import {
   advisorPrompt,
   advisorQuestion,
   escalationPrompt,
+  plannerReviewPrompt,
   sidekickBrief,
   sidekickPrompt,
   sidekickReport,
@@ -113,7 +114,10 @@ type TurnStart = Parameters<typeof finishTurn>[1];
 
 /** What the run needs from the settings once the plan is approved. */
 interface Limits
-  extends Pick<Workflow, "parallel" | "fixRounds" | "freshReviewer" | "delivery" | "review" | "planReview" | "finalReview" | "escalate"> {
+  extends Pick<
+    Workflow,
+    "parallel" | "fixRounds" | "freshReviewer" | "delivery" | "review" | "reviewBy" | "planReview" | "finalReview" | "escalate"
+  > {
   planMs: number;
   implementMs: number;
   reviewMs: number;
@@ -166,6 +170,9 @@ export class Engine {
   private readonly sidekicks = new KeyedQueue();
   /** One sidekick task at a time per sidekick, past the tool call that handed it over. */
   private readonly sidekickTurns = new KeyedQueue();
+  /** One task review at a time in a planner's conversation, for a workflow where the planner reviews. */
+  private readonly plannerReviews = new KeyedQueue();
+  private readonly plannerHandles = new Map<string, AgentHandle>();
   /** Composer planners asked to correct their plan after its review, by planner id. */
   private readonly revisions = new Map<string, { run: Run; resolve(plan: Plan): void }>();
   /** Each agent's usage after its last turn, from which the next turn's own usage is worked out. */
@@ -1023,7 +1030,7 @@ export class Engine {
         await this.save(run, paseo);
         // The review must judge the branch that merges.
         await requireBranch(directory, branch);
-        const verdict = await this.review(run, task, planTask, workspace, directory, limits, { base, replayed }, thread);
+        const verdict = await this.review(run, task, planTask, workspace, directory, limits, { base, replayed }, thread, paseo);
         task.verdict = verdict;
         if (!isBlocking(verdict)) break;
         if (task.round >= limits.fixRounds && limits.escalate && !escalated) {
@@ -1098,6 +1105,17 @@ export class Engine {
     void this.archiveTaskWorkspace(run, task, paseo);
   }
 
+  /** One handle per planner, so its usage counts on from its last turn instead of from its whole conversation. */
+  private plannerHandle(paseo: PaseoApi, run: Run, plannerId: string): AgentHandle {
+    const active = this.active.get(run.id);
+    if (active?.planner?.id === plannerId) return active.planner;
+    const known = this.plannerHandles.get(plannerId);
+    if (known) return known;
+    const handle = paseo.agents.ref(plannerId);
+    this.plannerHandles.set(plannerId, handle);
+    return handle;
+  }
+
   /** The planner's model as an implementer, for a task escalated to it: its own provider's writing mode. */
   private async escalationProfile(run: Run, paseo: PaseoApi): Promise<Profile> {
     const { readMode: _read, ...planner } = run.roles.planner;
@@ -1120,6 +1138,7 @@ export class Engine {
     limits: Limits,
     scope: { base: string; replayed: string[] },
     thread: ReviewThread,
+    paseo: PaseoApi,
   ): Promise<Verdict> {
     const { stat, diff } = await stagedChanges(directory, scope.base);
     if (diff === "") return NO_CHANGES_VERDICT;
@@ -1135,7 +1154,19 @@ export class Engine {
     const answer = { timeoutMs: limits.reviewMs, onPermission: IGNORE_PERMISSION };
     const { reviewer, since } = thread;
     let verdict: Verdict;
-    if (reviewer && since) {
+    const plannerId = run.plannerAgentId;
+    if (limits.reviewBy === "planner" && plannerId) {
+      // The planner reviews, as Devin Fusion's lead: the plan and the code it read are in its cache, and it knows
+      // what it meant. One review at a time in its conversation, sent as the implementer's message so it waits
+      // for the planner's current turn instead of cutting it off.
+      const asked = thread.verdict && isBlocking(thread.verdict) ? thread.verdict.findings : [];
+      const prompt = plannerReviewPrompt(requirePlan(run), planTask, stat, diff, asked, since?.summary ?? "");
+      const send = { sourceAgentId: task.implementerAgentId ?? undefined, activeTurnBehavior: "queue" as const };
+      verdict = await this.plannerReviews.run(plannerId, () => {
+        const planner = this.plannerHandle(paseo, run, plannerId);
+        return this.askJson(run, planner, "planner", (ms) => planner.run(prompt, { timeoutMs: ms, ...send }), parseVerdict, answer, send);
+      });
+    } else if (reviewer && since) {
       // On the same base, the trees it judged and is shown now: what changed since its verdict, unless that is
       // no smaller than the whole change. A replay moved the base: the whole change again.
       const replayed = reviewer.base !== scope.base;
@@ -1200,7 +1231,8 @@ export class Engine {
     const outcome = await finishTurn(agent, start, { ...options, signal: this.signalOf(run) });
     this.recordUsage(run, role, agent);
     if (outcome.ok) return outcome.text;
-    if (agent !== this.active.get(run.id)?.planner) await archiveAgent(agent);
+    // The planner is never archived by a failed turn: it is the user's conversation, or the run's own planner.
+    if (agent !== this.active.get(run.id)?.planner && agent.id !== run.plannerAgentId) await archiveAgent(agent);
     throw new UserError((t) => t.stepFailed(step(t), outcome.error(t)));
   }
 
@@ -1220,13 +1252,14 @@ export class Engine {
     firstTurn: TurnStart,
     parse: (text: string) => ParseResult<T>,
     options: Omit<TurnOptions, "signal" | "access">,
+    send: { sourceAgentId?: string; activeTurnBehavior?: "queue" } = {},
   ): Promise<T> {
     const turn = { ...options, access: ROLE_ACCESS[role] };
     const first = parse(await this.turn(run, agent, role, firstTurn, turn, (t) => t.answer()));
     if (first.ok) return first.value;
     const correction = jsonCorrectionPrompt(first.error);
     const second = parse(
-      await this.turn(run, agent, role, (ms) => agent.run(correction, { timeoutMs: ms }), turn, (t) => t.correctedAnswer()),
+      await this.turn(run, agent, role, (ms) => agent.run(correction, { timeoutMs: ms, ...send }), turn, (t) => t.correctedAnswer()),
     );
     if (!second.ok) throw new UserError((t) => t.unusableAnswer(second.error));
     return second.value;
@@ -1439,6 +1472,7 @@ function limitsOf(settings: OrchestratorSettings, workflow: Workflow = workflowO
     planReview: workflow.planReview,
     finalReview: workflow.finalReview,
     escalate: workflow.escalate,
+    reviewBy: workflow.reviewBy,
     planMs: minutes(settings.timeoutMinutes.plan),
     implementMs: minutes(settings.timeoutMinutes.implement),
     reviewMs: minutes(settings.timeoutMinutes.review),

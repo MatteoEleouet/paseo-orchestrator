@@ -27,7 +27,7 @@ import {
 import { addUsage, cachedShare, compactCount, turnUsage } from "../shared/usage";
 import { isBlocking, parseVerdict } from "../shared/verdict";
 import { agentConfig, type PaseoApi } from "./agents";
-import { implementerPrompt, planReviewPrompt, planRevisionPrompt, reviewerPrompt, reviewFollowUpPrompt } from "./prompts";
+import { implementerPrompt, plannerReviewPrompt, planReviewPrompt, planRevisionPrompt, reviewerPrompt, reviewFollowUpPrompt } from "./prompts";
 import { prepareRoles, selectRoles } from "./roles";
 import { pullRequestBody } from "./engine";
 import { blockedTasks, readyTasks, retryTasks } from "./schedule";
@@ -368,9 +368,9 @@ describe("withRepoConfig", () => {
 describe("workflowOf", () => {
   it("takes the settings' options, a repository's on top, and a conversation's last", () => {
     const host = hostSettings({ parallel: 4, delivery: "pull_request" });
-    assert.deepEqual(workflowOf(host), { pattern: "delegate", autoStart: false, parallel: 4, fixRounds: 2, freshReviewer: false, delivery: "pull_request", review: true, planReview: false, finalReview: false, escalate: false, instructions: {} });
+    assert.deepEqual(workflowOf(host), { pattern: "delegate", autoStart: false, parallel: 4, fixRounds: 2, freshReviewer: false, delivery: "pull_request", review: true, planReview: false, finalReview: false, escalate: false, reviewBy: "reviewer", instructions: {} });
     const repo = withRepoConfig(host, RepoConfigSchema.parse({ fixRounds: 1, freshReviewer: true }));
-    assert.deepEqual(workflowOf(repo), { pattern: "delegate", autoStart: false, parallel: 4, fixRounds: 1, freshReviewer: true, delivery: "pull_request", review: true, planReview: false, finalReview: false, escalate: false, instructions: {} });
+    assert.deepEqual(workflowOf(repo), { pattern: "delegate", autoStart: false, parallel: 4, fixRounds: 1, freshReviewer: true, delivery: "pull_request", review: true, planReview: false, finalReview: false, escalate: false, reviewBy: "reviewer", instructions: {} });
     const team = composerTeamOf({ "orchestrator.team": { workflow: { fixRounds: 0, autoStart: true, delivery: "merge" } } });
     assert.deepEqual(workflowOf(repo, team?.workflow), {
       pattern: "delegate",
@@ -383,6 +383,7 @@ describe("workflowOf", () => {
       planReview: false,
       finalReview: false,
       escalate: false,
+      reviewBy: "reviewer",
       instructions: {},
     });
   });
@@ -474,6 +475,17 @@ describe("careful workflow", () => {
     const finding = { severity: "blocking" as const, location: "plan", problem: "tâche manquante", fix: "ajouter les tests" };
     assert.match(planRevisionPrompt([finding], true), /propose_plan tool/);
     assert.ok(!planRevisionPrompt([finding], false).includes("propose_plan"));
+  });
+
+  it("asks the planner to review a task as its architect, with what it asked before and the task's criteria", () => {
+    const own = { ...task("a"), acceptance: ["ValueError levée"] };
+    const plan = { goal: "but", decisions: [], tasks: [own, task("b")], acceptance: [], outOfScope: [] };
+    const finding = { severity: "blocking" as const, location: "a.py:3", problem: "pas de test", fix: "ajouter le test" };
+    const prompt = plannerReviewPrompt(plan, own, "stat", "+x", [finding], "test ajouté");
+    assert.ok(prompt.includes("- ValueError levée"));
+    assert.ok(prompt.includes("pas de test"));
+    assert.ok(prompt.includes("```text\ntest ajouté\n```"));
+    assert.ok(prompt.includes("do not call propose_plan"));
   });
 
   it("keeps the careful workflow's id for itself", () => {

@@ -117,9 +117,11 @@ export function workflowChips(t: Translate, workflow: Workflow): Record<"planner
   return {
     planner: [t(workflow.autoStart ? "workflow.chipPlanDirect" : "workflow.chipPlanApproval"), ...(workflow.planReview ? [t("workflow.chipPlanReviewed")] : [])].join(" · "),
     implementer: [t("workflow.chipParallel", { count: workflow.parallel }), ...(workflow.escalate ? [t("workflow.chipEscalate")] : [])].join(" · "),
-    reviewer: workflow.review
-      ? `${t(workflow.freshReviewer ? "workflow.chipFreshReviewer" : "workflow.chipSameReviewer")} · ${fixes}`
-      : t("workflow.chipNoReview"),
+    reviewer: !workflow.review
+      ? t("workflow.chipNoReview")
+      : workflow.reviewBy === "planner"
+        ? `${t("workflow.chipPlannerReviews")} · ${fixes}`
+        : `${t(workflow.freshReviewer ? "workflow.chipFreshReviewer" : "workflow.chipSameReviewer")} · ${fixes}`,
     delivery: [...(workflow.finalReview ? [t("workflow.chipFinalReview")] : []), t(DELIVERY_TEXT[workflow.delivery].chip)].join(" · "),
   };
 }
