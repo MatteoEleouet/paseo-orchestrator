@@ -1,12 +1,12 @@
 {
   "id": "orchestrator",
   "name": "Orchestrator",
-  "description": "A planner designs, implementers code in parallel worktrees and a reviewer checks each task, with any Paseo model in any role and a workflow you shape step by step.",
+  "description": "Coding agents working together like Devin Fusion (a lead and a cheaper sidekick), as a planner and a parallel team in worktrees, or as an executor and its advisor, with any Paseo model in any role, an optional reviewer and your own instructions.",
   "media": ["assets/workflow-dialog.png", "assets/run-actions.png", "assets/model-menu.png"],
   "translations": {
     "fr": {
       "name": "Orchestrateur",
-      "description": "Un planificateur conçoit, des implémenteurs codent en parallèle dans leurs worktrees et un relecteur vérifie chaque tâche, avec n'importe quel modèle de Paseo dans chaque rôle et un workflow réglé étape par étape."
+      "description": "Des agents de code qui travaillent ensemble comme Devin Fusion (un chef et un second moins cher), en planificateur et équipe parallèle dans des worktrees, ou en exécutant et son conseiller, avec n'importe quel modèle de Paseo dans chaque rôle, un relecteur en option et tes propres consignes."
     }
   },
   "requirements": {

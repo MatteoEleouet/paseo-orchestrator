@@ -276,6 +276,22 @@ export const switchPattern = defineRpc({
   output: z.object({ agentId: z.string() }),
 });
 
+/**
+ * Opens a new conversation beside a started one, with a model of another provider and the same workflow: Paseo keeps
+ * a started conversation on its provider. Found by the same mark as a switch.
+ */
+export const forkConversation = defineRpc({
+  name: "orchestrator.conversation.fork",
+  input: z.object({
+    nonce: z.string().min(8),
+    provider: z.string().min(1),
+    model: z.string().min(1),
+    thinking: z.string().nullable(),
+    locale: LocaleSchema.default("en"),
+  }),
+  output: z.object({ agentId: z.string(), title: z.string() }),
+});
+
 /** Streams every run of the repository that owns the workspace, newest first. */
 export const watchRuns = defineSubscription({
   name: "orchestrator.runs.watch",

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - **Three workflows, Devin Fusion's by default.** The dialog shows the three ways of working as cards, each saying what it does and when it fits, with the saved workflows as chips under them: **Lead + sidekick** (the default), **Plan and delegate** and **Executor + advisor**; the options the former Careful, Launch and leave, Express and One task at a time set are switches in the dialog. New defaults: a plan starts without approval, the plan is not reviewed, the planner reviews each task, and a task still stuck goes to the planner's model. Settings left on the old defaults move to the new ones. A sidekick left unset is the settings' implementer, else the lead's own model.
 - **A running conversation's planner can change model** within its provider; the menu says why other providers are not offered there.
@@ -10,6 +10,8 @@
 - **The planner can review.** "Who reviews" offers the planner: each task's review goes on in the planner's own conversation, which already holds the plan, so the provider serves it from its cache.
 - **Escalation.** A task still blocked after its fix rounds can be handed, once, to an implementer on the planner's model, told what the review asked and what was tried.
 - **Per-role instructions**, for every role of every way of working (planner, implementer, reviewer, lead, sidekick, executor, advisor), in the dialog, the settings or a repository's `.agents/orchestrator.json`; higher limits (16 tasks at once, 10 fix rounds), and delivery as a draft pull request.
+- **Every provider, everywhere.** In a started conversation too, the lead's, planner's or executor's menu lists every provider's models. Paseo keeps a started conversation on its provider, so picking another provider's model offers to open a new conversation with it, beside this one, with the same workflow.
+- **Switch the way of working mid-conversation.** After a warning that the provider loses the conversation's cache, the conversation reloads with the new way of working's instructions and tools. Checked on Antigravity; Mistral Vibe keeps its first tools after a reload, so start a new conversation there.
 - **A reviewer for Lead + sidekick and Executor + advisor**, off by default. A read-only reviewer reads what the sidekick changed for a brief before the lead gets its report, or each executor turn that changed files; a blocking finding goes back to the sidekick or the executor for the fix rounds set, and the reviewer goes on from one review to the next for the cache.
 - **Hardened.** Read roles without a read-only mode only get a mode that asks before acting, and a planner's requests to edit files are refused. A plan found in a json block waits for you. Runs stopped by a daemon restart can be retried, their attempts' unfinished work is kept on their branch, and delivery ships only what was reviewed: a branch that moved since is refused. A commit hook that rewrites files is noted on the card. Git never prompts, merges into a checkout go one at a time, and pull requests target the repository the branch was pushed to.
 

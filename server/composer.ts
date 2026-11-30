@@ -4,8 +4,8 @@ import { jsonCandidates } from "../shared/json";
 import { parsePlan, PlanSchema } from "../shared/plan";
 import { z } from "zod";
 import { isReadOnlyMode, pickMode } from "../shared/provider";
-import { switchPattern } from "../shared/run";
-import { composerTeamOf, CREATED_PATTERN_KEY, PATTERN_KEY, PatternSchema, patternOf, SWITCH_KEY } from "../shared/settings";
+import { forkConversation, switchPattern } from "../shared/run";
+import { COMPOSER_TEAM_KEY, composerTeamOf, CREATED_PATTERN_KEY, modelRef, PATTERN_KEY, PatternSchema, patternOf, SWITCH_KEY } from "../shared/settings";
 import { ADVISOR_KEY, SIDEKICK_KEY, turnOutput, WORKER_KEY, type PaseoApi } from "./agents";
 import type { Engine } from "./engine";
 import {
@@ -211,6 +211,26 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     const appendSystemPrompt = [...(request.appendSystemPrompt ?? []), SWITCHED_PREFACE + instructions];
     return { ...request, tools: [...request.tools, tool], appendSystemPrompt };
   });
+
+  // A model of another provider for a started conversation: Paseo keeps its provider, so a new conversation opens
+  // beside it in the same workspace, with the same team and way of working, ready for the user's first message.
+  server.handle(forkConversation, ({ nonce, provider, model, thinking, locale }, { paseo }) =>
+    inLocale(locale, async () => {
+      const source = await agentMarked(paseo, nonce);
+      if (!source?.workspaceId) throw new UserError((t) => t.switchNotFound());
+      await paseo.agents.ref(source.id).setMetadata({ [SWITCH_KEY]: null }).catch(() => undefined);
+      const team = composerTeamOf(source.metadata);
+      if (!team) throw new UserError((t) => t.switchNotFound());
+      const title = source.title ?? "";
+      const created = await paseo.workspaces.ref(source.workspaceId).agents.create({
+        config: { provider: modelRef(provider, model), ...(thinking ? { thinkingOptionId: thinking } : {}) },
+        ...(title ? { title } : {}),
+        // The way of working goes along: the new conversation is set up for it when it is created.
+        metadata: { [COMPOSER_TEAM_KEY]: { ...team, workflow: { ...team.workflow, pattern: patternOf(source.metadata) } } },
+      });
+      return { agentId: created.id, title };
+    }),
+  );
 
   // A switch to another way of working: the composer marked its agent, which is found by that mark, given its new
   // pattern and reloaded, so it opens again with that pattern's tools and instructions.
