@@ -40,8 +40,10 @@ Première fois ? Suis le [guide de démarrage](docs/getting-started.fr.md).
 2. **Branche d'intégration.** `orchestrator/<demande>-<id>` part de la branche courante, dans son propre worktree.
 3. **Tâches en parallèle.** Chaque tâche prête tourne dans un worktree branché sur l'intégration. Une tâche dont une dépendance échoue est bloquée.
 4. **Relecture.** L'orchestrateur calcule lui-même le diff et le donne à un relecteur neuf, en lecture seule, qui rend un verdict JSON.
-5. **Corrections.** Les constats bloquants repartent chez le même implémenteur, au plus N tours, chacun suivi d'une nouvelle relecture.
-6. **Fusion.** Une tâche validée est commitée dans sa branche puis fusionnée, une à la fois, dans l'intégration. Quand une tâche fusionnée avant elle a modifié les mêmes lignes, la tâche est rejouée sur la dernière version de l'intégration : son implémenteur résout le conflit et un nouveau relecteur la vérifie à nouveau. Après deux rejeux, la tâche échoue.
+5. **Corrections.** Les constats bloquants repartent chez le même implémenteur, au plus N tours. Après chaque tour, le relecteur de la tâche continue : il ne voit que ce qui a changé depuis son verdict et vérifie d'abord ses constats. **Un relecteur neuf à chaque tour**, dans les réglages, en démarre un nouveau à la place, à qui l'on dit ce que la relecture précédente demandait.
+6. **Fusion.** Une tâche validée est commitée dans sa branche puis fusionnée, une à la fois, dans l'intégration. Quand une tâche fusionnée avant elle a modifié les mêmes lignes, la tâche est rejouée sur la dernière version de l'intégration : son implémenteur résout le conflit et le relecteur revérifie tout le changement. Après deux rejeux, la tâche échoue.
+
+Les prompts commencent par ce que toutes les tâches d'une exécution partagent (règles, format de réponse, plan) et finissent par la partie propre à la tâche, et les agents continuent plutôt que de repartir de zéro : les fournisseurs servent ainsi l'essentiel de chaque prompt depuis leur cache. La vue d'une exécution affiche, par rôle, les tokens envoyés et la part servie par le cache, pour les fournisseurs dont on connaît le comptage (Claude, Codex, OpenCode, Mistral Vibe, Antigravity).
 
 Une fois l'exécution terminée, sa carte et le panneau proposent :
 
@@ -75,6 +77,7 @@ Un dépôt peut commiter sa propre équipe dans `.agents/orchestrator.json`. Ell
   "modes": { "implementer": "@full", "reviewer": "auto" },
   "parallel": 2,
   "fixRounds": 1,
+  "freshReviewer": false,
   "timeoutMinutes": { "review": 10 }
 }
 ```

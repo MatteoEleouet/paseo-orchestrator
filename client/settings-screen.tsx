@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { type PluginSurfaceProps, useSettings } from "@getpaseo/plugin/client";
-import { SettingsAction, SettingsCard, SettingsSection, SettingsSelect } from "@getpaseo/plugin/client/ui";
+import { SettingsAction, SettingsCard, SettingsSection, SettingsSelect, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { Text, View } from "react-native";
 import {
   MAX_FIX_ROUNDS,
@@ -73,6 +73,12 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
             value={values.fixRounds}
             choices={range(0, MAX_FIX_ROUNDS)}
             onChange={(fixRounds) => save({ ...values, fixRounds })}
+          />
+          <SettingsSwitch
+            label={t("settings.freshReviewer")}
+            hint={t("settings.freshReviewerHint")}
+            value={values.freshReviewer}
+            onValueChange={(freshReviewer) => save({ ...values, freshReviewer })}
           />
           <NumberSelect
             label={t("settings.planTimeout")}

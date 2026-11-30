@@ -256,6 +256,21 @@ describe("stagedChanges from a task's base", () => {
     assert.match(diff, /\+\+\+ b\/later\.txt/);
     assert.doesNotMatch((await stagedChanges(dir)).diff, /sneaky/);
   });
+
+  it("from the tree a reviewer judged, shows only the fixes made since, a self-commit included", async () => {
+    const { dir, shown } = await taskUnderReview();
+    await writeFile(join(dir, "feature.txt"), "fixed\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "--quiet", "-m", "self commit");
+    await writeFile(join(dir, "fix.txt"), "added by the fix\n");
+
+    const { stat, diff } = await stagedChanges(dir, shown.tree);
+    assert.match(diff, /-new\n\+fixed/);
+    assert.match(diff, /\+\+\+ b\/fix\.txt/);
+    assert.doesNotMatch(diff, /app\.txt/);
+    assert.match(stat, /2 files changed/);
+    assert.equal((await stagedChanges(dir, (await reviewedState(dir)).tree)).diff, "");
+  });
 });
 
 describe("mergeBranch", () => {

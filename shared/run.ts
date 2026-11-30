@@ -3,6 +3,7 @@ import { z } from "zod";
 import { LocaleSchema } from "./locale";
 import { PlanSchema } from "./plan";
 import { PerRoleSchema, ProfileSchema, RoleChoiceSchema, RoleProfileSchema, type Profile } from "./settings";
+import { RunUsageSchema } from "./usage";
 import { FindingSchema, VerdictSchema } from "./verdict";
 
 export const RunStatusSchema = z.enum([
@@ -91,6 +92,8 @@ export const RunSchema = z.object({
   mergedAt: z.string().nullable().default(null),
   /** Where a pull request would push the integration branch, found when the run finished; null when there is no remote. */
   remote: z.string().nullable().optional(),
+  /** Tokens each role's turns sent and how many the provider served from its cache, for providers whose counting is known. */
+  usage: RunUsageSchema.default({}),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

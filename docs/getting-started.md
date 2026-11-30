@@ -65,7 +65,7 @@ The **Orchestrator** panel of the workspace keeps the repository's history. From
 
 ## 7. Set your default team
 
-**Settings → Plugins → Orchestrator** holds the team every run starts from: each role's model, effort and, for the implementer and the reviewer, their mode. It also sets how many tasks run in parallel, how many fix rounds a task gets, and the timeouts.
+**Settings → Plugins → Orchestrator** holds the team every run starts from: each role's model, effort and, for the implementer and the reviewer, their mode. It also sets how many tasks run in parallel, how many fix rounds a task gets, whether each round gets a fresh reviewer, and the timeouts.
 
 A repository can commit its own team in `.agents/orchestrator.json`; it wins over the settings. See the [README](../README.md#team-file) for the format.
 
