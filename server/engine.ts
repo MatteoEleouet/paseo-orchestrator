@@ -821,9 +821,10 @@ export class Engine {
     await this.save(run, paseo);
     // A change the final review did not clear (findings left, or no review at all) waits for the user on the card.
     // A review the user asked for and that could not run holds delivery, the plan's as much as the final one.
+    // A commit hook's rewrite nobody reviewed holds it too, unless the final review read the whole change since.
+    const finalCleared = run.finalReview?.status === "passed" || run.finalReview?.status === "fixed";
     const cleared =
-      run.planReview?.status !== "failed" &&
-      (run.finalReview === null || run.finalReview.status === "passed" || run.finalReview.status === "fixed");
+      run.planReview?.status !== "failed" && (finalCleared || (run.finalReview === null && !run.hookRewrote));
     if (run.status === "done" && cleared) await this.deliver(run, paseo, limits.delivery);
   }
 
@@ -886,6 +887,9 @@ export class Engine {
     }
     // The composer's planner is the user's conversation: never archived, its plan intercepted on the way in,
     // whether by its tool, by a json block, or after a correction of that block, until the plan's timeout.
+    // Never into the user's turn: the request waits until the conversation is free, and the revision's own time
+    // only starts then.
+    await this.idle(run, paseo.agents.ref(plannerId), limits.planMs);
     const revised = new Promise<Plan>((resolve) => this.revisions.set(plannerId, { run, resolve }));
     const signal = this.signalOf(run);
     let stop = () => {};
@@ -899,8 +903,6 @@ export class Engine {
       };
     });
     try {
-      // Never into the user's turn: the request waits until the conversation is free.
-      await this.idle(run, paseo.agents.ref(plannerId), limits.planMs);
       await paseo.agents.ref(plannerId).send(planRevisionPrompt(findings, true));
       const plan = await Promise.race([revised, stopped]);
       this.checkpoint(run);
@@ -1158,6 +1160,7 @@ export class Engine {
         const touched = await treeChanges(directory, thread.shownTree, committed).catch(() => null);
         const files = touched?.stat.split(/\r?\n/).slice(0, -1).map((line) => line.split("|")[0].trim()) ?? [];
         run.notes.push(textOf(run).noteHookChanged(task.title, files.join(", ")));
+        run.hookRewrote = true;
       }
       const conflicts = await this.serial.run(run.id, () =>
         mergeBranch(integration.directory, branch, `Merge ${branch} (orchestrator: ${task.title})`),

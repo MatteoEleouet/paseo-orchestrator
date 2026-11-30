@@ -35,7 +35,7 @@ function advises(metadata: Readonly<Record<string, unknown>> | null | undefined)
 
 /** Tools that change files, which a planner is refused whatever its mode. */
 const WRITING_TOOL =
-  /^(write|edit|multiedit|multi_edit|notebookedit|notebook_edit|str_replace|str_replace_editor|apply_patch|patch|create_file|write_file|edit_file|delete_file)$/i;
+  /^(write|edit|multiedit|multi_edit|notebookedit|notebook_edit|str_replace|str_replace_editor|apply_patch|apply_diff|patch|create_file|write_file|edit_file|delete_file)$/i;
 const PLANNER_WRITE_DENIAL = "You are the planner: you do not modify files. Put this change in the plan instead.";
 
 /** Set once the orchestrator reminded a planner of its role, so it never repeats it. */
@@ -156,8 +156,12 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
   // change files is refused at once. Commands that only read still reach the user.
   server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
     if (!composerTeamOf(agent.metadata) || patternOf(agent.metadata) !== "delegate") return;
-    // The tool's own name, never its title: a read such as `grep createUser` must not read as a write.
-    if (request.kind !== "tool" || !WRITING_TOOL.test(request.name.split(/[.:/]/).at(-1) ?? "")) return;
+    // Paseo's own reading of the request first, then the tool's own name, never its title: a read such as
+    // `grep createUser` must not read as a write.
+    if (request.kind !== "tool") return;
+    const detail = (request as { detail?: { type?: unknown } }).detail?.type;
+    const name = request.name.split(/[.:/]|__/).at(-1) ?? "";
+    if (detail !== "edit" && detail !== "write" && !WRITING_TOOL.test(name)) return;
     await paseo.agents
       .ref(agent.id)
       .respondToPermission({ requestId: request.id, response: { behavior: "deny", message: PLANNER_WRITE_DENIAL } })
@@ -190,11 +194,11 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     if (jsonCandidates(output.text).length > 0 && PLAN_JSON.test(output.text)) {
       const parsed = parsePlan(output.text);
       if (parsed.ok) {
-        corrected.delete(agent.id);
         const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
         // A plan found in a json block may be a draft the planner was only showing: it waits for the user.
         try {
           await inLocale(locale, () => engine.proposePlan(agent.id, parsed.value, paseo, false));
+          corrected.delete(agent.id);
         } catch (error) {
           // Thrown in a hook, nobody would read it: the planner hears why, once, when it is free.
           if (!corrected.has(agent.id) && (await idle())) {

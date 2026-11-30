@@ -261,6 +261,17 @@ describe("stagedChanges from a task's base", () => {
     assert.doesNotMatch((await stagedChanges(dir)).diff, /sneaky/);
   });
 
+  it("shows a text file .gitattributes hides, and a real binary file as one line", async () => {
+    const dir = await committedTask({ "task.txt": "task\n" });
+    await writeFile(join(dir, ".gitattributes"), "hidden.ts -diff\n");
+    await writeFile(join(dir, "hidden.ts"), "export const secret = 1;\n");
+    await writeFile(join(dir, "logo.bin"), Buffer.from([0, 1, 2, 0, 255]));
+
+    const { diff } = await stagedChanges(dir);
+    assert.match(diff, /\+export const secret = 1;/);
+    assert.match(diff, /Binary files \/dev\/null and b\/logo\.bin differ/);
+    assert.ok(!diff.includes("\0"));
+  });
 });
 
 describe("treeChanges", () => {
@@ -315,7 +326,8 @@ describe("writes after an agent switched branches", () => {
     await keepLeftovers(dir, "main", "leftovers");
     assert.equal(git(dir, "rev-parse", "HEAD"), elsewhere);
     assert.equal(git(dir, "rev-parse", "main"), before);
-    assert.match(git(dir, "status", "--porcelain"), /stray\.txt/);
+    // The work is kept apart, under a ref of its own.
+    assert.match(git(dir, "diff", "--name-only", "HEAD", "refs/orchestrator/leftovers/main"), /stray\.txt/);
   });
 });
 

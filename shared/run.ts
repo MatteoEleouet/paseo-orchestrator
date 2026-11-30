@@ -113,6 +113,8 @@ export const RunSchema = z.object({
     .nullable(),
   /** The plan's review before any code, when the workflow asks for it. */
   planReview: CheckSchema.nullable().default(null),
+  /** A commit hook rewrote reviewed work: only a final review that read the whole change lets it ship on its own. */
+  hookRewrote: z.boolean().optional(),
   /** The whole change's review once every task merged, when the workflow asks for it. */
   finalReview: CheckSchema.nullable().default(null),
   tasks: z.array(TaskStateSchema),

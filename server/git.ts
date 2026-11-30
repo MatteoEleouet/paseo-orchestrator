@@ -84,7 +84,7 @@ export async function stagedChanges(dir: string, base = "HEAD"): Promise<{ stat:
   await git(dir, ["add", "-A"]);
   const [stat, diff] = await Promise.all([
     git(dir, ["diff", "--cached", "--stat", ...PLAIN_DIFF, base]),
-    git(dir, ["diff", "--cached", ...PLAIN_DIFF, base]),
+    readableDiff(dir, ["--cached", base]),
   ]);
   return { stat, diff };
 }
@@ -96,9 +96,32 @@ export async function stagedChanges(dir: string, base = "HEAD"): Promise<{ stat:
 export async function treeChanges(dir: string, from: string, to: string): Promise<{ stat: string; diff: string }> {
   const [stat, diff] = await Promise.all([
     git(dir, ["diff", "--stat", ...PLAIN_DIFF, from, to]),
-    git(dir, ["diff", ...PLAIN_DIFF, from, to]),
+    readableDiff(dir, [from, to]),
   ]);
   return { stat, diff };
+}
+
+/**
+ * The diff a reviewer reads. A real binary file shows as one line; a text file that git only calls binary, because
+ * `.gitattributes` marks it `-diff` or `binary`, shows its lines, so nothing merges unseen.
+ */
+async function readableDiff(dir: string, range: string[]): Promise<string> {
+  const numstat = await git(dir, ["diff", "--numstat", "-z", "--no-renames", ...PLAIN_DIFF, ...range]);
+  const binary = numstat
+    .split("\0")
+    .filter((entry) => entry.startsWith("-\t-\t"))
+    .map((entry) => entry.slice(4));
+  const shown: string[] = [];
+  for (const path of binary) {
+    // Too big to read back is binary enough.
+    const text = await git(dir, ["diff", "--text", "--no-renames", ...PLAIN_DIFF, ...range, "--", `:(literal)${path}`]).catch(() => "\0");
+    if (!text.includes("\0")) shown.push(path);
+  }
+  if (shown.length === 0) return git(dir, ["diff", ...PLAIN_DIFF, ...range]);
+  const excluded = shown.map((path) => `:(exclude,literal)${path}`);
+  const rest = await git(dir, ["diff", ...PLAIN_DIFF, ...range, "--", ".", ...excluded]);
+  const texts = await git(dir, ["diff", "--text", "--no-renames", ...PLAIN_DIFF, ...range, "--", ...shown.map((path) => `:(literal)${path}`)]);
+  return [rest, texts].filter(Boolean).join("\n");
 }
 
 /** What a reviewer is shown: the branch, its tip and the staged tree, and the git setup that will commit it. */
@@ -210,14 +233,20 @@ export function treeOf(dir: string, revision = "HEAD"): Promise<string> {
  * cancelled task's work can still be read. No hook runs: this is a record, not a delivery.
  */
 export async function keepLeftovers(dir: string, branch: string, message: string): Promise<void> {
-  // Only on the attempt's own branch: an agent that switched elsewhere must not get its work committed there.
-  if (!(await onBranch(dir, branch))) return;
   await git(dir, ["add", "-A"]);
   const staged = await git(dir, ["diff", "--cached", "--quiet"]).then(
     () => false,
     () => true,
   );
-  if (staged) await git(dir, ["commit", "--no-verify", "-m", message], WRITE_TIMEOUT_MS);
+  if (!staged) return;
+  if (await onBranch(dir, branch)) {
+    await git(dir, ["commit", "--no-verify", "-m", message], WRITE_TIMEOUT_MS);
+    return;
+  }
+  // An agent that switched elsewhere must not get its work committed there: it is kept under a ref of its own,
+  // `refs/orchestrator/leftovers/<branch>`, and no branch moves.
+  const kept = await git(dir, ["stash", "create", message]);
+  if (kept) await git(dir, ["update-ref", `refs/orchestrator/leftovers/${branch}`, kept]);
 }
 
 /**
