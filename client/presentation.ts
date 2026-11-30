@@ -73,7 +73,7 @@ export function workflowSteps(t: Translate, workflow: Workflow): string {
     t(workflow.autoStart ? "workflow.stepPlanDirect" : "workflow.stepPlan"),
     ...(workflow.planReview ? [t("workflow.stepPlanReview")] : []),
     t("workflow.stepCode"),
-    t(workflow.freshReviewer ? "workflow.stepFreshReview" : "workflow.stepReview"),
+    ...(workflow.review ? [t(workflow.freshReviewer ? "workflow.stepFreshReview" : "workflow.stepReview")] : []),
     ...(workflow.finalReview ? [t("workflow.stepFinalReview")] : []),
   ];
   if (workflow.delivery === "pull_request") steps.push(t("workflow.stepPullRequest"));
@@ -87,7 +87,9 @@ export function workflowChips(t: Translate, workflow: Workflow): Record<"planner
   return {
     planner: [t(workflow.autoStart ? "workflow.chipPlanDirect" : "workflow.chipPlanApproval"), ...(workflow.planReview ? [t("workflow.chipPlanReviewed")] : [])].join(" · "),
     implementer: t("workflow.chipParallel", { count: workflow.parallel }),
-    reviewer: `${t(workflow.freshReviewer ? "workflow.chipFreshReviewer" : "workflow.chipSameReviewer")} · ${fixes}`,
+    reviewer: workflow.review
+      ? `${t(workflow.freshReviewer ? "workflow.chipFreshReviewer" : "workflow.chipSameReviewer")} · ${fixes}`
+      : t("workflow.chipNoReview"),
     delivery: [...(workflow.finalReview ? [t("workflow.chipFinalReview")] : []), t(DELIVERY_TEXT[workflow.delivery].chip)].join(" · "),
   };
 }

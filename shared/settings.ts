@@ -117,6 +117,8 @@ export const WorkflowSchema = z.object({
   fixRounds: FixRoundsSchema,
   freshReviewer: z.boolean(),
   delivery: DeliverySchema,
+  /** Each task is reviewed before it merges. Off, a task merges once it changed something, unreviewed. */
+  review: z.boolean(),
   /** A reviewer checks the plan before any code, and the planner corrects it once if asked. More tokens. */
   planReview: z.boolean(),
   /** A reviewer judges the whole change once every task merged, before delivery. More tokens. */
@@ -128,8 +130,8 @@ export type WorkflowOverrides = z.infer<typeof WorkflowOverridesSchema>;
 
 /** The workflow of the settings, with a conversation's own options on top. */
 export function workflowOf(settings: OrchestratorSettings, overrides: WorkflowOverrides = {}): Workflow {
-  const { autoStart, parallel, fixRounds, freshReviewer, delivery, planReview, finalReview } = settings;
-  return { autoStart, parallel, fixRounds, freshReviewer, delivery, planReview, finalReview, ...overrides };
+  const { autoStart, parallel, fixRounds, freshReviewer, delivery, review, planReview, finalReview } = settings;
+  return { autoStart, parallel, fixRounds, freshReviewer, delivery, review, planReview, finalReview, ...overrides };
 }
 
 /**
@@ -306,6 +308,7 @@ export const orchestratorSettings = defineSettings({
     autoStart: z.boolean().default(false),
     /** What a run that finished with every task merged does with its integration branch. */
     delivery: DeliverySchema.default("manual"),
+    review: z.boolean().default(true),
     planReview: z.boolean().default(false),
     finalReview: z.boolean().default(false),
     /**
@@ -334,6 +337,7 @@ export const RepoConfigSchema = z.object({
   parallel: ParallelSchema.optional(),
   fixRounds: FixRoundsSchema.optional(),
   freshReviewer: z.boolean().optional(),
+  review: z.boolean().optional(),
   planReview: z.boolean().optional(),
   finalReview: z.boolean().optional(),
   // No `autoStart` nor `delivery`: whether a plan waits for approval and whether a run pushes or merges are the
@@ -366,6 +370,7 @@ export function withRepoConfig(host: OrchestratorSettings, repo: RepoConfig): Or
     parallel: repo.parallel ?? host.parallel,
     fixRounds: repo.fixRounds ?? host.fixRounds,
     freshReviewer: repo.freshReviewer ?? host.freshReviewer,
+    review: repo.review ?? host.review,
     planReview: repo.planReview ?? host.planReview,
     finalReview: repo.finalReview ?? host.finalReview,
     autoStart: host.autoStart,

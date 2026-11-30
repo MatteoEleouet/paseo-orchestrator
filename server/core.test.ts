@@ -362,9 +362,9 @@ describe("withRepoConfig", () => {
 describe("workflowOf", () => {
   it("takes the settings' options, a repository's on top, and a conversation's last", () => {
     const host = hostSettings({ parallel: 4, delivery: "pull_request" });
-    assert.deepEqual(workflowOf(host), { autoStart: false, parallel: 4, fixRounds: 2, freshReviewer: false, delivery: "pull_request", planReview: false, finalReview: false });
+    assert.deepEqual(workflowOf(host), { autoStart: false, parallel: 4, fixRounds: 2, freshReviewer: false, delivery: "pull_request", review: true, planReview: false, finalReview: false });
     const repo = withRepoConfig(host, RepoConfigSchema.parse({ fixRounds: 1, freshReviewer: true }));
-    assert.deepEqual(workflowOf(repo), { autoStart: false, parallel: 4, fixRounds: 1, freshReviewer: true, delivery: "pull_request", planReview: false, finalReview: false });
+    assert.deepEqual(workflowOf(repo), { autoStart: false, parallel: 4, fixRounds: 1, freshReviewer: true, delivery: "pull_request", review: true, planReview: false, finalReview: false });
     const team = composerTeamOf({ "orchestrator.team": { workflow: { fixRounds: 0, autoStart: true, delivery: "merge" } } });
     assert.deepEqual(workflowOf(repo, team?.workflow), {
       autoStart: true,
@@ -372,6 +372,7 @@ describe("workflowOf", () => {
       fixRounds: 0,
       freshReviewer: true,
       delivery: "merge",
+      review: true,
       planReview: false,
       finalReview: false,
     });

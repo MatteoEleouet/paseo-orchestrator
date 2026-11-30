@@ -312,6 +312,9 @@ function ComposerWorkflowEditor({
       row: reviewer,
       options: (
         <>
+          <OptionRow {...option("review")} label={t("workflow.reviewTasks")} hint={workflow.review ? undefined : t("workflow.reviewOffHint")}>
+            <OptionSwitch theme={theme} value={workflow.review} onChange={(value) => set("review", value)} />
+          </OptionRow>
           <OptionRow {...option("fixRounds")} label={t("workflow.fixRounds")} hint={t("workflow.fixRoundsHint")}>
             <Stepper
               theme={theme}

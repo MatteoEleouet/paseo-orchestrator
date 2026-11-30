@@ -98,7 +98,7 @@ type StartInput = RpcInput<typeof startRun>;
 type TurnStart = Parameters<typeof finishTurn>[1];
 
 /** What the run needs from the settings once the plan is approved. */
-interface Limits extends Pick<Workflow, "parallel" | "fixRounds" | "freshReviewer" | "delivery" | "planReview" | "finalReview"> {
+interface Limits extends Pick<Workflow, "parallel" | "fixRounds" | "freshReviewer" | "delivery" | "review" | "planReview" | "finalReview"> {
   planMs: number;
   implementMs: number;
   reviewMs: number;
@@ -906,6 +906,8 @@ export class Engine {
     // Elsewhere, a line that looks like a marker may be the task's content, such as docs about git.
     const marked = filesWithConflictMarkers(diff).filter((file) => scope.replayed.includes(file));
     if (marked.length > 0) return conflictMarkersVerdict(marked);
+    // Review turned off: a task that changed something and holds no conflict marker merges as it is.
+    if (!limits.review) return { verdict: "OK", findings: [] };
     if (diff.length > MAX_DIFF_CHARS) {
       throw new UserError((t) => t.diffTooLarge(MAX_DIFF_CHARS));
     }
@@ -1185,6 +1187,7 @@ function limitsOf(settings: OrchestratorSettings, workflow: Workflow = workflowO
     fixRounds: workflow.fixRounds,
     freshReviewer: workflow.freshReviewer,
     delivery: workflow.delivery,
+    review: workflow.review,
     planReview: workflow.planReview,
     finalReview: workflow.finalReview,
     planMs: minutes(settings.timeoutMinutes.plan),
