@@ -74,6 +74,7 @@ const StoredWorkflowSchema = WorkflowSchema.extend({
   review: z.boolean().default(true),
   planReview: z.boolean().default(false),
   finalReview: z.boolean().default(false),
+  companionReview: z.boolean().default(false),
 });
 
 export const RunSchema = z.object({

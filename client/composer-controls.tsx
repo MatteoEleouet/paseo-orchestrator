@@ -49,6 +49,7 @@ import {
   type ComposerTeam,
   type Profile,
   type RoleChoice,
+  type RoleInstructions,
   type Workflow,
   type WorkflowPreset,
 } from "../shared/settings";
@@ -194,8 +195,12 @@ export function WorkflowButton({ theme, layout }: PluginComposerItemProps) {
   );
   const label = shown ? (builtInWorkflowText(t, shown.id)?.name ?? shown.label) : "";
   const name = shown && holdsPreset(shown, team, plannerOf(composer), { ...workflowOf(settings.values), pattern: workflow.pattern }) ? label : `${label}*`;
-  // A way of working reads as its own name: "Lead + sidekick", not "Lead + sidekick: Lead + sidekick".
-  const title = !shown ? t("workflow.button", { steps }) : label === steps ? name : t("workflow.buttonNamed", { name, steps });
+  // A way of working reads as its own name once: "Lead + sidekick + review", not "Lead + sidekick: Lead + sidekick…".
+  const title = !shown
+    ? t("workflow.button", { steps })
+    : steps.startsWith(label)
+      ? name + steps.slice(label.length)
+      : t("workflow.buttonNamed", { name, steps });
   return (
     <>
       <Action title={title} icon="Workflow" onPress={() => setOpen(true)} />
@@ -297,7 +302,7 @@ function ComposerWorkflowEditor({
     });
   const option = (key: keyof Workflow) => ({ theme, isDefault: team.workflow[key] === undefined, onReset: () => reset(key) });
   // The user's own words for a role: the conversation's, else the settings'.
-  const instructionsField = (role: "planner" | "implementer" | "reviewer") => (
+  const instructionsField = (role: keyof RoleInstructions) => (
     <InstructionsField
       theme={theme}
       label={t("workflow.instructions")}
@@ -540,6 +545,40 @@ function ComposerWorkflowEditor({
       ),
     },
   ];
+  // The other ways of working's review: off by default, a read-only reviewer when on, its rounds and instructions.
+  const companionReviewStep = (who: "lead" | "executor"): WorkflowStep => ({
+    key: "companionReview",
+    title: t("workflow.companionReview"),
+    hint: t(who === "lead" ? "workflow.leadReviewHint" : "workflow.executorReviewHint"),
+    icon: ROLE_ICONS.reviewer,
+    badge: t("access.read"),
+    // It reads the user's own checkout, so always read-only: no mode to pick.
+    row: workflow.companionReview ? { ...reviewer, modes: undefined } : undefined,
+    toggle: <OptionSwitch theme={theme} value={workflow.companionReview} onChange={(value) => set("companionReview", value)} />,
+    off: workflow.companionReview ? undefined : { note: t(who === "lead" ? "workflow.leadReviewOff" : "workflow.executorReviewOff") },
+    options: (
+      <>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>
+          {t(who === "lead" ? "workflow.leadReviewNote" : "workflow.executorReviewNote")}
+        </Text>
+        <OptionRow
+          {...option("fixRounds")}
+          label={t("workflow.companionFixRounds")}
+          hint={t(who === "lead" ? "workflow.leadFixRoundsHint" : "workflow.executorFixRoundsHint")}
+        >
+          <Stepper
+            theme={theme}
+            label={t("workflow.companionFixRounds")}
+            value={workflow.fixRounds}
+            min={0}
+            max={MAX_FIX_ROUNDS}
+            onChange={(value) => set("fixRounds", value)}
+          />
+        </OptionRow>
+        {instructionsField("reviewer")}
+      </>
+    ),
+  });
   // The lead pattern: the lead that plans and reviews, and the sidekick it hands bounded tasks to.
   const leadSteps: WorkflowStep[] = [
     {
@@ -549,7 +588,12 @@ function ComposerWorkflowEditor({
       icon: ROLE_ICONS.planner,
       badge: t("access.write"),
       row: { ...planner, key: "lead", title: t("workflow.lead"), hint: t("workflow.leadHint"), access: "write" },
-      options: <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.leadNote")}</Text>,
+      options: (
+        <>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.leadNote")}</Text>
+          {instructionsField("lead")}
+        </>
+      ),
     },
     {
       key: "sidekick",
@@ -570,8 +614,14 @@ function ComposerWorkflowEditor({
         levelNote: team.sidekick ? undefined : t("team.defaultEffort"),
         modes: team.sidekick ? sidekickChoice.modes : undefined,
       },
-      options: <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.sidekickNote")}</Text>,
+      options: (
+        <>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.sidekickNote")}</Text>
+          {instructionsField("sidekick")}
+        </>
+      ),
     },
+    companionReviewStep("lead"),
   ];
   // The advisor pattern: two cards, the executor that does the work and the advisor it asks.
   const advisorSteps: WorkflowStep[] = [
@@ -583,9 +633,10 @@ function ComposerWorkflowEditor({
       badge: t("access.write"),
       row: { ...planner, key: "executor", title: t("workflow.executor"), hint: t("workflow.executorHint"), access: "write" },
       options: (
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>
-          {t("workflow.executorNote")}
-        </Text>
+        <>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.executorNote")}</Text>
+          {instructionsField("executor")}
+        </>
       ),
     },
     {
@@ -602,8 +653,14 @@ function ComposerWorkflowEditor({
         options: advisorChoice.options.filter((option) => option.id !== UNSET_ROLE),
         current: team.advisor ? advisorChoice.current : { id: UNSET_ROLE, label: t("workflow.chooseAdvisor"), detail: "" },
       },
-      options: <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.advisorNote")}</Text>,
+      options: (
+        <>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.advisorNote")}</Text>
+          {instructionsField("advisor")}
+        </>
+      ),
     },
+    companionReviewStep("executor"),
   ];
   return (
     <>

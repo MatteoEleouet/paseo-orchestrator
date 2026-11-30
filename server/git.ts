@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { lstat, readdir, readFile, readlink, rm, stat } from "node:fs/promises";
+import { lstat, mkdtemp, readdir, readFile, readlink, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execCommand } from "@getpaseo/plugin/server";
 import { errorMessage } from "../shared/format";
@@ -18,13 +19,13 @@ const FETCH_TIMEOUT_MS = 60_000;
  */
 const GIT_ENV = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_OPTIONAL_LOCKS: "0" };
 
-async function git(cwd: string, args: string[], timeout = READ_TIMEOUT_MS): Promise<string> {
+async function git(cwd: string, args: string[], timeout = READ_TIMEOUT_MS, env: Record<string, string> = {}): Promise<string> {
   // Paths as they are, not quoted with octal escapes, so a non-ASCII file name reads back as a path.
   const { stdout } = await execCommand("git", ["-c", "core.quotePath=false", ...args], {
     cwd,
     maxBuffer: MAX_BUFFER,
     timeout,
-    env: { ...process.env, ...GIT_ENV },
+    env: { ...process.env, ...GIT_ENV, ...env },
   });
   return stdout.trim();
 }
@@ -425,6 +426,23 @@ export async function uncommitSince(dir: string, branch: string, commit: string)
 /** Whether `dir` has `branch` checked out. */
 async function onBranch(dir: string, branch: string): Promise<boolean> {
   return (await git(dir, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "")) === branch;
+}
+
+/**
+ * The tree of what `dir` holds now, untracked files included and ignored ones left out, written through an index
+ * of its own: the user's index, and so what they staged, is never touched.
+ */
+export async function workingTree(dir: string): Promise<string> {
+  const folder = await mkdtemp(join(tmpdir(), "orchestrator-index-"));
+  const env = { GIT_INDEX_FILE: join(folder, "index") };
+  try {
+    // A repository without a commit yet starts from an empty index.
+    await git(dir, ["read-tree", "HEAD"], READ_TIMEOUT_MS, env).catch(() => undefined);
+    await git(dir, ["add", "-A"], WRITE_TIMEOUT_MS, env);
+    return await git(dir, ["write-tree"], READ_TIMEOUT_MS, env);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
 }
 
 /** The commit a branch points to now. */

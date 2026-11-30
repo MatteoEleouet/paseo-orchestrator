@@ -92,7 +92,16 @@ export const MAX_FIX_ROUNDS = 10;
 
 /** The user's own words for each role, added to what the orchestrator tells it. */
 export const RoleInstructionsSchema = z
-  .object({ planner: z.string().max(4_000), implementer: z.string().max(4_000), reviewer: z.string().max(4_000) })
+  .object({
+    planner: z.string().max(4_000),
+    implementer: z.string().max(4_000),
+    reviewer: z.string().max(4_000),
+    /** The other ways of working's roles: the chef and its second, the executor and its advisor. */
+    lead: z.string().max(4_000),
+    sidekick: z.string().max(4_000),
+    executor: z.string().max(4_000),
+    advisor: z.string().max(4_000),
+  })
   .partial();
 export type RoleInstructions = z.infer<typeof RoleInstructionsSchema>;
 
@@ -134,6 +143,11 @@ export const WorkflowSchema = z.object({
   escalate: z.boolean(),
   /** Who reviews each task: a reviewer of its own, or the planner in its conversation (its cache, its intent). */
   reviewBy: z.enum(["reviewer", "planner"]),
+  /**
+   * The other ways of working, reviewed too: each task the second finishes, or each turn of the executor that
+   * changed files, is read by a reviewer before the chef or the user goes on. More tokens.
+   */
+  companionReview: z.boolean(),
   instructions: RoleInstructionsSchema,
 });
 export type Workflow = z.infer<typeof WorkflowSchema>;
@@ -142,8 +156,21 @@ export type WorkflowOverrides = z.infer<typeof WorkflowOverridesSchema>;
 
 /** The workflow of the settings, with a conversation's own options on top. */
 export function workflowOf(settings: OrchestratorSettings, overrides: WorkflowOverrides = {}): Workflow {
-  const { pattern, autoStart, parallel, fixRounds, freshReviewer, delivery, review, reviewBy, planReview, finalReview, escalate, instructions } =
-    settings;
+  const {
+    pattern,
+    autoStart,
+    parallel,
+    fixRounds,
+    freshReviewer,
+    delivery,
+    review,
+    reviewBy,
+    planReview,
+    finalReview,
+    escalate,
+    companionReview,
+    instructions,
+  } = settings;
   // Instructions merge per role: a conversation that sets the reviewer's keeps the settings' for the others.
   return {
     pattern,
@@ -157,6 +184,7 @@ export function workflowOf(settings: OrchestratorSettings, overrides: WorkflowOv
     finalReview,
     escalate,
     reviewBy,
+    companionReview,
     ...overrides,
     instructions: { ...instructions, ...overrides.instructions },
   };
@@ -457,6 +485,7 @@ export const orchestratorSettings = defineSettings({
     planReview: z.boolean().default(false),
     finalReview: z.boolean().default(false),
     escalate: z.boolean().default(true),
+    companionReview: z.boolean().default(false),
     /** The lead reviews, like Devin Fusion's: its conversation already holds the plan, so the cache serves it. */
     reviewBy: z.enum(["reviewer", "planner"]).default("planner"),
     /**
@@ -491,6 +520,7 @@ export const RepoConfigSchema = z.object({
   finalReview: z.boolean().optional(),
   escalate: z.boolean().optional(),
   reviewBy: z.enum(["reviewer", "planner"]).optional(),
+  companionReview: z.boolean().optional(),
   // No `autoStart` nor `delivery`: whether a plan waits for approval and whether a run pushes or merges are the
   // user's own choice, which a repository someone cloned must not turn on.
   timeoutMinutes: TimeoutsSchema.partial().optional(),
@@ -525,6 +555,7 @@ export function withRepoConfig(host: OrchestratorSettings, repo: RepoConfig): Or
     review: repo.review === true || host.review,
     planReview: repo.planReview === true || host.planReview,
     finalReview: repo.finalReview === true || host.finalReview,
+    companionReview: repo.companionReview === true || host.companionReview,
     escalate: repo.escalate ?? host.escalate,
     reviewBy: repo.reviewBy ?? host.reviewBy,
     pattern: host.pattern,

@@ -133,7 +133,8 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     if (pattern === "advisor" || pattern === "lead") {
       // The executor or the lead works in the mode the user picked; it only learns about its helper. A read-only
       // mode left by the toggle would keep it from working: it gets its previous mode, or a writing one.
-      const instructions = pattern === "lead" ? LEAD_INSTRUCTIONS : EXECUTOR_INSTRUCTIONS;
+      const own = await engine.roleInstructions(team, pattern === "lead" ? "lead" : "executor").catch(() => undefined);
+      const instructions = (pattern === "lead" ? LEAD_INSTRUCTIONS : EXECUTOR_INSTRUCTIONS) + userInstructions(own);
       const systemPrompt = [request.config.systemPrompt, instructions].filter(Boolean).join("\n\n");
       const modes = (await paseo.providers.listModes(request.config.provider).catch(() => ({ modes: [] }))).modes ?? [];
       const current = modes.find((mode) => mode.id === request.config.modeId);
@@ -204,12 +205,9 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     // instructions, so the new ones come with each open and say they replace them.
     const created = PatternSchema.safeParse(request.metadata[CREATED_PATTERN_KEY]).data;
     if (!created || created === pattern) return { ...request, tools: [...request.tools, tool] };
-    const instructions =
-      pattern === "advisor"
-        ? EXECUTOR_INSTRUCTIONS
-        : pattern === "lead"
-          ? LEAD_INSTRUCTIONS
-          : ORCHESTRATOR_INSTRUCTIONS + userInstructions(await engine.plannerInstructions(team).catch(() => undefined));
+    const role = pattern === "advisor" ? "executor" : pattern === "lead" ? "lead" : "planner";
+    const standing = pattern === "advisor" ? EXECUTOR_INSTRUCTIONS : pattern === "lead" ? LEAD_INSTRUCTIONS : ORCHESTRATOR_INSTRUCTIONS;
+    const instructions = standing + userInstructions(await engine.roleInstructions(team, role).catch(() => undefined));
     const appendSystemPrompt = [...(request.appendSystemPrompt ?? []), SWITCHED_PREFACE + instructions];
     return { ...request, tools: [...request.tools, tool], appendSystemPrompt };
   });
@@ -230,8 +228,17 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
 
   server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
     const team = composerTeamOf(agent.metadata);
-    // An executor of the advisor pattern hands no plan over: nothing to catch or to remind.
-    if (outcome.kind !== "completed" || !team || advises(agent.metadata)) return;
+    if (outcome.kind !== "completed" || !team) return;
+    // An executor hands no plan over: its turn may only be reviewed, beside the conversation.
+    if (patternOf(agent.metadata) === "advisor") {
+      const said = await turnOutput(paseo.agents.ref(agent.id), turnId).catch(() => ({ text: "", tools: [] }));
+      void engine
+        .reviewExecutorTurn(paseo, agent.id, said.text)
+        .catch((error: unknown) => console.error("Orchestrator: reviewing an executor's turn failed", errorMessage(error)));
+      return;
+    }
+    // A lead hands no plan over either: nothing to catch or to remind.
+    if (advises(agent.metadata)) return;
     const handle = paseo.agents.ref(agent.id);
     const output = await turnOutput(handle, turnId);
     // An empty answer means a newer turn already started: nothing to read, and nothing to send into it.

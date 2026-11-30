@@ -396,9 +396,9 @@ describe("withRepoConfig", () => {
 describe("workflowOf", () => {
   it("takes the settings' options, a repository's on top, and a conversation's last", () => {
     const host = hostSettings({ parallel: 4, delivery: "pull_request" });
-    assert.deepEqual(workflowOf(host), { pattern: "lead", autoStart: true, parallel: 4, fixRounds: 2, freshReviewer: false, delivery: "pull_request", review: true, planReview: false, finalReview: false, escalate: true, reviewBy: "planner", instructions: {} });
+    assert.deepEqual(workflowOf(host), { pattern: "lead", autoStart: true, parallel: 4, fixRounds: 2, freshReviewer: false, delivery: "pull_request", review: true, planReview: false, finalReview: false, escalate: true, reviewBy: "planner", companionReview: false, instructions: {} });
     const repo = withRepoConfig(host, RepoConfigSchema.parse({ fixRounds: 1, freshReviewer: true }));
-    assert.deepEqual(workflowOf(repo), { pattern: "lead", autoStart: true, parallel: 4, fixRounds: 1, freshReviewer: true, delivery: "pull_request", review: true, planReview: false, finalReview: false, escalate: true, reviewBy: "planner", instructions: {} });
+    assert.deepEqual(workflowOf(repo), { pattern: "lead", autoStart: true, parallel: 4, fixRounds: 1, freshReviewer: true, delivery: "pull_request", review: true, planReview: false, finalReview: false, escalate: true, reviewBy: "planner", companionReview: false, instructions: {} });
     const team = composerTeamOf({ "orchestrator.team": { workflow: { fixRounds: 0, autoStart: true, delivery: "merge" } } });
     assert.deepEqual(workflowOf(repo, team?.workflow), {
       pattern: "lead",
@@ -412,6 +412,7 @@ describe("workflowOf", () => {
       finalReview: false,
       escalate: true,
       reviewBy: "planner",
+      companionReview: false,
       instructions: {},
     });
   });

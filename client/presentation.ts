@@ -88,8 +88,10 @@ export function deliveryHint(t: Translate, delivery: Delivery): string {
 
 /** The workflow at a glance, as the composer's button reads: "Plan → Code → Review → PR". */
 export function workflowSteps(t: Translate, workflow: Workflow): string {
-  if (workflow.pattern === "advisor") return t("workflow.stepAdvisor");
-  if (workflow.pattern === "lead") return t("workflow.stepLead");
+  // The other ways of working read as their name, with their review when it is on.
+  const reviewed = workflow.companionReview ? ` + ${t("workflow.withReview")}` : "";
+  if (workflow.pattern === "advisor") return t("workflow.stepAdvisor") + reviewed;
+  if (workflow.pattern === "lead") return t("workflow.stepLead") + reviewed;
   const steps = [
     t(workflow.autoStart ? "workflow.stepPlanDirect" : "workflow.stepPlan"),
     ...(workflow.planReview ? [t("workflow.stepPlanReview")] : []),

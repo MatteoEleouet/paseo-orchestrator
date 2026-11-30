@@ -32,6 +32,7 @@ import {
   type Pattern,
   type Profile,
   type Role,
+  type RoleInstructions,
   type Delivery,
   type Workflow,
 } from "../shared/settings";
@@ -43,11 +44,15 @@ import {
   finishTurn,
   firstUserMessage,
   ADVISOR_KEY,
+  COMPANION_REVIEWER_KEY,
+  REVIEW_ROUNDS_KEY,
+  REVIEWED_TREE_KEY,
   SIDEKICK_KEY,
   WORKER_KEY,
   type AgentHandle,
   type PaseoApi,
   type TurnOptions,
+  type TurnOutcome,
   type WorkspaceHandle,
 } from "./agents";
 import { githubRepoOf, openGitHubPullRequest, requireGitHubCli } from "./forge";
@@ -76,9 +81,16 @@ import {
   treeChanges,
   treeOf,
   uncommitSince,
+  workingTree,
 } from "./git";
 import {
   advisorPrompt,
+  companionFixPrompt,
+  companionReviewFollowUp,
+  companionReviewLeft,
+  companionReviewNote,
+  companionReviewPrompt,
+  REVIEW_SHAPE_REMINDER,
   advisorQuestion,
   escalationPrompt,
   plannerReviewPrompt,
@@ -181,6 +193,10 @@ export class Engine {
   private readonly sidekicks = new KeyedQueue();
   /** One sidekick task at a time per sidekick, past the tool call that handed it over. */
   private readonly sidekickTurns = new KeyedQueue();
+  /** An executor's turns are reviewed one after the other. */
+  private readonly executorTurns = new KeyedQueue();
+  /** The other ways of working's reviews, one at a time per lead or executor. */
+  private readonly companionReviews = new KeyedQueue();
   private readonly busySidekicks = new Set<string>();
   /** One task review at a time in a planner's conversation, for a workflow where the planner reviews. */
   private readonly plannerReviews = new KeyedQueue();
@@ -395,7 +411,7 @@ export class Engine {
       const advisor = await paseo.workspaces.ref(snapshot.workspaceId).agents.create({
         config: agentConfig(prepared.planner, "planner"),
         title: SERVER_TEXT[team.locale].advisorTitle(),
-        prompt: advisorPrompt(question),
+        prompt: advisorPrompt(question, workflowOf(settings, team.workflow).instructions.advisor),
         parent: executorId,
         labels: { "orchestrator.role": "advisor" },
         metadata: { [WORKER_KEY]: "advisor" },
@@ -410,6 +426,83 @@ export class Engine {
       const outcome = await finishTurn(advisor, (ms) => advisor.waitForFinish(ms), options);
       if (!outcome.ok) throw new UserError((t) => t.stepFailed(t.advisorTitle(), outcome.error(t)));
       return outcome.text;
+    });
+  }
+
+  /**
+   * The other ways of working's reviewer: judges what the sidekick did for a brief, or what the executor changed in
+   * a turn, between two trees of the owner's checkout. It runs read-only in the owner's workspace and goes on from
+   * one review to the next, so the provider serves what it already read from its cache. One review at a time per
+   * owner. Null when nothing changed.
+   */
+  reviewCompanion(
+    paseo: PaseoApi,
+    ownerId: string,
+    { what, asked, from, to }: { what: string; asked: string; from: string; to: string },
+  ): Promise<Verdict | null> {
+    return this.companionReviews.run(ownerId, async () => {
+      const owner = paseo.agents.ref(ownerId);
+      await owner.refresh();
+      const snapshot = owner.current();
+      const team = composerTeamOf(snapshot?.metadata);
+      if (!team || !snapshot?.workspaceId) throw new UserError((t) => t.executorWithoutWorkspace());
+      const changes = await treeChanges(snapshot.cwd, from, to);
+      if (changes.diff === "") return null;
+      const settings = await this.readSettings();
+      const workflow = workflowOf(settings, team.workflow);
+      // The reviewer picked in the dialog, else the settings' reviewer, else the owner's own model.
+      const own = snapshot.model ? modelRef(snapshot.provider, snapshot.model) : "";
+      const picked = team.reviewer ?? { profile: settings.roles.reviewer || own, thinking: null, mode: null };
+      const options = {
+        timeoutMs: minutes(settings.timeoutMinutes.review),
+        signal: new AbortController().signal,
+        access: "read" as const,
+        onPermission: IGNORE_PERMISSION,
+      };
+      const parsed = async (reviewer: AgentHandle, start: TurnStart): Promise<Verdict> => {
+        const outcome = await finishTurn(reviewer, start, options);
+        if (!outcome.ok) throw new UserError((t) => t.stepFailed(t.reviewerTitle(), outcome.error(t)));
+        const verdict = parseVerdict(outcome.text);
+        if (verdict.ok) return verdict.value;
+        // One more chance, in the same conversation: only the answer's shape was wrong.
+        const again = await finishTurn(reviewer, (ms) => reviewer.run(REVIEW_SHAPE_REMINDER, { timeoutMs: ms }), options);
+        const retried = again.ok ? parseVerdict(again.text) : null;
+        if (retried?.ok) return retried.value;
+        throw new UserError((t) => t.stepFailed(t.reviewerTitle(), verdict.error));
+      };
+      const choice = JSON.stringify([picked.profile, picked.thinking]);
+      const known = AdvisorRefSchema.safeParse(snapshot.metadata?.[COMPANION_REVIEWER_KEY]).data;
+      if (known) {
+        const reviewer = paseo.agents.ref(known.id);
+        const current = await reviewer.refresh().then(() => reviewer.current(), () => null);
+        const alive = current !== null && !current.archivedAt;
+        if (alive && known.choice === choice) {
+          const prompt = companionReviewFollowUp(what, asked, changes.stat, changes.diff);
+          return parsed(reviewer, (ms) => reviewer.run(prompt, { timeoutMs: ms, sourceAgentId: ownerId, activeTurnBehavior: "queue" }));
+        }
+        if (alive) await archiveAgent(reviewer);
+      }
+      const profile = resolveProfile(settings.profiles, picked.profile);
+      if (!profile) throw new UserError((t) => t.notAProfileOrModel(t.reviewerTitle(), picked.profile));
+      const thinking = picked.thinking ?? profile.thinking;
+      const reviewerProfile = { ...profile, ...(thinking ? { thinking } : {}) };
+      // Read-only, as a planner: it reads the user's own checkout, where nothing would undo a change.
+      const prepared = await prepareRoles(paseo, { planner: reviewerProfile, implementer: reviewerProfile, reviewer: reviewerProfile }, ["planner"]);
+      const reviewer = await paseo.workspaces.ref(snapshot.workspaceId).agents.create({
+        config: agentConfig(prepared.planner, "planner"),
+        title: SERVER_TEXT[team.locale].reviewerTitle(),
+        prompt: companionReviewPrompt(what, asked, changes.stat, changes.diff, workflow.instructions.reviewer),
+        parent: ownerId,
+        labels: { "orchestrator.role": "reviewer" },
+        metadata: { [WORKER_KEY]: "reviewer" },
+      });
+      try {
+        await owner.setMetadata({ [COMPANION_REVIEWER_KEY]: { id: reviewer.id, choice } });
+      } catch (error) {
+        await archiveAgent(reviewer);
+        throw error;
+      }
+      return parsed(reviewer, (ms) => reviewer.waitForFinish(ms));
     });
   }
 
@@ -432,6 +525,11 @@ export class Engine {
       const picked = team.sidekick ?? { profile: settings.roles.implementer || own, thinking: null, mode: null };
       if (!picked.profile) throw new UserError((t) => t.noSidekick());
       const choice = JSON.stringify([picked.profile, picked.thinking, picked.mode]);
+      const workflow = workflowOf(settings, team.workflow);
+      // With a review, what the checkout held when the brief started: the reviewer reads what changed since.
+      const reviewing = workflow.companionReview;
+      const checkout = snapshot.cwd;
+      let before: string | null = null;
       const known = AdvisorRefSchema.safeParse(snapshot.metadata?.[SIDEKICK_KEY]).data;
       let sidekick: AgentHandle | null = null;
       let start: TurnStart;
@@ -459,10 +557,11 @@ export class Engine {
         const mode = picked.mode;
         const chosen = { ...profile, ...(thinking ? { thinking } : {}), ...(mode ? { writeMode: mode } : {}) };
         const prepared = await prepareRoles(paseo, { planner: chosen, implementer: chosen, reviewer: chosen }, ["implementer"]);
+        if (reviewing) before = await workingTree(checkout).catch(() => null);
         const created = await paseo.workspaces.ref(snapshot.workspaceId).agents.create({
           config: agentConfig(prepared.implementer, "implementer"),
           title: SERVER_TEXT[team.locale].sidekickTitle(),
-          prompt: sidekickPrompt(brief),
+          prompt: sidekickPrompt(brief, workflow.instructions.sidekick),
           parent: leadId,
           labels: { "orchestrator.role": "sidekick" },
           metadata: { [WORKER_KEY]: "sidekick" },
@@ -488,12 +587,20 @@ export class Engine {
       };
       void this.sidekickTurns.run(worker.id, async () => {
         this.busySidekicks.add(worker.id);
-        const outcome = await finishTurn(worker, start, options).catch(
-          (error: unknown): { ok: false; error: Message } => ({ ok: false, error: () => messageIn(team.locale, error) }),
-        );
+        // A brief queued behind another starts from what the checkout holds once the earlier one is done.
+        if (reviewing && before === null) before = await workingTree(checkout).catch(() => null);
+        const turn = (begin: TurnStart) =>
+          finishTurn(worker, begin, options).catch(
+            (error: unknown): { ok: false; error: Message } => ({ ok: false, error: () => messageIn(team.locale, error) }),
+          );
+        const outcome = await turn(start);
         // A sidekick that did not finish stops, so the lead taking the work back is alone in the checkout.
         if (!outcome.ok) await archiveAgent(worker);
-        const report = sidekickReport(outcome.ok ? outcome.text : outcome.error(text), !outcome.ok);
+        let report = sidekickReport(outcome.ok ? outcome.text : outcome.error(text), !outcome.ok);
+        if (outcome.ok && reviewing && before) {
+          const review = await this.reviewSidekick(paseo, leadId, worker, brief, before, workflow.fixRounds, turn, text);
+          if (review) report = `${report}\n\n${review}`;
+        }
         this.busySidekicks.delete(worker.id);
         await lead
           .send(report, { sourceAgentId: worker.id, activeTurnBehavior: "queue" })
@@ -503,14 +610,107 @@ export class Engine {
     });
   }
 
+  /**
+   * Has a sidekick's work for a brief reviewed before the lead reads its report: blocking findings go back to the
+   * sidekick for at most `rounds` fixes. Returns what the review concluded, for the report.
+   */
+  private async reviewSidekick(
+    paseo: PaseoApi,
+    leadId: string,
+    worker: AgentHandle,
+    brief: string,
+    before: string,
+    rounds: number,
+    turn: (begin: TurnStart) => Promise<TurnOutcome>,
+    text: (typeof SERVER_TEXT)[keyof typeof SERVER_TEXT],
+  ): Promise<string> {
+    const checkout = (await worker.refresh().then(() => worker.current()?.cwd, () => undefined)) ?? "";
+    try {
+      for (let round = 0; ; round += 1) {
+        const after = await workingTree(checkout);
+        const verdict = await this.reviewCompanion(paseo, leadId, { what: "The lead's brief", asked: brief, from: before, to: after });
+        if (!verdict) return "";
+        const blocking = verdict.findings.filter((finding) => finding.severity === "blocking");
+        if (!isBlocking(verdict)) return companionReviewNote(true, []);
+        if (round >= rounds) return companionReviewNote(false, blocking);
+        const fixed = await turn((ms) =>
+          worker.run(companionFixPrompt(blocking), { timeoutMs: ms, sourceAgentId: leadId, activeTurnBehavior: "queue" }),
+        );
+        if (!fixed.ok) return companionReviewNote(false, blocking);
+      }
+    } catch (error) {
+      return text.companionReviewFailed(errorMessage(error));
+    }
+  }
+
   /** The pattern a conversation that picks none works in: the settings'. */
   async defaultPattern(): Promise<Pattern> {
     return (await this.readSettings()).pattern;
   }
 
   /** What the user wrote for the planner, for a composer planner started now: the conversation's, else the settings'. */
-  async plannerInstructions(team: { workflow: { instructions?: { planner?: string } } }): Promise<string | undefined> {
-    return team.workflow.instructions?.planner ?? (await this.readSettings()).instructions.planner;
+  plannerInstructions(team: { workflow: { instructions?: RoleInstructions } }): Promise<string | undefined> {
+    return this.roleInstructions(team, "planner");
+  }
+
+  /** What the user wrote for one role of a composer conversation: the conversation's, else the settings'. */
+  async roleInstructions(team: { workflow: { instructions?: RoleInstructions } }, role: keyof RoleInstructions): Promise<string | undefined> {
+    return team.workflow.instructions?.[role] ?? (await this.readSettings()).instructions[role];
+  }
+
+  /**
+   * The executor pattern with a review: after each turn of the executor that changed files, a reviewer reads what
+   * changed since the last approved state. Blocking findings go back to the executor, at most `fixRounds` times in
+   * a row; after that, it is asked to tell the user. Without a review, the approved state only follows the turns.
+   */
+  reviewExecutorTurn(paseo: PaseoApi, executorId: string, said: string): Promise<void> {
+    return this.executorTurns.run(executorId, async () => {
+      const executor = paseo.agents.ref(executorId);
+      await executor.refresh();
+      const snapshot = executor.current();
+      const team = composerTeamOf(snapshot?.metadata);
+      if (!team || !snapshot) return;
+      const workflow = workflowOf(await this.readSettings(), team.workflow);
+      const after = await workingTree(snapshot.cwd);
+      const stored = snapshot.metadata?.[REVIEWED_TREE_KEY];
+      // A conversation started before reviews tracked its state: its committed state is the reference.
+      const before = typeof stored === "string" ? stored : await treeOf(snapshot.cwd).catch(() => after);
+      if (!workflow.companionReview) {
+        await executor.setMetadata({ [REVIEWED_TREE_KEY]: after, [REVIEW_ROUNDS_KEY]: 0 });
+        return;
+      }
+      const rounds = Number(snapshot.metadata?.[REVIEW_ROUNDS_KEY] ?? 0) || 0;
+      // The turn where the executor tells the user what is left is not reviewed again: no loop.
+      if (rounds < 0) {
+        await executor.setMetadata({ [REVIEWED_TREE_KEY]: after, [REVIEW_ROUNDS_KEY]: 0 });
+        return;
+      }
+      const text = SERVER_TEXT[team.locale];
+      let verdict: Verdict | null;
+      try {
+        verdict = await this.reviewCompanion(paseo, executorId, { what: "The executor's own account of its turn", asked: said, from: before, to: after });
+      } catch (error) {
+        await executor.setMetadata({ [REVIEWED_TREE_KEY]: after, [REVIEW_ROUNDS_KEY]: 0 });
+        console.error("Orchestrator: reviewing an executor's turn failed", errorMessage(error));
+        await executor.send(text.companionReviewFailed(errorMessage(error)), { activeTurnBehavior: "queue", sourceAgentId: executorId }).catch(() => undefined);
+        return;
+      }
+      const reviewerId = AdvisorRefSchema.safeParse(executor.current()?.metadata?.[COMPANION_REVIEWER_KEY]).data?.id;
+      const from = { activeTurnBehavior: "queue" as const, ...(reviewerId ? { sourceAgentId: reviewerId } : {}) };
+      const blocking = verdict?.findings.filter((finding) => finding.severity === "blocking") ?? [];
+      if (!verdict || !isBlocking(verdict)) {
+        await executor.setMetadata({ [REVIEWED_TREE_KEY]: after, [REVIEW_ROUNDS_KEY]: 0 });
+        return;
+      }
+      if (rounds < workflow.fixRounds) {
+        // The approved state stays: the next review sees the whole change again, fixes included.
+        await executor.setMetadata({ [REVIEW_ROUNDS_KEY]: rounds + 1 });
+        await executor.send(companionFixPrompt(blocking), from);
+        return;
+      }
+      await executor.setMetadata({ [REVIEWED_TREE_KEY]: after, [REVIEW_ROUNDS_KEY]: -1 });
+      await executor.send(companionReviewLeft(blocking), from);
+    });
   }
 
   /** Shows the team now picked in the planner's composer on its plan waiting for approval. */

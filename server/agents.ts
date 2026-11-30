@@ -22,6 +22,11 @@ export const WORKER_KEY = "orchestrator.worker";
 export const ADVISOR_KEY = "orchestrator.advisor";
 /** Set on a lead of the lead pattern: its sidekick, continued from one brief to the next. */
 export const SIDEKICK_KEY = "orchestrator.sidekick";
+/** Set on a lead or an executor whose work is reviewed: its reviewer, continued from one review to the next. */
+export const COMPANION_REVIEWER_KEY = "orchestrator.reviewer";
+/** Set on a reviewed executor: the tree its reviewer last approved, and the fix rounds asked since. */
+export const REVIEWED_TREE_KEY = "orchestrator.reviewedTree";
+export const REVIEW_ROUNDS_KEY = "orchestrator.reviewRounds";
 
 export interface AgentConfig {
   /** `provider/model`, as Paseo names a model. */

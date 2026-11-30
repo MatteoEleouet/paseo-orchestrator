@@ -18,6 +18,7 @@ import {
   stagedChanges,
   treeChanges,
   uncommitSince,
+  workingTree,
 } from "./git";
 
 const roots: string[] = [];
@@ -271,6 +272,22 @@ describe("stagedChanges from a task's base", () => {
     assert.match(diff, /\+export const secret = 1;/);
     assert.match(diff, /Binary files \/dev\/null and b\/logo\.bin differ/);
     assert.ok(!diff.includes("\0"));
+  });
+});
+
+describe("workingTree", () => {
+  it("sees untracked work without touching what the user staged", async () => {
+    const dir = await committedTask({ "task.txt": "task\n" });
+    git(dir, "reset", "--quiet", "--soft", "HEAD");
+    await writeFile(join(dir, "staged.txt"), "staged\n");
+    git(dir, "add", "staged.txt");
+    await writeFile(join(dir, "loose.txt"), "not staged\n");
+    const staged = git(dir, "diff", "--cached", "--name-only");
+
+    const tree = await workingTree(dir);
+    assert.match(git(dir, "ls-tree", "--name-only", tree), /loose\.txt/);
+    assert.equal(git(dir, "diff", "--cached", "--name-only"), staged);
+    assert.match(git(dir, "status", "--porcelain"), /\?\? loose\.txt/);
   });
 });
 
