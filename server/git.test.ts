@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import {
   filesWithConflictMarkers,
+  freshestBase,
   mergeBranch,
   remoteFor,
   replayOnto,
@@ -333,5 +334,66 @@ describe("a replayed task", () => {
     git(dir, "commit", "--quiet", "-m", "task, replayed");
     git(dir, "checkout", "--quiet", "int");
     assert.deepEqual(await mergeBranch(dir, "task", "merge task"), []);
+  });
+});
+
+describe("freshestBase", () => {
+  /** A bare remote, a clone of it on `main`, and a second clone that pushes. */
+  async function cloneWithRemote() {
+    const root = await mkdtemp(join(tmpdir(), "orchestrator-fetch-"));
+    roots.push(root);
+    const remote = join(root, "remote.git");
+    git(root, "init", "--quiet", "--bare", "--initial-branch=main", remote);
+    const clone = async (name: string) => {
+      git(root, "clone", "--quiet", remote, name);
+      const dir = join(root, name);
+      git(dir, "config", "user.name", "Test");
+      git(dir, "config", "user.email", "test@example.com");
+      return dir;
+    };
+    const other = await clone("other");
+    await writeFile(join(other, "a.txt"), "one\n");
+    git(other, "add", "-A");
+    git(other, "commit", "--quiet", "-m", "one");
+    git(other, "push", "--quiet", "origin", "main");
+    const dir = await clone("work");
+    const push = async (file: string) => {
+      await writeFile(join(other, file), "x\n");
+      git(other, "add", "-A");
+      git(other, "commit", "--quiet", "-m", file);
+      git(other, "push", "--quiet", "origin", "main");
+    };
+    return { dir, push };
+  }
+
+  it("starts from the tracked branch when the local one only lags behind it", async () => {
+    const { dir, push } = await cloneWithRemote();
+    assert.deepEqual(await freshestBase(dir, "main"), { ref: "main", lagged: false, fetchError: null });
+    await push("b.txt");
+    assert.deepEqual(await freshestBase(dir, "main"), { ref: "origin/main", lagged: true, fetchError: null });
+    // The user's own branch is left where it was.
+    assert.equal(git(dir, "rev-list", "--count", "main"), "1");
+  });
+
+  it("keeps a local branch that has commits of its own", async () => {
+    const { dir, push } = await cloneWithRemote();
+    await push("b.txt");
+    await writeFile(join(dir, "mine.txt"), "mine\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "--quiet", "-m", "mine");
+    assert.deepEqual(await freshestBase(dir, "main"), { ref: "main", lagged: false, fetchError: null });
+  });
+
+  it("keeps the local branch when it tracks nothing or the remote cannot be read", async () => {
+    const { dir } = await cloneWithRemote();
+    git(dir, "checkout", "--quiet", "-b", "alone");
+    assert.deepEqual(await freshestBase(dir, "alone"), { ref: "alone", lagged: false, fetchError: null });
+    git(dir, "remote", "set-url", "origin", join(dir, "missing.git"));
+    const result = await freshestBase(dir, "main");
+    assert.equal(result.ref, "main");
+    assert.equal(result.lagged, false);
+    assert.ok(result.fetchError);
+    // Git's own reason, not Node's "Command failed: git fetch …" line.
+    assert.ok(!result.fetchError.startsWith("Command failed"), result.fetchError);
   });
 });

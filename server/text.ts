@@ -74,6 +74,10 @@ const en = {
   pullRequestTasks: () => "Tasks",
   pullRequestAcceptance: () => "Acceptance criteria",
   noteRepoTeam: (path: string) => `Team read from ${path}.`,
+  noteBaseLagged: (base: string, upstream: string) =>
+    `The local ${base} was behind ${upstream}: the run starts from ${upstream}.`,
+  noteFetchFailed: (base: string, reason: string) =>
+    `The branch ${base} tracks could not be fetched (${reason}): the run starts from the local ${base}.`,
   autoStartHeld: (busy: boolean): string =>
     busy
       ? "This plan waits for you: an earlier plan of this conversation is still running."
@@ -156,6 +160,9 @@ const fr: ServerText = {
   pullRequestTasks: () => "Tâches",
   pullRequestAcceptance: () => "Critères d'acceptation",
   noteRepoTeam: (path) => `Équipe lue dans ${path}.`,
+  noteBaseLagged: (base, upstream) => `${base} local était en retard sur ${upstream} : l'exécution part de ${upstream}.`,
+  noteFetchFailed: (base, reason) =>
+    `La branche que suit ${base} n'a pas pu être récupérée (${reason}) : l'exécution part de ${base} local.`,
   autoStartHeld: (busy) =>
     busy
       ? "Ce plan t'attend : un plan précédent de cette conversation est encore en cours."

@@ -46,6 +46,7 @@ import {
   commonDir,
   currentBranch,
   filesWithConflictMarkers,
+  freshestBase,
   hasTrackedChanges,
   hasUncommittedChanges,
   headOf,
@@ -569,10 +570,19 @@ export class Engine {
     }
     const wanted = existing?.branch ?? `orchestrator/${slugify(run.request)}-${run.id.slice(0, 6)}`;
     const worktreeSlug = worktreeSlugOf(run);
+    // A new integration branch starts from the freshest base: the local branch, or the one it tracks when
+    // the local one only lags behind.
+    let start = run.baseRef;
+    if (!existing) {
+      const base = await freshestBase(run.repoDir, run.baseRef);
+      start = base.ref;
+      if (base.lagged) run.notes.push(textOf(run).noteBaseLagged(run.baseRef, base.ref));
+      if (base.fetchError) run.notes.push(textOf(run).noteFetchFailed(run.baseRef, base.fetchError));
+    }
     const integration = await paseo.workspaces.create({
       source: existing
         ? { kind: "worktree", cwd: run.repoDir, action: "checkout", refName: wanted, worktreeSlug }
-        : { kind: "worktree", cwd: run.repoDir, action: "branch-off", refName: run.baseRef, branchName: wanted, worktreeSlug },
+        : { kind: "worktree", cwd: run.repoDir, action: "branch-off", refName: start, branchName: wanted, worktreeSlug },
       title: textOf(run).integrationTitle(shorten(run.request, 40)),
     });
     const directory = await directoryOf(integration);
