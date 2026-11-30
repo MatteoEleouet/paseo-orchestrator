@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { TextInput } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
-import { Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { BUILT_IN_WORKFLOWS, sameLabel, type WorkflowPreset } from "../shared/settings";
 import { useText } from "./i18n";
 import { Button, ChoiceChip } from "./kit";
@@ -19,6 +19,7 @@ export function WorkflowPicker({
   saving,
   onPick,
   onSave,
+  onRestore,
 }: {
   theme: PluginTheme;
   /** The default workflow first, then the saved ones. */
@@ -28,6 +29,8 @@ export function WorkflowPicker({
   saving: boolean;
   onPick(preset: WorkflowPreset): void;
   onSave(label: string): void;
+  /** Drops the changes made since the workflow in use was picked. */
+  onRestore(): void;
 }) {
   const { t } = useText();
   const [name, setName] = useState("");
@@ -60,7 +63,14 @@ export function WorkflowPicker({
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "700" }}>{t("workflow.presets")}</Text>
-        {modified ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{t("workflow.modified")}</Text> : null}
+        {modified ? (
+          <>
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{t("workflow.modified")} ·</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel={t("workflow.restore")} onPress={onRestore}>
+              <Text style={{ color: theme.colors.accent, fontSize: 12, textDecorationLine: "underline" }}>{t("workflow.restore")}</Text>
+            </Pressable>
+          </>
+        ) : null}
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
         {presets.map((preset) => (

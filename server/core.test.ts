@@ -19,6 +19,7 @@ import {
   patternOf,
   DEFAULT_WORKFLOW,
   holdsPreset,
+  LEAD_WORKFLOW,
   presetFrom,
   presetIdFor,
   sameLabel,
@@ -615,7 +616,7 @@ describe("migrateSettings", () => {
 
   it("leaves settings of the current version alone", () => {
     const saved = { profiles: [] };
-    assert.equal(migrateSettings(saved, 4), saved);
+    assert.equal(migrateSettings(saved, 5), saved);
   });
 
   it("moves settings left on the old defaults to the Devin Fusion ones, and keeps a real choice", () => {
@@ -625,6 +626,20 @@ describe("migrateSettings", () => {
       ["lead", true, true, "planner", 5],
     );
     assert.equal((migrateSettings({ pattern: "advisor" }, 3) as Record<string, unknown>).pattern, "advisor");
+  });
+
+  it("gives a workflow saved before ways of working existed the one there was then", () => {
+    const migrated = migrateSettings({ workflows: [{ id: "x", label: "X", workflow: { parallel: 1 } }, { id: "y", label: "Y", workflow: { pattern: "advisor" } }] }, 4) as {
+      workflows: { workflow: Record<string, unknown> }[];
+    };
+    assert.deepEqual(migrated.workflows.map((preset) => preset.workflow.pattern), ["delegate", "advisor"]);
+  });
+
+  it("reads a workflow switched off and on again, or set to its default, as unchanged", () => {
+    const defaults = workflowOf(hostSettings());
+    const team = composerTeamOf({ "orchestrator.team": { workflow: { autoStart: defaults.autoStart, pattern: "lead" } } })!;
+    assert.ok(holdsPreset(LEAD_WORKFLOW, { ...team, preset: "lead" }, null, defaults));
+    assert.ok(!holdsPreset(LEAD_WORKFLOW, { ...team, workflow: { ...team.workflow, parallel: 9 } }, null, defaults));
   });
 
   it("keeps the profiles and team older settings relied on, now that new installs get none", () => {

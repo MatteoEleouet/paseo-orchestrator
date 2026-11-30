@@ -231,12 +231,29 @@ export function presetFrom(team: ComposerTeam, planner: ComposerPlanner, id: str
  * Whether the conversation still holds what a workflow sets, so the dialog can say it was changed since. A
  * workflow that names no planner leaves the composer's model free.
  */
-export function holdsPreset(preset: WorkflowPreset, team: ComposerTeam, planner: ComposerPlanner | null): boolean {
+export function holdsPreset(
+  preset: WorkflowPreset,
+  team: ComposerTeam,
+  planner: ComposerPlanner | null,
+  defaults?: Workflow,
+): boolean {
   const same = (a: unknown, b: unknown) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
   if (!same(preset.implementer, team.implementer) || !same(preset.reviewer, team.reviewer)) return false;
   if (preset.advisor && !same(preset.advisor, team.advisor)) return false;
   if (preset.sidekick && !same(preset.sidekick, team.sidekick)) return false;
-  if (!same(preset.workflow, team.workflow)) return false;
+  // What each option ends up being, when the defaults are known: an option set to its default value, or switched
+  // off and on again, is not a change.
+  const effective = (workflow: WorkflowOverrides) =>
+    defaults
+      ? {
+          ...defaults,
+          ...workflow,
+          instructions: Object.fromEntries(
+            Object.entries({ ...defaults.instructions, ...workflow.instructions }).filter(([, text]) => text),
+          ),
+        }
+      : workflow;
+  if (!same(effective(preset.workflow), effective(team.workflow))) return false;
   // Null: a running agent, whose model a workflow does not change.
   if (!preset.planner || !planner) return true;
   const ref = planner.provider && planner.model ? modelRef(planner.provider, planner.model) : null;
@@ -376,10 +393,19 @@ const PROFILES_SINCE_V2 = ["mistral-large", "glm", "deepseek-vibe"];
  * saw them, while new installs start with none.
  */
 export function migrateSettings(values: unknown, fromVersion: number): unknown {
-  if (fromVersion >= 4 || typeof values !== "object" || values === null) return values;
+  if (fromVersion >= 5 || typeof values !== "object" || values === null) return values;
   const stored = { ...(values as Record<string, unknown> & { profiles?: unknown; roles?: unknown }) };
   // Version 4 works like Devin Fusion by default: the lead and its sidekick, a plan that starts without approval, the
   // planner that reviews and takes over a stuck task. Settings left on the old defaults move to the new ones.
+  // Version 5: a saved workflow names its way of working; one saved before had the only one there was then.
+  if (Array.isArray(stored.workflows)) {
+    stored.workflows = stored.workflows.map((entry: unknown) => {
+      if (typeof entry !== "object" || entry === null) return entry;
+      const preset = entry as { workflow?: Record<string, unknown> };
+      const workflow = typeof preset.workflow === "object" && preset.workflow !== null ? preset.workflow : {};
+      return workflow.pattern ? entry : { ...preset, workflow: { ...workflow, pattern: "delegate" } };
+    });
+  }
   if (fromVersion < 4) {
     if (stored.pattern === "delegate") stored.pattern = "lead";
     if (stored.autoStart === false) stored.autoStart = true;
@@ -401,7 +427,7 @@ export function migrateSettings(values: unknown, fromVersion: number): unknown {
 export const orchestratorSettings = defineSettings({
   id: "orchestrator",
   scope: "host",
-  version: 4,
+  version: 5,
   migrate: migrateSettings,
   schema: z.object({
     /** The user's own shortcuts to models; every model of the host can be picked without one. */
