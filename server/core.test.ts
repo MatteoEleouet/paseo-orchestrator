@@ -13,6 +13,12 @@ import {
   resolveProfile,
   withRepoConfig,
   workflowOf,
+  applyPreset,
+  DEFAULT_WORKFLOW,
+  holdsPreset,
+  presetFrom,
+  presetIdFor,
+  sameLabel,
   type OrchestratorSettings,
   type Profile,
 } from "../shared/settings";
@@ -373,6 +379,57 @@ describe("workflowOf", () => {
   });
 });
 
+describe("named workflows", () => {
+  const team = composerTeamOf({
+    "orchestrator.team": { implementer: { profile: "deepseek-vibe" }, reviewer: null, workflow: { parallel: 2, delivery: "pull_request" } },
+  })!;
+  const planner = { provider: "claude", model: "claude-opus-5-5", thinking: "high" };
+
+  it("saves the dialog under a name and picks it back as it was", () => {
+    const preset = presetFrom(team, planner, "quick", "Rapide");
+    assert.deepEqual(preset.planner, { profile: "claude/claude-opus-5-5", thinking: "high", mode: null });
+    assert.ok(holdsPreset(preset, team, planner));
+    const elsewhere = applyPreset(composerTeamOf({ "orchestrator.team": {} })!, preset);
+    assert.equal(elsewhere.preset, "quick");
+    assert.deepEqual(elsewhere.workflow, { parallel: 2, delivery: "pull_request" });
+    assert.ok(holdsPreset(preset, elsewhere, planner));
+  });
+
+  it("says a workflow was changed once an option, a role or its planner moves", () => {
+    const preset = presetFrom(team, planner, "quick", "Rapide");
+    assert.ok(!holdsPreset(preset, { ...team, workflow: { ...team.workflow, parallel: 3 } }, planner));
+    assert.ok(!holdsPreset(preset, { ...team, reviewer: { profile: "neon", thinking: null, mode: null } }, planner));
+    assert.ok(!holdsPreset(preset, team, { ...planner, model: "claude-sonnet-5-5" }));
+    // Key order does not count, and the default workflow leaves the planner free.
+    assert.ok(holdsPreset(preset, { ...team, workflow: { delivery: "pull_request", parallel: 2 } }, planner));
+    const reset = applyPreset(team, DEFAULT_WORKFLOW);
+    assert.deepEqual([reset.implementer, reset.reviewer, reset.workflow], [null, null, {}]);
+    assert.ok(holdsPreset(DEFAULT_WORKFLOW, reset, { provider: null, model: null, thinking: null }));
+  });
+
+  it("keeps the other settings readable when a saved workflow no longer is", () => {
+    const stored = orchestratorSettings.schema.parse({
+      workflows: [{ id: "ok", label: "OK" }, { id: "bad", label: "Trop", workflow: { parallel: 99 } }, "junk"],
+    });
+    assert.deepEqual(stored.workflows.map((preset) => preset.id), ["ok"]);
+    assert.deepEqual(orchestratorSettings.schema.parse({}).workflows, []);
+  });
+
+  it("leaves a running agent's planner out of the comparison, and compares names without case", () => {
+    const preset = presetFrom(team, planner, "quick", "Rapide");
+    assert.ok(holdsPreset(preset, team, null));
+    assert.ok(sameLabel(" Rapide", "rapide"));
+    assert.ok(!sameLabel("Rapide", "Rapides"));
+  });
+
+  it("names a workflow after its label, never taking an id in use or the default's", () => {
+    assert.equal(presetIdFor("Petites corrections !", new Set()), "petites-corrections");
+    assert.equal(presetIdFor("Rapide", new Set(["rapide", "rapide-2"])), "rapide-3");
+    assert.equal(presetIdFor("Plan and delegate", new Set()), "plan-and-delegate-2");
+    assert.equal(presetIdFor("✨", new Set()), "workflow");
+  });
+});
+
 describe("model references", () => {
   it("splits provider and model at the first slash, the model keeping its own", () => {
     assert.deepEqual(parseModelRef("opencode/opencode/hy4-flash-free"), { provider: "opencode", model: "opencode/hy4-flash-free" });
@@ -479,6 +536,7 @@ describe("composerTeamOf", () => {
       implementer: { profile: "glm", thinking: null, mode: null },
       reviewer: { profile: "hy4", thinking: "max", mode: null },
       workflow: {},
+      preset: null,
       previousMode: null,
       locale: "en",
     });
@@ -489,6 +547,7 @@ describe("composerTeamOf", () => {
       implementer: null,
       reviewer: null,
       workflow: {},
+      preset: null,
       previousMode: null,
       locale: "en",
     });

@@ -635,7 +635,8 @@ export class Engine {
     });
     task.implementerAgentId = implementer.id;
     await this.save(run, paseo);
-    await this.turn(run, implementer, "implementer", (ms) => implementer.waitForFinish(ms), turn, (t) => t.implementation());
+    // What the implementer last said: when it changed nothing, the task fails with its reason.
+    let said = await this.turn(run, implementer, "implementer", (ms) => implementer.waitForFinish(ms), turn, (t) => t.implementation());
 
     const thread: ReviewThread = { reviewer: null, since: null, verdict: null };
     // A review can end without a reviewer (markers left, nothing changed): summaries add up until one reads them.
@@ -652,11 +653,17 @@ export class Engine {
         const verdict = await this.review(run, task, planTask, workspace, directory, limits, { base, replayed }, thread);
         task.verdict = verdict;
         if (!isBlocking(verdict)) break;
-        if (task.round >= limits.fixRounds) throw new UserError((t) => t.findingsRemain());
+        if (task.round >= limits.fixRounds) {
+          // An implementer that changed nothing has said why, as its rules ask: that is the task's failure.
+          const reason = said.trim().slice(0, 1_000);
+          if (verdict === NO_CHANGES_VERDICT && reason) throw new UserError((t) => t.implementerStopped(reason));
+          throw new UserError((t) => t.findingsRemain());
+        }
         task.round += 1;
         task.status = "fixing";
         await this.save(run, paseo);
-        changed(await this.turn(run, implementer, "implementer", (ms) => implementer.run(fixPrompt(verdict), { timeoutMs: ms }), turn, (t) => t.fix()));
+        said = await this.turn(run, implementer, "implementer", (ms) => implementer.run(fixPrompt(verdict), { timeoutMs: ms }), turn, (t) => t.fix());
+        changed(said);
       }
 
       this.checkpoint(run);

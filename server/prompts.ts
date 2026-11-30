@@ -108,7 +108,7 @@ export function jsonCorrectionPrompt(error: string): string {
  */
 
 const IMPLEMENTER_RULES = `You implement one task of a plan designed by an architect. You work alone in your own git worktree, without seeing the other tasks.
-Modify only the files your task allows. Run your task's verification and fix until it passes. Do not commit: the orchestrator does it after the review. Finish with a short summary, in the language of the instructions: files changed and the verification result.`;
+Modify only the files your task allows. Run your task's verification and fix until it passes. If it cannot pass honestly within the allowed files, stop and explain why in your summary rather than work around it (by weakening the verification or touching other files). Do not commit: the orchestrator does it after the review. Finish with a short summary, in the language of the instructions: files changed and the verification result.`;
 
 export function implementerPrompt(plan: Plan, task: PlanTask, previous: PreviousAttempt | null = null): string {
   return `${IMPLEMENTER_RULES}
@@ -250,7 +250,7 @@ export const NO_CHANGES_VERDICT: Verdict = {
       severity: "blocking",
       location: "",
       problem: "No file was modified.",
-      fix: "Implement the task in the allowed files.",
+      fix: "Implement the task in the allowed files; if it cannot be done honestly there, answer only with why.",
     },
   ],
 };

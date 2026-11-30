@@ -1,5 +1,6 @@
 import { defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
+import { stripAccents } from "./format";
 import { LocaleSchema } from "./locale";
 import type { Access } from "./provider";
 
@@ -128,6 +129,97 @@ export function workflowOf(settings: OrchestratorSettings, overrides: WorkflowOv
 }
 
 /**
+ * A named workflow: the models of the roles and the options of the steps, applied to a conversation in one
+ * pick. A role or an option it leaves out follows the settings, as the default workflow does for all of them.
+ */
+export const WorkflowPresetSchema = z.object({
+  id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/),
+  label: z.string().trim().min(1).max(60),
+  /** The planner's model and reasoning, set on the composer; null keeps the composer's own. */
+  planner: RoleChoiceSchema.nullable().default(null),
+  implementer: RoleChoiceSchema.nullable().default(null),
+  reviewer: RoleChoiceSchema.nullable().default(null),
+  workflow: WorkflowOverridesSchema.default({}),
+});
+export type WorkflowPreset = z.infer<typeof WorkflowPresetSchema>;
+
+/** The workflow every conversation starts on: plan, implement in parallel, review each task, as the settings say. */
+export const DEFAULT_WORKFLOW_ID = "plan-and-delegate";
+export const DEFAULT_WORKFLOW: WorkflowPreset = {
+  id: DEFAULT_WORKFLOW_ID,
+  label: "",
+  planner: null,
+  implementer: null,
+  reviewer: null,
+  workflow: {},
+};
+
+/** The planner a composer runs, as a workflow records it. */
+export interface ComposerPlanner {
+  provider: string | null;
+  model: string | null;
+  thinking: string | null;
+}
+
+/** The conversation's team once a workflow is picked: its roles and options, the rest of the team kept. */
+export function applyPreset(team: ComposerTeam, preset: WorkflowPreset): ComposerTeam {
+  return { ...team, implementer: preset.implementer, reviewer: preset.reviewer, workflow: { ...preset.workflow }, preset: preset.id };
+}
+
+/** What the dialog holds now, saved under a name: the composer's planner, the roles and the options set. */
+export function presetFrom(team: ComposerTeam, planner: ComposerPlanner, id: string, label: string): WorkflowPreset {
+  const plannerChoice =
+    planner.provider && planner.model
+      ? { profile: modelRef(planner.provider, planner.model), thinking: planner.thinking, mode: null }
+      : null;
+  return { id, label, planner: plannerChoice, implementer: team.implementer, reviewer: team.reviewer, workflow: { ...team.workflow } };
+}
+
+/**
+ * Whether the conversation still holds what a workflow sets, so the dialog can say it was changed since. A
+ * workflow that names no planner leaves the composer's model free.
+ */
+export function holdsPreset(preset: WorkflowPreset, team: ComposerTeam, planner: ComposerPlanner | null): boolean {
+  const same = (a: unknown, b: unknown) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
+  if (!same(preset.implementer, team.implementer) || !same(preset.reviewer, team.reviewer)) return false;
+  if (!same(preset.workflow, team.workflow)) return false;
+  // Null: a running agent, whose model a workflow does not change.
+  if (!preset.planner || !planner) return true;
+  const ref = planner.provider && planner.model ? modelRef(planner.provider, planner.model) : null;
+  return ref === preset.planner.profile && (preset.planner.thinking === null || preset.planner.thinking === planner.thinking);
+}
+
+/** A value with its object keys in order, so two equal values serialise the same. */
+function sorted(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sorted);
+  if (value === null || typeof value !== "object") return value ?? null;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([, entry]) => entry !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, entry]) => [key, sorted(entry)]),
+  );
+}
+
+/** Two workflow names people would read as the same. */
+export function sameLabel(a: string, b: string): boolean {
+  return a.trim().toLocaleLowerCase() === b.trim().toLocaleLowerCase();
+}
+
+/** A preset id from a name people typed, unique among the ones taken. */
+export function presetIdFor(label: string, taken: ReadonlySet<string>): string {
+  const base =
+    stripAccents(label)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 40) || "workflow";
+  let id = base;
+  for (let count = 2; taken.has(id) || id === DEFAULT_WORKFLOW_ID; count += 1) id = `${base}-${count}`;
+  return id;
+}
+
+/**
  * Agent metadata key the composer's orchestration controls write. The agent it sits on becomes the planner:
  * its own model and reasoning are the ones picked in the composer, the team below does the work.
  */
@@ -142,6 +234,8 @@ export const ComposerTeamSchema = z.object({
    * Unreadable options fall back to those, rather than turn the whole orchestration off.
    */
   workflow: WorkflowOverridesSchema.catch({}).default({}),
+  /** The named workflow last picked for this conversation; its values may have been changed since. */
+  preset: z.string().nullable().catch(null).default(null),
   /** The composer's mode before orchestration made it read-only, given back when it is turned off. */
   previousMode: z.string().nullable().default(null),
   /** The app's language when orchestration was turned on; the run speaks it. */
@@ -197,6 +291,14 @@ export const orchestratorSettings = defineSettings({
     autoStart: z.boolean().default(false),
     /** What a run that finished with every task merged does with its integration branch. */
     delivery: DeliverySchema.default("manual"),
+    /**
+     * Workflows the user saved under a name, offered in the composer's Workflow dialog. One a later version can
+     * no longer read is dropped, rather than make every setting unreadable.
+     */
+    workflows: z
+      .array(z.unknown())
+      .default([])
+      .transform((entries) => entries.flatMap((entry) => WorkflowPresetSchema.safeParse(entry).data ?? [])),
     timeoutMinutes: TimeoutsSchema.prefault({}),
   }),
 });
@@ -247,6 +349,7 @@ export function withRepoConfig(host: OrchestratorSettings, repo: RepoConfig): Or
     freshReviewer: repo.freshReviewer ?? host.freshReviewer,
     autoStart: host.autoStart,
     delivery: host.delivery,
+    workflows: host.workflows,
     timeoutMinutes: { ...host.timeoutMinutes, ...repo.timeoutMinutes },
   };
 }

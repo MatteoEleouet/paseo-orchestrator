@@ -21,12 +21,18 @@ import {
 } from "../shared/provider";
 import {
   COMPOSER_TEAM_KEY,
+  applyPreset,
   composerTeamOf,
+  DEFAULT_WORKFLOW,
+  holdsPreset,
   MAX_FIX_ROUNDS,
   MAX_PARALLEL,
   modelRef,
   orchestratorSettings,
+  presetFrom,
+  presetIdFor,
   REPO_CONFIG_PATH,
+  sameLabel,
   resolveProfile,
   ROLE_ACCESS,
   workflowOf,
@@ -34,6 +40,7 @@ import {
   type Profile,
   type RoleChoice,
   type Workflow,
+  type WorkflowPreset,
 } from "../shared/settings";
 import {
   hostQueries,
@@ -50,6 +57,7 @@ import { Button } from "./kit";
 import { ROLE_ICONS, useRoleRow } from "./role-row";
 import type { TeamRow } from "./team-editor";
 import { deliveryHint, deliveryLabel, workflowSteps } from "./presentation";
+import { WorkflowPicker } from "./workflow-picker";
 import {
   DeliveryChoice,
   OptionRow,
@@ -122,7 +130,7 @@ export function OrchestrateToggle() {
         // Both roles start on the default team, which a repository's team file can set.
         await saveTeam(
           composer,
-          { implementer: null, reviewer: null, workflow: {}, previousMode: composer.agent.mode, locale },
+          { implementer: null, reviewer: null, workflow: {}, preset: null, previousMode: composer.agent.mode, locale },
           locale,
         );
         await composer.setMode(mode);
@@ -133,7 +141,7 @@ export function OrchestrateToggle() {
 
 /**
  * Wide layouts: one "Workflow" control that opens every step, planner included, in a wide dialog. Its label
- * reads the workflow at a glance: "Workflow: Plan → Code → Review → PR".
+ * reads the workflow at a glance: "Workflow: Plan → Code → Review → PR", or the name of the one picked.
  */
 export function WorkflowButton({ theme, layout }: PluginComposerItemProps) {
   const composer = useComposer();
@@ -144,9 +152,14 @@ export function WorkflowButton({ theme, layout }: PluginComposerItemProps) {
   // On a phone the item lives in the composer's overflow sheet; the per-role pickers serve there.
   if (!team || layout.compact || settings.status !== "ready") return null;
   const workflow = workflowOf(settings.values, team.workflow);
+  const steps = workflowSteps(t, workflow);
+  const named = settings.values.workflows.find((preset) => preset.id === team.preset);
+  const title = named
+    ? t("workflow.buttonNamed", { name: holdsPreset(named, team, plannerOf(composer)) ? named.label : `${named.label}*`, steps })
+    : t("workflow.button", { steps });
   return (
     <>
-      <Action title={t("workflow.button", { steps: workflowSteps(t, workflow) })} icon="Workflow" onPress={() => setOpen(true)} />
+      <Action title={title} icon="Workflow" onPress={() => setOpen(true)} />
       <WideDialog
         open={open}
         title={t("workflow.title")}
@@ -209,6 +222,42 @@ function ComposerWorkflowEditor({
       return { ...current, workflow: rest };
     });
   const option = (key: keyof Workflow) => ({ theme, isDefault: team.workflow[key] === undefined, onReset: () => reset(key) });
+
+  // The named workflows: the default one, which follows the settings, then the ones saved under a name.
+  const saved = settings.status === "ready" ? settings.values.workflows : [];
+  const presets = [DEFAULT_WORKFLOW, ...saved];
+  const current = presets.find((preset) => preset.id === team.preset) ?? DEFAULT_WORKFLOW;
+  // Planner switches run one after the other: a quick second pick must not interleave with the first.
+  const switching = useRef<Promise<void>>(Promise.resolve());
+  const pick = (preset: WorkflowPreset) => {
+    apply((current) => applyPreset(current, preset));
+    const picked = preset.planner ? resolveProfile(profiles, preset.planner.profile) : undefined;
+    // A running agent keeps its model; a draft takes the workflow's planner, its reasoning included.
+    if (!picked || composer.context === "agent") return;
+    switching.current = switching.current
+      .then(async () => {
+        if (picked.provider !== composer.agent.provider) await composer.setProvider(picked.provider);
+        await composer.setModel(picked.model);
+        const thinking = preset.planner?.thinking ?? picked.thinking;
+        if (thinking) await composer.setThinking(thinking);
+      })
+      .catch((error: unknown) => toast.error(errorMessage(error)));
+  };
+  const save = (label: string) => {
+    if (settings.status !== "ready" || settings.saving) return;
+    const { values, revision } = settings;
+    const replaced = values.workflows.find((preset) => sameLabel(preset.label, label));
+    const id = replaced?.id ?? presetIdFor(label, new Set(values.workflows.map((preset) => preset.id)));
+    const preset = presetFrom(latest.current, composer.agent, id, label);
+    const workflows = replaced
+      ? values.workflows.map((entry) => (entry.id === id ? preset : entry))
+      : [...values.workflows, preset];
+    // Saving never throws: it says whether it stored, which a newer version saved elsewhere can prevent.
+    void settings.save({ ...values, workflows }, revision).then((stored) => {
+      if (stored) apply((current) => ({ ...current, preset: id }));
+      else toast.error(t("workflow.saveFailed", { error: settings.saveError ?? "" }));
+    });
+  };
 
   const steps: WorkflowStep[] = [
     {
@@ -285,7 +334,25 @@ function ComposerWorkflowEditor({
       ),
     },
   ];
-  return <WorkflowEditor steps={steps} theme={theme} />;
+  return (
+    <>
+      <WorkflowPicker
+        theme={theme}
+        presets={presets}
+        current={current.id}
+        modified={!holdsPreset(current, team, plannerOf(composer))}
+        saving={settings.status === "ready" && settings.saving}
+        onPick={pick}
+        onSave={save}
+      />
+      <WorkflowEditor steps={steps} theme={theme} />
+    </>
+  );
+}
+
+/** The planner a workflow can set: a draft's; a running agent keeps its model, so none. */
+function plannerOf(composer: PluginComposer) {
+  return composer.context === "agent" ? null : composer.agent;
 }
 
 /** The planner is the composer's own model: its row drives the composer's pickers. */
