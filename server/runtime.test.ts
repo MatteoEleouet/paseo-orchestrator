@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { formatIssues, stripAccents } from "../shared/format";
 import { localeOf } from "../shared/locale";
-import { DEFAULT_PROFILES } from "../shared/settings";
+import { LEGACY_PROFILES } from "../shared/settings";
 import type { Run, TaskState } from "../shared/run";
 import { KeyedQueue } from "./queue";
 import { RunStore } from "./store";
@@ -109,7 +109,7 @@ describe("RunStore history", () => {
     origin: "orchestrator",
     locale: "en",
     status,
-    roles: { planner: DEFAULT_PROFILES[0], implementer: DEFAULT_PROFILES[1], reviewer: DEFAULT_PROFILES[1] },
+    roles: { planner: LEGACY_PROFILES[0], implementer: LEGACY_PROFILES[1], reviewer: LEGACY_PROFILES[1] },
     plannerAgentId: null,
     plan: null,
     baseRef: "main",

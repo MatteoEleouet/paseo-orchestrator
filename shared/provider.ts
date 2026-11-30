@@ -59,6 +59,15 @@ export function fullAccessMode(modes: readonly ModeInfo[]): string | undefined {
   return modes.find(isDangerousMode)?.id ?? pickMode(modes, "write");
 }
 
+/**
+ * The mode a role runs in when none was picked: read-only for the planner and the reviewer, and for a role
+ * that writes, full access, since a run goes on unattended and a mode that stops to ask would stall it. A
+ * reviewer whose provider has no read-only mode runs in full access too: its changes are undone before the merge.
+ */
+export function defaultModeOf(modes: readonly ModeInfo[], access: Access): string | undefined {
+  return access === "read" ? (pickMode(modes, "read") ?? fullAccessMode(modes)) : fullAccessMode(modes);
+}
+
 /** The mode a role keeps when it moves to another model: only full access means the same on every provider. */
 export function modeForNewModel(mode: string | null | undefined): string | null {
   return mode === FULL_ACCESS ? FULL_ACCESS : null;

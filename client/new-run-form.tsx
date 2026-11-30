@@ -13,7 +13,7 @@ import { useState } from "react";
 import { Text, View } from "react-native";
 import { errorMessage } from "../shared/format";
 import { getTeam, startRun } from "../shared/run";
-import { orchestratorSettings, type Role, type RoleChoice } from "../shared/settings";
+import { orchestratorSettings, UNSET_ROLE, type Role, type RoleChoice } from "../shared/settings";
 import { useModelCatalog } from "./catalog";
 import { useText } from "./i18n";
 import { Button } from "./kit";
@@ -56,7 +56,9 @@ export function NewRunForm({ theme, workspaceId, compact }: { theme: PluginTheme
         ? { profile: team.data.roles[role], thinking: team.data.thinking[role] ?? null, mode: team.data.modes[role] ?? null }
         : null),
     onChange: (choice: RoleChoice) => setChoices((current) => ({ ...current, [role]: choice })),
+    composerPlanner: false,
   }));
+  const plannerChosen = (choices.planner?.profile ?? team.data?.roles.planner ?? "") !== UNSET_ROLE;
 
   if (team.isError) {
     return <Text style={{ color: theme.colors.statusDanger }}>{team.error.message}</Text>;
@@ -98,7 +100,7 @@ export function NewRunForm({ theme, workspaceId, compact }: { theme: PluginTheme
       <Button
         theme={theme}
         label={launch.isPending ? t("form.starting") : t("form.start")}
-        disabled={request.trim() === "" || launch.isPending}
+        disabled={request.trim() === "" || !plannerChosen || launch.isPending}
         onPress={() => launch.mutate({ workspaceId, request, planOnly, roles: choices, locale })}
       />
     </View>

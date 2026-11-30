@@ -4,85 +4,75 @@ import { FULL_ACCESS } from "../shared/provider";
 import { useText } from "./i18n";
 import { ChoiceChip } from "./kit";
 
-/** A mode the implementer can run in, as its provider declares it. */
+/** A mode the role can run in, as its provider declares it. */
 export interface ModeChoice {
   id: string;
   label: string;
-  /** Lets the agent act without asking for permission. */
-  dangerous: boolean;
 }
 
 /**
- * A role's mode: automatic by default, full access whatever the model, or one of its provider's modes
- * that can act.
+ * A role's mode: its default, full access whatever the model, or one of its provider's modes that act
+ * without asking. A run works unattended, so modes that stop to ask are not offered; each mode shows once.
  */
 export function ModePicker({
   modes,
   mode,
   autoMode,
+  autoModeId,
   fullMode,
-  note,
-  dangerNote,
+  fullModeId,
   theme,
   disabled,
   onMode,
 }: {
   modes: ModeChoice[];
-  /** Null for the automatic mode. */
+  /** Null for the default mode. */
   mode: string | null;
-  /** The name of the mode the automatic choice resolves to on this provider, when known. */
+  /** The name and id of the mode the default resolves to on this provider, when known. */
   autoMode: string | undefined;
-  /** The name of the mode full access resolves to on this provider, when known. */
+  autoModeId: string | undefined;
+  /** The name and id of the mode full access resolves to on this provider, when known. */
   fullMode: string | undefined;
-  /** Shown under a mode picked by hand. */
-  note?: string;
-  /** Shown, in red, under a mode that acts without asking. */
-  dangerNote: string;
+  fullModeId: string | undefined;
   theme: PluginTheme;
   disabled: boolean;
   onMode(mode: string | null): void;
 }) {
   const { t } = useText();
-  const picked = modes.find((entry) => entry.id === mode);
-  const fullAccess = mode === FULL_ACCESS;
+  // Full access and the default may be the same mode: one chip then, the default's.
+  const fullIsDefault = fullModeId !== undefined && fullModeId === autoModeId;
+  const others = modes.filter((entry) => entry.id !== autoModeId && entry.id !== fullModeId);
   return (
     <View style={{ gap: 6 }}>
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>{t("editor.mode")}</Text>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
         <ChoiceChip
           label={autoMode ? t("editor.modeAutoWith", { mode: autoMode }) : t("editor.modeAuto")}
-          selected={mode === null}
+          selected={mode === null || mode === autoModeId || (fullIsDefault && mode === FULL_ACCESS)}
           theme={theme}
           disabled={disabled}
           onPress={() => onMode(null)}
         />
-        <ChoiceChip
-          label={fullMode ? t("editor.modeFullWith", { mode: fullMode }) : t("editor.modeFull")}
-          selected={fullAccess}
-          tone="danger"
-          theme={theme}
-          disabled={disabled}
-          onPress={() => onMode(FULL_ACCESS)}
-        />
-        {modes.map((entry) => (
+        {fullIsDefault ? null : (
+          <ChoiceChip
+            label={fullMode ? t("editor.modeFullWith", { mode: fullMode }) : t("editor.modeFull")}
+            selected={mode === FULL_ACCESS || (mode !== null && mode === fullModeId && mode !== autoModeId)}
+            theme={theme}
+            disabled={disabled}
+            onPress={() => onMode(FULL_ACCESS)}
+          />
+        )}
+        {others.map((entry) => (
           <ChoiceChip
             key={entry.id}
             label={entry.label}
             selected={entry.id === mode}
-            tone={entry.dangerous ? "danger" : "neutral"}
             theme={theme}
             disabled={disabled}
             onPress={() => onMode(entry.id)}
           />
         ))}
       </View>
-      {picked?.dangerous || fullAccess ? (
-        <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{dangerNote}</Text>
-      ) : null}
-      {fullAccess ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{t("editor.modeFullNote")}</Text> : null}
-      {picked && !picked.dangerous && note ? (
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{note}</Text>
-      ) : null}
     </View>
   );
 }
