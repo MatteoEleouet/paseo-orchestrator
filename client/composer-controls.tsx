@@ -132,7 +132,9 @@ export function OrchestrateToggle() {
         }
         if (settings.status !== "ready") return;
         if (!provider) throw new Error(t("team.pickPlannerFirst"));
-        const mode = pickMode((await paseo.providers.listModes(provider)).modes ?? [], "read");
+        // Any provider can plan: without a read-only mode, it plans in its default mode, told not to write.
+        const modes = (await paseo.providers.listModes(provider)).modes ?? [];
+        const mode = pickMode(modes, "read") ?? defaultModeOf(modes, "write");
         if (!mode) throw new Error(t("team.noReadOnlyMode", { provider }));
         // Both roles start on the default team, which a repository's team file can set.
         await saveTeam(
@@ -456,16 +458,15 @@ function usePlannerRow(
     hint: t("roleHint.composerPlanner"),
     icon: ROLE_ICONS.planner,
     access: "read",
-    // A running conversation keeps its provider: it can move to another of that provider's models only.
-    options: running
-      ? catalog.options(access).filter((option) => resolveProfile(profiles, option.id)?.provider === provider)
-      : catalog.options(access),
-    menuNote: running ? t("editor.runningPlannerNote") : catalog.note(access),
+    // Every model of the host, always.
+    options: catalog.options("write"),
     current,
     onSelect: async (option) => {
       // A profile brings its reasoning level along; a bare model keeps the composer's.
       const picked = resolveProfile(profiles, option.id);
       if (!picked) return;
+      // Paseo keeps a started conversation on its provider: say how to get the model picked.
+      if (running && picked.provider !== provider) throw new Error(t("editor.otherProviderNewConversation", { model: option.label }));
       if (picked.provider !== provider) await composer.setProvider(picked.provider);
       await composer.setModel(picked.model);
       if (picked.thinking) await composer.setThinking(picked.thinking);

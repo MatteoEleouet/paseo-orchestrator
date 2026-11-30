@@ -16,7 +16,7 @@ export const ROLE_ACCESS: Record<Role, Access> = { planner: "read", implementer:
  * before the merge. The plan's and the whole change's reviews always run read-only, on the planner's model
  * when the reviewer's provider has no read-only mode.
  */
-export const MENU_ACCESS: Record<Role, Access> = { planner: "read", implementer: "write", reviewer: "write" };
+export const MENU_ACCESS: Record<Role, Access> = { planner: "write", implementer: "write", reviewer: "write" };
 
 
 /** A named launch configuration that any role can point to. */

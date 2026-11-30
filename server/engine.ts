@@ -1227,10 +1227,13 @@ function rolesAtWork(workflow: Workflow, roles: readonly Role[]): Role[] {
  * or, when that provider has none, the planner, which always has one.
  */
 async function criticProfile(paseo: PaseoApi, run: Run): Promise<Profile> {
-  const reviewer = run.roles.reviewer;
-  const modes = (await paseo.providers.listModes(reviewer.provider).catch(() => ({ modes: [] }))).modes ?? [];
-  const readOnly = pickMode(modes, "read");
-  return readOnly ? { ...reviewer, readMode: readOnly } : run.roles.planner;
+  for (const profile of [run.roles.reviewer, run.roles.planner]) {
+    const modes = (await paseo.providers.listModes(profile.provider).catch(() => ({ modes: [] }))).modes ?? [];
+    const readOnly = pickMode(modes, "read");
+    if (readOnly) return { ...profile, readMode: readOnly };
+  }
+  // Nothing undoes what this review would change: without a read-only model, it does not run.
+  throw new UserError((t) => t.noReadOnlyCritic());
 }
 
 /** The integration branch of a run that can ship. */

@@ -712,17 +712,17 @@ describe("prepareRoles", () => {
     await assert.rejects(prepareRoles(paseo, team({ planner: { ...profile("neon"), thinking: "max" } })), /choices: low, high/);
   });
 
-  it("refuses a planner on a provider without a read-only mode, and lets any provider review", async () => {
+  it("lets any provider plan and review: without a read-only mode, a role runs in the mode it has", async () => {
     const buildOnly = {
       ...paseo,
       providers: { ...paseo.providers, listModes: async () => ({ modes: [{ id: "build", label: "Build" }] }) },
     } as unknown as PaseoApi;
-    await assert.rejects(prepareRoles(buildOnly, team()), /no read-only mode/);
-    // Whatever a reviewer changes is undone before the merge: without a read-only mode it runs in the one it has.
-    const reviewer = await prepareRoles(buildOnly, team(), ["reviewer"]);
-    assert.equal(agentConfig(reviewer.reviewer, "reviewer").modeId, "build");
-    // The same error, told in the language of whoever reads it.
-    const error = await prepareRoles(buildOnly, team()).catch((caught: unknown) => caught);
+    const roles = await prepareRoles(buildOnly, team());
+    assert.equal(agentConfig(roles.planner, "planner").modeId, "build");
+    assert.equal(agentConfig(roles.reviewer, "reviewer").modeId, "build");
+    // A provider with no mode at all still cannot run a role, said in the reader's language.
+    const none = { ...paseo, providers: { ...paseo.providers, listModes: async () => ({ modes: [] }) } } as unknown as PaseoApi;
+    const error = await prepareRoles(none, team()).catch((caught: unknown) => caught);
     assert.match(messageIn("fr", error), /n'a pas de mode lecture seule/);
   });
 });
