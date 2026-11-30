@@ -6,6 +6,11 @@
 - **A running conversation's planner can change model** within its provider; the menu says why other providers are not offered there.
 - **Review off reads as off.** The review step's switch sits beside its title, and the step greys out when it is off. The final review moves to the delivery step, where it happens.
 - **Clearer words.** Reasoning levels read in the app's language, and the dialog's options say plainly what they do.
+- **Three ways to work.** Besides **Plan and delegate**: **Executor and advisor** (Anthropic's pattern: the composer's model does the request itself and asks a stronger advisor through a tool; the advisor goes on from question to question) and **Lead and sidekick** (Devin Fusion's: the composer's model leads and briefs a cheaper sidekick through a tool; the sidekick's report comes back as its message, without cutting the lead off). The way of working is fixed when the conversation starts.
+- **The planner can review.** "Who reviews" offers the planner: each task's review goes on in the planner's own conversation, which already holds the plan, so the provider serves it from its cache.
+- **Escalation.** A task still blocked after its fix rounds can be handed, once, to an implementer on the planner's model, told what the review asked and what was tried.
+- **Per-role instructions**, higher limits (16 tasks at once, 10 fix rounds), and delivery as a draft pull request.
+- **Hardened.** Read roles without a read-only mode only get a mode that asks before acting, and a planner's requests to edit files are refused. A plan found in a json block waits for you. Runs stopped by a daemon restart can be retried, their attempts' unfinished work is kept on their branch, and delivery ships only what was reviewed: a branch that moved since is refused. A commit hook that rewrites files is noted on the card. Git never prompts, merges into a checkout go one at a time, and pull requests target the repository the branch was pushed to.
 
 ## 0.3.0
 
