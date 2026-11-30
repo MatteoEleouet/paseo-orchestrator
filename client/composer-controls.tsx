@@ -105,7 +105,7 @@ export function OrchestrateToggle() {
   const readOnlyMode = useReadOnlyModes(provider ? [provider] : []).get(provider ?? "");
   const enabled = team !== null;
   // The advisor pattern's executor writes code: only a planner is held to read-only.
-  const plans = enabled && patternOf(composer.agent.metadata) !== "advisor";
+  const plans = enabled && patternOf(composer.agent.metadata) === "delegate";
 
   // Another model, or another mode picked by hand, must not leave the planner able to write.
   useEffect(() => {
@@ -140,7 +140,7 @@ export function OrchestrateToggle() {
         // Both roles start on the default team, which a repository's team file can set.
         await saveTeam(
           composer,
-          { implementer: null, reviewer: null, advisor: null, workflow: {}, preset: null, previousMode: composer.agent.mode, locale },
+          { implementer: null, reviewer: null, advisor: null, sidekick: null, workflow: {}, preset: null, previousMode: composer.agent.mode, locale },
           locale,
         );
         await composer.setMode(mode);
@@ -224,9 +224,16 @@ function ComposerWorkflowEditor({
   };
   // A running conversation keeps the pattern it was created with; a draft takes the one picked here.
   const running = composer.context === "agent";
-  const advising = (running ? patternOf(composer.agent.metadata) : { ...defaults, ...team.workflow }.pattern) === "advisor";
+  const pattern = running ? patternOf(composer.agent.metadata) : { ...defaults, ...team.workflow }.pattern;
+  const advising = pattern !== "delegate";
   // The advisor pattern's executor writes code, so any provider can be it; a planner needs a read-only mode.
   const planner = usePlannerRow(composer, profiles, catalog, t, advising ? "write" : "read");
+  const sidekickChoice = useRoleRow("implementer", {
+    profiles,
+    catalog,
+    choice: team.sidekick ?? { profile: UNSET_ROLE, thinking: null, mode: null },
+    onChange: (choice) => change((current) => ({ ...current, sidekick: choice.profile === UNSET_ROLE ? null : choice })),
+  });
   const advisorChoice = useRoleRow("planner", {
     profiles,
     catalog,
@@ -280,7 +287,7 @@ function ComposerWorkflowEditor({
     apply((current) => applyPreset(current, preset));
     // The executor writes: it gets back the mode the composer had, or its provider's writing mode.
     const provider = composer.agent.provider;
-    if (pattern === "advisor" && !running && provider) {
+    if (pattern !== "delegate" && !running && provider) {
       void (async () => {
         const modes = (await paseo.providers.listModes(provider)).modes ?? [];
         const previous = team.previousMode && modes.some((mode) => mode.id === team.previousMode) ? team.previousMode : null;
@@ -406,6 +413,34 @@ function ComposerWorkflowEditor({
       ),
     },
   ];
+  // The lead pattern: the lead that plans and reviews, and the sidekick it hands bounded tasks to.
+  const leadSteps: WorkflowStep[] = [
+    {
+      key: "lead",
+      title: t("workflow.lead"),
+      hint: t("workflow.leadHint"),
+      icon: ROLE_ICONS.planner,
+      badge: t("access.write"),
+      row: { ...planner, key: "lead", title: t("workflow.lead"), hint: t("workflow.leadHint"), access: "write" },
+      options: <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.leadNote")}</Text>,
+    },
+    {
+      key: "sidekick",
+      title: t("workflow.sidekick"),
+      hint: t("workflow.sidekickHint"),
+      icon: ROLE_ICONS.implementer,
+      badge: t("access.write"),
+      row: {
+        ...sidekickChoice,
+        key: "sidekick",
+        title: t("workflow.sidekick"),
+        hint: t("workflow.sidekickHint"),
+        options: sidekickChoice.options.filter((option) => option.id !== UNSET_ROLE),
+        current: team.sidekick ? sidekickChoice.current : { id: UNSET_ROLE, label: t("workflow.chooseSidekick"), detail: "" },
+      },
+      options: <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.sidekickNote")}</Text>,
+    },
+  ];
   // The advisor pattern: two cards, the executor that does the work and the advisor it asks.
   const advisorSteps: WorkflowStep[] = [
     {
@@ -449,7 +484,7 @@ function ComposerWorkflowEditor({
         onPick={pick}
         onSave={save}
       />
-      <WorkflowEditor steps={advising ? advisorSteps : steps} theme={theme} />
+      <WorkflowEditor steps={pattern === "advisor" ? advisorSteps : pattern === "lead" ? leadSteps : steps} theme={theme} />
     </>
   );
 }

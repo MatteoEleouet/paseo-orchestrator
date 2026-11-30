@@ -111,7 +111,7 @@ export type Delivery = z.infer<typeof DeliverySchema>;
  * How a request is carried out. `delegate`: the composer's model plans, a team implements and reviews.
  * `advisor`: the composer's model does the request itself and asks a stronger advisor model when it needs to.
  */
-export const PATTERNS = ["delegate", "advisor"] as const;
+export const PATTERNS = ["delegate", "advisor", "lead"] as const;
 export const PatternSchema = z.enum(PATTERNS);
 export type Pattern = z.infer<typeof PatternSchema>;
 
@@ -155,6 +155,8 @@ export const WorkflowPresetSchema = z.object({
   reviewer: RoleChoiceSchema.nullable().default(null),
   /** The advisor's model, for the advisor pattern. */
   advisor: RoleChoiceSchema.nullable().default(null),
+  /** The sidekick's model, for the lead pattern. */
+  sidekick: RoleChoiceSchema.nullable().default(null),
   workflow: WorkflowOverridesSchema.default({}),
 });
 export type WorkflowPreset = z.infer<typeof WorkflowPresetSchema>;
@@ -168,6 +170,7 @@ export const DEFAULT_WORKFLOW: WorkflowPreset = {
   implementer: null,
   reviewer: null,
   advisor: null,
+  sidekick: null,
   workflow: {},
 };
 
@@ -182,7 +185,8 @@ export interface ComposerPlanner {
 export function applyPreset(team: ComposerTeam, preset: WorkflowPreset): ComposerTeam {
   // An advisor already picked stays when the workflow names none: the advisor workflow is shipped without one.
   const advisor = preset.advisor ?? team.advisor;
-  return { ...team, implementer: preset.implementer, reviewer: preset.reviewer, advisor, workflow: { ...preset.workflow }, preset: preset.id };
+  const sidekick = preset.sidekick ?? team.sidekick;
+  return { ...team, implementer: preset.implementer, reviewer: preset.reviewer, advisor, sidekick, workflow: { ...preset.workflow }, preset: preset.id };
 }
 
 /** What the dialog holds now, saved under a name: the composer's planner, the roles and the options set. */
@@ -198,6 +202,7 @@ export function presetFrom(team: ComposerTeam, planner: ComposerPlanner, id: str
     implementer: team.implementer,
     reviewer: team.reviewer,
     advisor: team.advisor,
+    sidekick: team.sidekick,
     workflow: { ...team.workflow },
   };
 }
@@ -210,6 +215,7 @@ export function holdsPreset(preset: WorkflowPreset, team: ComposerTeam, planner:
   const same = (a: unknown, b: unknown) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
   if (!same(preset.implementer, team.implementer) || !same(preset.reviewer, team.reviewer)) return false;
   if (preset.advisor && !same(preset.advisor, team.advisor)) return false;
+  if (preset.sidekick && !same(preset.sidekick, team.sidekick)) return false;
   if (!same(preset.workflow, team.workflow)) return false;
   // Null: a running agent, whose model a workflow does not change.
   if (!preset.planner || !planner) return true;
@@ -257,12 +263,19 @@ export const EXPRESS_WORKFLOW: WorkflowPreset = { ...DEFAULT_WORKFLOW, id: "expr
  */
 export const ADVISOR_WORKFLOW: WorkflowPreset = { ...DEFAULT_WORKFLOW, id: "advisor", workflow: { pattern: "advisor" } };
 
+/**
+ * Lead and sidekick, after Devin Fusion: the composer's model leads the conversation, plans and reviews, and
+ * hands bounded tasks to a cheaper sidekick that works beside it, each with its own context.
+ */
+export const LEAD_WORKFLOW: WorkflowPreset = { ...DEFAULT_WORKFLOW, id: "lead", workflow: { pattern: "lead" } };
+
 /** One task at a time, for a repository where parallel work keeps colliding. */
 export const ONE_AT_A_TIME_WORKFLOW: WorkflowPreset = { ...DEFAULT_WORKFLOW, id: "one-at-a-time", workflow: { parallel: 1 } };
 
 /** The workflows every user has, before the ones they saved; their names come from the app's language. */
 export const BUILT_IN_WORKFLOWS: readonly WorkflowPreset[] = [
   DEFAULT_WORKFLOW,
+  LEAD_WORKFLOW,
   ADVISOR_WORKFLOW,
   CAREFUL_WORKFLOW,
   AUTONOMOUS_WORKFLOW,
@@ -296,6 +309,8 @@ export const ComposerTeamSchema = z.object({
   reviewer: RoleChoiceSchema.nullable().default(null),
   /** The advisor's model, when this conversation runs the advisor pattern. */
   advisor: RoleChoiceSchema.nullable().catch(null).default(null),
+  /** The sidekick's model, when this conversation runs the lead pattern. */
+  sidekick: RoleChoiceSchema.nullable().catch(null).default(null),
   /**
    * The workflow options this conversation sets; an absent one follows the repository or the plugin settings.
    * Unreadable options fall back to those, rather than turn the whole orchestration off.

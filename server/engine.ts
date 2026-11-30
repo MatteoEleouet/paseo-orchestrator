@@ -41,6 +41,7 @@ import {
   finishTurn,
   firstUserMessage,
   ADVISOR_KEY,
+  SIDEKICK_KEY,
   WORKER_KEY,
   type AgentHandle,
   type PaseoApi,
@@ -73,6 +74,9 @@ import {
 import {
   advisorPrompt,
   advisorQuestion,
+  sidekickBrief,
+  sidekickPrompt,
+  sidekickReport,
   conflictMarkersVerdict,
   conflictPrompt,
   finalFixPrompt,
@@ -156,6 +160,8 @@ export class Engine {
   private readonly proposals = new KeyedQueue();
   /** One advisor question at a time per executor. */
   private readonly advisors = new KeyedQueue();
+  /** One brief handed over at a time per lead; the sidekick then works on its own. */
+  private readonly sidekicks = new KeyedQueue();
   /** Composer planners asked to correct their plan after its review, by planner id. */
   private readonly revisions = new Map<string, { run: Run; resolve(plan: Plan): void }>();
   /** Each agent's usage after its last turn, from which the next turn's own usage is worked out. */
@@ -364,6 +370,78 @@ export class Engine {
       const outcome = await finishTurn(advisor, (ms) => advisor.waitForFinish(ms), options);
       if (!outcome.ok) throw new UserError((t) => t.stepFailed(t.advisorTitle(), outcome.error(t)));
       return outcome.text;
+    });
+  }
+
+  /**
+   * The lead pattern: hands a brief to the lead's sidekick, created on the first brief in the lead's workspace and
+   * continued afterwards, then returns at once. The sidekick works beside the lead; its report reaches the lead as
+   * a message. A tool call only waits a few minutes, a sidekick's task may take longer.
+   */
+  delegate(leadId: string, brief: string, paseo: PaseoApi): Promise<string> {
+    return this.sidekicks.run(leadId, async () => {
+      const lead = paseo.agents.ref(leadId);
+      await lead.refresh();
+      const snapshot = lead.current();
+      const team = composerTeamOf(snapshot?.metadata);
+      if (!team?.sidekick) throw new UserError((t) => t.noSidekick());
+      if (!snapshot?.workspaceId) throw new UserError((t) => t.executorWithoutWorkspace());
+      const settings = await this.readSettings();
+      const choice = JSON.stringify([team.sidekick.profile, team.sidekick.thinking, team.sidekick.mode]);
+      const known = AdvisorRefSchema.safeParse(snapshot.metadata?.[SIDEKICK_KEY]).data;
+      let sidekick: AgentHandle | null = null;
+      let start: TurnStart;
+      if (known) {
+        const existing = paseo.agents.ref(known.id);
+        const current = await existing.refresh().then(() => existing.current(), () => null);
+        const alive = current !== null && !current.archivedAt;
+        if (alive && known.choice === choice) {
+          sidekick = existing;
+        } else if (alive) {
+          await archiveAgent(existing);
+        }
+      }
+      if (sidekick) {
+        const ongoing = sidekick;
+        start = (ms) => ongoing.run(sidekickBrief(brief), { timeoutMs: ms });
+      } else {
+        const profile = resolveProfile(settings.profiles, team.sidekick.profile);
+        if (!profile) throw new UserError((t) => t.notAProfileOrModel(t.sidekickTitle(), team.sidekick?.profile ?? ""));
+        const thinking = team.sidekick.thinking ?? profile.thinking;
+        const mode = team.sidekick.mode;
+        const chosen = { ...profile, ...(thinking ? { thinking } : {}), ...(mode ? { writeMode: mode } : {}) };
+        const prepared = await prepareRoles(paseo, { planner: chosen, implementer: chosen, reviewer: chosen }, ["implementer"]);
+        const created = await paseo.workspaces.ref(snapshot.workspaceId).agents.create({
+          config: agentConfig(prepared.implementer, "implementer"),
+          title: SERVER_TEXT[team.locale].sidekickTitle(),
+          prompt: sidekickPrompt(brief),
+          parent: leadId,
+          labels: { "orchestrator.role": "sidekick" },
+          metadata: { [WORKER_KEY]: "sidekick" },
+        });
+        try {
+          await lead.setMetadata({ [SIDEKICK_KEY]: { id: created.id, choice } });
+        } catch (error) {
+          await archiveAgent(created);
+          throw error;
+        }
+        sidekick = created;
+        start = (ms) => created.waitForFinish(ms);
+      }
+      // Beside the lead, past the tool call: its report comes back as a message to the lead.
+      const worker = sidekick;
+      const options = {
+        timeoutMs: minutes(settings.timeoutMinutes.implement),
+        signal: new AbortController().signal,
+        access: "write" as const,
+        onPermission: IGNORE_PERMISSION,
+      };
+      void finishTurn(worker, start, options)
+        .then((outcome) =>
+          lead.send(sidekickReport(outcome.ok ? outcome.text : outcome.error(SERVER_TEXT[team.locale]), !outcome.ok)),
+        )
+        .catch((error: unknown) => console.error("Orchestrator: the sidekick's report did not reach its lead", errorMessage(error)));
+      return SERVER_TEXT[team.locale].delegated();
     });
   }
 

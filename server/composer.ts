@@ -9,7 +9,10 @@ import type { Engine } from "./engine";
 import {
   ASK_ADVISOR_DESCRIPTION,
   ASK_ADVISOR_TOOL,
+  DELEGATE_DESCRIPTION,
+  DELEGATE_TOOL,
   EXECUTOR_INSTRUCTIONS,
+  LEAD_INSTRUCTIONS,
   jsonCorrectionPrompt,
   ORCHESTRATOR_INSTRUCTIONS,
   ORCHESTRATOR_REMINDER,
@@ -21,9 +24,12 @@ import {
 import { readOnlyModeOf } from "./roles";
 import { inLocale, messageIn } from "./text";
 
-/** A conversation whose composer model does the request itself and asks an advisor, instead of planning. */
+/**
+ * A conversation whose composer model works itself, with an advisor or a sidekick, instead of planning for a
+ * team: no plan to catch, no reminder, and the helpers it starts are its own.
+ */
 function advises(metadata: Readonly<Record<string, unknown>> | null | undefined): boolean {
-  return patternOf(metadata) === "advisor";
+  return patternOf(metadata) !== "delegate";
 }
 
 /** Set once the orchestrator reminded a planner of its role, so it never repeats it. */
@@ -53,6 +59,21 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     },
   });
 
+  const delegateTask = defineAgentTool({
+    name: DELEGATE_TOOL,
+    title: "Delegate to the sidekick",
+    description: DELEGATE_DESCRIPTION,
+    input: z.object({ brief: z.string().trim().min(1) }),
+    async execute({ brief }, { agent, paseo }) {
+      const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
+      try {
+        return { text: await engine.delegate(agent.id, brief, paseo) };
+      } catch (error) {
+        return { text: messageIn(locale, error), isError: true };
+      }
+    },
+  });
+
   const askAdvisor = defineAgentTool({
     name: ASK_ADVISOR_TOOL,
     title: "Ask the advisor",
@@ -74,9 +95,10 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     if (!team) return request;
     // The pattern is set for good here, with the instructions and the mode that go with it.
     const metadata = { ...request.metadata, [PATTERN_KEY]: team.workflow.pattern ?? "delegate" };
-    if (team.workflow.pattern === "advisor") {
-      // The executor works in the mode the user picked; it only learns about its advisor.
-      const systemPrompt = [request.config.systemPrompt, EXECUTOR_INSTRUCTIONS].filter(Boolean).join("\n\n");
+    if (team.workflow.pattern === "advisor" || team.workflow.pattern === "lead") {
+      // The executor or the lead works in the mode the user picked; it only learns about its helper.
+      const instructions = team.workflow.pattern === "lead" ? LEAD_INSTRUCTIONS : EXECUTOR_INSTRUCTIONS;
+      const systemPrompt = [request.config.systemPrompt, instructions].filter(Boolean).join("\n\n");
       return { ...request, metadata, config: { ...request.config, systemPrompt } };
     }
     const modeId = await inLocale(team.locale, () => readOnlyModeOf(paseo, request.config.provider));
@@ -105,7 +127,9 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
   server.addHook("agent.open.before", async ({ request }) => {
     const team = composerTeamOf(request.metadata);
     if (!team) return undefined;
-    return { ...request, tools: [...request.tools, advises(request.metadata) ? askAdvisor : proposePlan] };
+    const pattern = patternOf(request.metadata);
+    const tool = pattern === "advisor" ? askAdvisor : pattern === "lead" ? delegateTask : proposePlan;
+    return { ...request, tools: [...request.tools, tool] };
   });
 
   server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
