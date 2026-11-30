@@ -261,6 +261,8 @@ export const RunCardSchema = z.object({
   /** Null when the repository has no remote to open a pull request from; absent when unknown. */
   remote: z.string().nullable().optional(),
   error: z.string().nullable(),
+  /** What the run tells its user, such as a plan held back or a delivery that failed; absent on older cards. */
+  notes: z.array(z.string()).optional(),
 });
 export type RunCard = z.infer<typeof RunCardSchema>;
 export const RUN_CARD_KIND = "orchestrator-run";
@@ -287,6 +289,7 @@ export function toRunCard(run: Run): RunCard {
     mergedAt: run.mergedAt,
     remote: run.remote,
     error: run.error?.slice(0, 2_000) ?? null,
+    notes: run.notes.slice(-5).map((note) => note.slice(0, 500)),
   };
 }
 

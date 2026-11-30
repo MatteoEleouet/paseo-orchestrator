@@ -78,13 +78,11 @@ A repository can commit its own team in `.agents/orchestrator.json`. It wins ove
   "parallel": 2,
   "fixRounds": 1,
   "freshReviewer": false,
-  "autoStart": false,
-  "delivery": "pull_request",
   "timeoutMinutes": { "review": 10 }
 }
 ```
 
-A mode is one of the role's provider modes, or `@full` for full access on whichever provider the role runs. `autoStart` starts a plan proposed from the composer without waiting for approval; `delivery` is `manual` (the run card offers both), `pull_request` or `merge`.
+A mode is one of the role's provider modes, or `@full` for full access on whichever provider the role runs. Starting a plan without approval and delivering on its own are set only in the settings or the Workflow dialog, never by a repository: a repository you clone cannot make a run push or merge.
 
 ## Data
 

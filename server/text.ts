@@ -74,6 +74,10 @@ const en = {
   pullRequestTasks: () => "Tasks",
   pullRequestAcceptance: () => "Acceptance criteria",
   noteRepoTeam: (path: string) => `Team read from ${path}.`,
+  autoStartHeld: (busy: boolean): string =>
+    busy
+      ? "This plan waits for you: an earlier plan of this conversation is still running."
+      : "This plan waits for you: the same plan already ran in this conversation.",
   autoStartFailed: (reason: string) => `The plan could not start on its own: ${reason} Start it from this card.`,
   deliveryFailed: (reason: string) => `The automatic delivery failed: ${reason} Ship the run from this card.`,
   noteDirty: () => "Uncommitted changes in the workspace are not included: the run starts from the last commit.",
@@ -152,6 +156,10 @@ const fr: ServerText = {
   pullRequestTasks: () => "Tâches",
   pullRequestAcceptance: () => "Critères d'acceptation",
   noteRepoTeam: (path) => `Équipe lue dans ${path}.`,
+  autoStartHeld: (busy) =>
+    busy
+      ? "Ce plan t'attend : un plan précédent de cette conversation est encore en cours."
+      : "Ce plan t'attend : le même plan a déjà tourné dans cette conversation.",
   autoStartFailed: (reason) => `Le plan n'a pas pu démarrer seul : ${reason} Lance-le depuis cette carte.`,
   deliveryFailed: (reason) => `La livraison automatique a échoué : ${reason} Livre l'exécution depuis cette carte.`,
   noteDirty: () =>

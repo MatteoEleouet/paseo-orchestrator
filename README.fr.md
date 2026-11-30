@@ -78,13 +78,11 @@ Un dépôt peut commiter sa propre équipe dans `.agents/orchestrator.json`. Ell
   "parallel": 2,
   "fixRounds": 1,
   "freshReviewer": false,
-  "autoStart": false,
-  "delivery": "pull_request",
   "timeoutMinutes": { "review": 10 }
 }
 ```
 
-Un mode est l'un des modes du fournisseur du rôle, ou `@full` pour l'accès complet, quel que soit le fournisseur du rôle. `autoStart` lance un plan proposé depuis le composer sans attendre la validation ; `delivery` vaut `manual` (la carte de l'exécution propose les deux), `pull_request` ou `merge`.
+Un mode est l'un des modes du fournisseur du rôle, ou `@full` pour l'accès complet, quel que soit le fournisseur du rôle. Lancer un plan sans validation et livrer seul se règlent uniquement dans les réglages ou le dialogue Workflow, jamais par un dépôt : un dépôt que tu clones ne peut pas faire pousser ni fusionner une exécution.
 
 ## Données
 

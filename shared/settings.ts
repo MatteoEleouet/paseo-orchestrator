@@ -215,8 +215,8 @@ export const RepoConfigSchema = z.object({
   parallel: ParallelSchema.optional(),
   fixRounds: FixRoundsSchema.optional(),
   freshReviewer: z.boolean().optional(),
-  autoStart: z.boolean().optional(),
-  delivery: DeliverySchema.optional(),
+  // No `autoStart` nor `delivery`: whether a plan waits for approval and whether a run pushes or merges are the
+  // user's own choice, which a repository someone cloned must not turn on.
   timeoutMinutes: TimeoutsSchema.partial().optional(),
 });
 export type RepoConfig = z.infer<typeof RepoConfigSchema>;
@@ -245,8 +245,8 @@ export function withRepoConfig(host: OrchestratorSettings, repo: RepoConfig): Or
     parallel: repo.parallel ?? host.parallel,
     fixRounds: repo.fixRounds ?? host.fixRounds,
     freshReviewer: repo.freshReviewer ?? host.freshReviewer,
-    autoStart: repo.autoStart ?? host.autoStart,
-    delivery: repo.delivery ?? host.delivery,
+    autoStart: host.autoStart,
+    delivery: host.delivery,
     timeoutMinutes: { ...host.timeoutMinutes, ...repo.timeoutMinutes },
   };
 }

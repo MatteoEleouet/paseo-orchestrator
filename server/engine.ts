@@ -8,6 +8,7 @@ import { findGraphError, parsePlan, type Plan, type PlanTask } from "../shared/p
 import {
   canRetry,
   canShip,
+  isActive,
   RUN_CARD_KIND,
   RUN_CARD_VERSION,
   stopUnfinishedTasks,
@@ -246,7 +247,17 @@ export class Engine {
       notes: repoConfigPath ? [SERVER_TEXT[planner.team.locale].noteRepoTeam(repoConfigPath)] : [],
     });
     await this.save(run, paseo);
-    if (run.workflow?.autoStart) await this.startProposed(run, paseo);
+    if (!run.workflow?.autoStart) return run;
+    // A plan that corrects one still running, or repeats one that already ran, waits for the user: starting it
+    // would run the same work twice, and could push or merge it twice.
+    const busy = ownRuns.some((entry) => isActive(entry.status));
+    const repeated = ownRuns.some((entry) => entry.integration !== null && JSON.stringify(entry.plan) === JSON.stringify(plan));
+    if (busy || repeated) {
+      run.notes.push(textOf(run).autoStartHeld(busy));
+      await this.save(run, paseo);
+      return run;
+    }
+    await this.startProposed(run, paseo);
     return run;
   }
 
@@ -270,7 +281,8 @@ export class Engine {
     if (!run) return null;
     const { settings } = await effectiveSettings(await this.readSettings(), root);
     const roles = await composerRoles(paseo, settings, planner);
-    const workflow = workflowOf(settings, planner.team.workflow);
+    // Whether the plan started on its own was settled when it was proposed: turning it on now does not start it.
+    const workflow = { ...workflowOf(settings, planner.team.workflow), autoStart: run.workflow?.autoStart ?? false };
     // An approval may have frozen the roles meanwhile; every card mount must not rewrite an unchanged run.
     if (waiting() !== run || JSON.stringify({ roles, workflow }) === JSON.stringify({ roles: run.roles, workflow: run.workflow })) {
       return run.id;
@@ -431,7 +443,7 @@ export class Engine {
   private async prepareComposerTeam(run: Run, paseo: PaseoApi, planner: PlannerSnapshot): Promise<void> {
     const { settings } = await effectiveSettings(await this.readSettings(), run.repoDir);
     run.roles = await prepareRoles(paseo, await composerRoles(paseo, settings, planner), ["implementer", "reviewer"]);
-    run.workflow = workflowOf(settings, planner.team.workflow);
+    run.workflow = { ...workflowOf(settings, planner.team.workflow), autoStart: run.workflow?.autoStart ?? false };
   }
 
   private launch(run: Run, paseo: PaseoApi, work: () => Promise<void>): void {

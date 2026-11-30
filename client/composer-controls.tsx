@@ -7,7 +7,7 @@ import {
 } from "@getpaseo/plugin/client";
 import { Action, Select, Toggle, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Text } from "react-native";
 import { errorMessage } from "../shared/format";
 import {
@@ -175,21 +175,37 @@ function ComposerWorkflowEditor({
   theme: PluginComposerItemProps["theme"];
 }) {
   const { t, locale } = useText();
+  const toast = useToast();
   const settings = useSettings(orchestratorSettings);
   const profiles = settings.status === "ready" ? settings.values.profiles : [];
   const catalog = useModelCatalog(profiles);
-  const save = (next: ComposerTeam) => saveTeam(composer, next, locale);
+  // Each change builds on the last one sent, not on the team of the last render: two quick changes both stick.
+  // The stored team takes over again once no save is on its way.
+  const latest = useRef(team);
+  const pending = useRef(0);
+  if (pending.current === 0) latest.current = team;
+  const change = (edit: (current: ComposerTeam) => ComposerTeam) => {
+    const next = edit(latest.current);
+    latest.current = next;
+    pending.current += 1;
+    return saveTeam(composer, next, locale).finally(() => {
+      pending.current -= 1;
+    });
+  };
   const planner = usePlannerRow(composer, profiles, catalog, t);
-  const implementer = useTeamRow("implementer", team, save, profiles, catalog, t);
-  const reviewer = useTeamRow("reviewer", team, save, profiles, catalog, t);
+  const implementer = useTeamRow("implementer", team, change, profiles, catalog, t);
+  const reviewer = useTeamRow("reviewer", team, change, profiles, catalog, t);
 
   const workflow = { ...defaults, ...team.workflow };
+  const apply = (edit: (current: ComposerTeam) => ComposerTeam) =>
+    void change(edit).catch((error: unknown) => toast.error(errorMessage(error)));
   const set = <Key extends keyof Workflow>(key: Key, value: Workflow[Key]) =>
-    void save({ ...team, workflow: { ...team.workflow, [key]: value } });
-  const reset = (key: keyof Workflow) => {
-    const { [key]: _dropped, ...rest } = team.workflow;
-    void save({ ...team, workflow: rest });
-  };
+    apply((current) => ({ ...current, workflow: { ...current.workflow, [key]: value } }));
+  const reset = (key: keyof Workflow) =>
+    apply((current) => {
+      const { [key]: _dropped, ...rest } = current.workflow;
+      return { ...current, workflow: rest };
+    });
   const option = (key: keyof Workflow) => ({ theme, isDefault: team.workflow[key] === undefined, onReset: () => reset(key) });
 
   const steps: WorkflowStep[] = [
@@ -309,13 +325,13 @@ function usePlannerRow(composer: PluginComposer, profiles: Profile[], catalog: M
 function useTeamRow(
   role: TeamRole,
   team: ComposerTeam,
-  save: (team: ComposerTeam) => Promise<void>,
+  change: (edit: (current: ComposerTeam) => ComposerTeam) => Promise<void>,
   profiles: Profile[],
   catalog: ModelCatalog,
   t: Translate,
 ): TeamRow {
   const choice = team[role];
-  const update = (next: RoleChoice | null) => save({ ...team, [role]: next });
+  const update = (next: RoleChoice | null) => change((current) => ({ ...current, [role]: next }));
   const row = useRoleRow(role, { profiles, catalog, choice, onChange: update });
   const fallback = teamDefault(t);
   return {
