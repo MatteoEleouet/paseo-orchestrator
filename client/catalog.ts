@@ -1,6 +1,6 @@
 import { usePaseo } from "@getpaseo/plugin/client";
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { findModel, pickMode, type Access, type ModeInfo } from "../shared/provider";
+import { findModel, pickReadOnlyMode, type Access, type ModeInfo } from "../shared/provider";
 import { modelRef, parseModelRef, resolveProfile, type Profile } from "../shared/settings";
 import { useText } from "./i18n";
 
@@ -112,7 +112,7 @@ export function useReadOnlyModes(providers: readonly string[]): Map<string, stri
   const results = useQueries({
     queries: providers.map((provider) => ({
       ...hostQueries.modes(paseo, provider),
-      select: (modes: ModeInfo[]) => pickMode(modes, "read") ?? null,
+      select: (modes: ModeInfo[]) => pickReadOnlyMode(modes, provider) ?? null,
     })),
   });
   return new Map(

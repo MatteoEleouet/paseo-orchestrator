@@ -9,7 +9,7 @@ import {
 import { forkConversation, switchPattern } from "../shared/run";
 import { Action, Select, Toggle, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useReducer, useRef, useState } from "react";
+import { useReducer, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { errorMessage } from "../shared/format";
 import {
@@ -18,9 +18,11 @@ import {
   FULL_ACCESS,
   fullAccessMode,
   isDangerousMode,
+  isPromptPlanMode,
   isReadOnlyMode,
   modeForNewModel,
   pickMode,
+  pickReadOnlyMode,
   pickWritingMode,
   modeLabel,
 } from "../shared/provider";
@@ -117,24 +119,6 @@ export function OrchestrateToggle() {
   const pattern = composer.context === "agent" ? patternOf(composer.agent.metadata) : (team?.workflow.pattern ?? defaultPattern);
   const plans = enabled && pattern === "delegate";
 
-  // Another model, or another mode picked by hand, must not leave the planner able to write. Each provider and
-  // mode is tried once: a refusal is said once, not on every render.
-  const tried = useRef("");
-  const latestComposer = useRef(composer);
-  latestComposer.current = composer;
-  const mode = composer.agent.mode;
-  useEffect(() => {
-    if (mode === readOnlyMode) tried.current = "";
-    if (!plans || !readOnlyMode || mode === readOnlyMode) return;
-    const attempt = `${provider}:${mode}`;
-    if (tried.current === attempt) return;
-    tried.current = attempt;
-    void latestComposer.current
-      .setMode(readOnlyMode)
-      .catch((error: unknown) => toast.error(t("team.readOnlyNotApplied", { error: errorMessage(error) })));
-    // Plain values only: the composer and the toast are new objects on every render.
-  }, [plans, readOnlyMode, mode, provider]);
-
   if (composer.context === "agent") return null;
   return (
     <Toggle
@@ -145,8 +129,8 @@ export function OrchestrateToggle() {
       onValueChange={async ({ value }) => {
         if (!value) {
           await saveTeam(composer, null, locale);
-          // Only the read-only mode orchestration set is undone; a mode picked since stays.
-          if (!team?.previousMode || !plans || composer.agent.mode !== readOnlyMode) return;
+          // Only a read-only mode orchestration set is undone; a mode picked since stays.
+          if (!team?.previousMode || !plans || !readOnlyMode || composer.agent.mode !== readOnlyMode) return;
           await composer
             .setMode(team.previousMode)
             .catch((error: unknown) => toast.error(t("team.modeNotRestored", { error: errorMessage(error) })));
@@ -154,19 +138,26 @@ export function OrchestrateToggle() {
         }
         if (settings.status !== "ready") return;
         if (!provider) throw new Error(t("team.pickPlannerFirst"));
-        // Any provider can plan: without a read-only mode, it plans in a mode that asks before acting. A chef or an
-        // executor keeps the mode it has.
         const modes = (await paseo.providers.listModes(provider)).modes ?? [];
         const planning = settings.values.pattern === "delegate";
-        const mode = planning ? (pickMode(modes, "read") ?? askingModeOf(modes)) : null;
-        if (planning && !mode) throw new Error(t("team.noReadOnlyMode", { provider }));
+        const realReadOnly = planning ? pickReadOnlyMode(modes, provider) : null;
+        const asking = planning ? askingModeOf(modes) : null;
+        if (planning && !realReadOnly && !asking) throw new Error(t("team.noReadOnlyMode", { provider }));
+        const currentMode = modes.find((entry) => entry.id === composer.agent.mode);
+        // Only switch to a real read-only mode; for prompt-macro `/plan` providers (Antigravity), leave the user's
+        // mode untouched unless they are on `/plan` itself, in which case move to `asking` (`default`).
+        const nextMode = realReadOnly
+          ? realReadOnly
+          : planning && currentMode && isPromptPlanMode(provider, currentMode)
+            ? asking
+            : null;
         // Both roles start on the default team, which a repository's team file can set.
         await saveTeam(
           composer,
           { implementer: null, reviewer: null, advisor: null, sidekick: null, workflow: {}, preset: null, previousMode: composer.agent.mode, locale },
           locale,
         );
-        if (mode) await composer.setMode(mode);
+        if (nextMode) await composer.setMode(nextMode);
       }}
     />
   );

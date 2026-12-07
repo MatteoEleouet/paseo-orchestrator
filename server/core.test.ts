@@ -7,9 +7,11 @@ import {
   FULL_ACCESS,
   fullAccessMode,
   isDangerousMode,
+  isPromptPlanMode,
   isQuotaOrRateLimitError,
   modeForNewModel,
   pickMode,
+  pickReadOnlyMode,
   pickWritingMode,
   type ModeInfo,
 } from "../shared/provider";
@@ -808,7 +810,7 @@ describe("prepareRoles", () => {
     const roles = await prepareRoles(paseo, team({ implementer: profile("sonnet") }));
     assert.deepEqual(agentConfig(roles.planner, "planner"), {
       provider: "antigravity/gemini-4-neon",
-      modeId: "plan",
+      modeId: "default",
       thinkingOptionId: "high",
     });
     // A run goes on unattended: the implementer defaults to the mode that asks the least.
@@ -1095,5 +1097,13 @@ describe("quota preservation and fallbacks", () => {
     });
     assert.ok(report.includes("Your sidekick [api] (GLM 5.3) finished its task."));
     assert.ok(report.includes("switched to GLM 5.3"));
+  });
+
+  it("excludes Antigravity's /plan prompt macro from read-only mode selection", () => {
+    assert.equal(pickReadOnlyMode(MODES.claude, "claude"), "plan");
+    assert.equal(pickReadOnlyMode(MODES.opencode, "opencode"), "plan");
+    assert.equal(pickReadOnlyMode(MODES.antigravity, "antigravity"), undefined);
+    assert.equal(isPromptPlanMode("antigravity", { id: "plan", label: "Plan" }), true);
+    assert.equal(isPromptPlanMode("claude", { id: "plan", label: "Plan Mode", colorTier: "planning" }), false);
   });
 });

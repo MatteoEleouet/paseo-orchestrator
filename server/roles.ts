@@ -1,7 +1,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { formatIssues } from "../shared/format";
-import { actsAlone, askingModeOf, defaultModeOf, findModel, FULL_ACCESS, fullAccessMode, isDangerousMode, pickMode, type ModeInfo } from "../shared/provider";
+import { actsAlone, askingModeOf, defaultModeOf, findModel, FULL_ACCESS, fullAccessMode, isDangerousMode, pickMode, pickReadOnlyMode, type ModeInfo } from "../shared/provider";
 
 /** Larger than any team file anyone writes; past it, the file is refused rather than read. */
 const MAX_REPO_CONFIG_BYTES = 64 * 1024;
@@ -137,7 +137,7 @@ export async function prepareRoles(
     const dangerous =
       asked === FULL_ACCESS || modes.some((entry) => entry.id === asked && (isDangerousMode(entry) || actsAlone(entry)));
     const chosen = role === "planner" && dangerous ? undefined : asked;
-    const mode = chosen === FULL_ACCESS ? fullAccessMode(modes) : (chosen ?? (role === "planner" ? pickMode(modes, access) : defaultModeOf(modes, access)));
+    const mode = chosen === FULL_ACCESS ? fullAccessMode(modes) : (chosen ?? (role === "planner" ? pickReadOnlyMode(modes, profile.provider) : defaultModeOf(modes, access)));
     if (mode && modes.length > 0 && !modes.some((entry) => entry.id === mode)) {
       throw new UserError((t) => t.modeNotOffered(who(t), profile.provider, mode));
     }
@@ -171,7 +171,7 @@ export async function readOnlyModeOf(paseo: PaseoApi, provider: string): Promise
   // Any provider can plan: one without a read-only mode plans in a mode that asks before it acts, never in one
   // that approves everything, since nothing would stop it writing in the user's checkout.
   const modes = (await paseo.providers.listModes(provider)).modes ?? [];
-  const mode = pickMode(modes, "read") ?? askingModeOf(modes);
+  const mode = pickReadOnlyMode(modes, provider) ?? askingModeOf(modes);
   if (!mode) throw new UserError((t) => t.cannotPlan(provider));
   return mode;
 }

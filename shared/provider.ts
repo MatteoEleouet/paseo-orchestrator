@@ -15,6 +15,20 @@ export function isReadOnlyMode(mode: ModeInfo): boolean {
 }
 
 /**
+ * Whether a provider's "plan" mode is a `/plan` prompt macro rather than a real read-only mode.
+ * Paseo's Antigravity provider implements `modeId: "plan"` (no `colorTier: "planning"`) by prepending
+ * `/plan ` to every turn, which conflicts with the orchestrator's `propose_plan` tool.
+ */
+export function isPromptPlanMode(provider: string | null | undefined, mode: ModeInfo): boolean {
+  return provider === "antigravity" && mode.id === "plan" && mode.colorTier !== "planning";
+}
+
+/** Picks a provider's real read-only mode, excluding prompt-injecting `/plan` modes such as Antigravity's. */
+export function pickReadOnlyMode(modes: readonly ModeInfo[], provider?: string | null): string | undefined {
+  return modes.find((mode) => isReadOnlyMode(mode) && !isPromptPlanMode(provider, mode))?.id;
+}
+
+/**
  * A mode that lets the agent act without asking. Providers flag it with the dangerous tier; some, such
  * as Mistral Vibe's "auto-approve", only say it in the name.
  */

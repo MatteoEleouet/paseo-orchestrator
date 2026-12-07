@@ -37,7 +37,7 @@ import {
   type ComposerTeam,
   type Workflow,
 } from "../shared/settings";
-import { isQuotaOrRateLimitError, pickMode } from "../shared/provider";
+import { isQuotaOrRateLimitError, pickReadOnlyMode } from "../shared/provider";
 import { addUsage, turnUsage, type UsageSnapshot } from "../shared/usage";
 import { isBlocking, parseVerdict, type Finding, type Verdict } from "../shared/verdict";
 import {
@@ -2112,7 +2112,7 @@ function rolesAtWork(workflow: Workflow, roles: readonly Role[]): Role[] {
 async function criticProfile(paseo: PaseoApi, run: Run): Promise<Profile> {
   for (const profile of [run.roles.reviewer, run.roles.planner]) {
     const modes = (await paseo.providers.listModes(profile.provider).catch(() => ({ modes: [] }))).modes ?? [];
-    const readOnly = pickMode(modes, "read");
+    const readOnly = pickReadOnlyMode(modes, profile.provider);
     if (readOnly) return { ...profile, readMode: readOnly };
   }
   // Nothing undoes what this review would change: without a read-only model, it does not run.
