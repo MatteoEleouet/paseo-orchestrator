@@ -73,6 +73,15 @@ export const RoleFallbacksSchema = z.object({
 });
 export type RoleFallbacks = z.infer<typeof RoleFallbacksSchema>;
 
+export const PartialRoleFallbacksSchema = z
+  .object({
+    planner: z.array(z.string()),
+    implementer: z.array(z.string()),
+    reviewer: z.array(z.string()),
+  })
+  .partial();
+export type PartialRoleFallbacks = z.infer<typeof PartialRoleFallbacksSchema>;
+
 /** Each role's profile id or `provider/model`. */
 export const RoleAssignmentSchema = z.object({
   planner: z.string().default(UNSET_ROLE),
@@ -157,9 +166,12 @@ export const WorkflowSchema = z.object({
    */
   companionReview: z.boolean(),
   instructions: RoleInstructionsSchema,
+  fallbacks: RoleFallbacksSchema,
 });
 export type Workflow = z.infer<typeof WorkflowSchema>;
-export const WorkflowOverridesSchema = WorkflowSchema.partial();
+export const WorkflowOverridesSchema = WorkflowSchema.partial().extend({
+  fallbacks: PartialRoleFallbacksSchema.optional(),
+});
 export type WorkflowOverrides = z.infer<typeof WorkflowOverridesSchema>;
 
 /** The workflow of the settings, with a conversation's own options on top. */
@@ -178,8 +190,9 @@ export function workflowOf(settings: OrchestratorSettings, overrides: WorkflowOv
     escalate,
     companionReview,
     instructions,
+    fallbacks,
   } = settings;
-  // Instructions merge per role: a conversation that sets the reviewer's keeps the settings' for the others.
+  // Instructions and fallbacks merge per role: a conversation setting one role keeps the settings' for the others.
   return {
     pattern,
     autoStart,
@@ -195,6 +208,11 @@ export function workflowOf(settings: OrchestratorSettings, overrides: WorkflowOv
     companionReview,
     ...overrides,
     instructions: { ...instructions, ...overrides.instructions },
+    fallbacks: {
+      planner: overrides.fallbacks?.planner ?? fallbacks.planner,
+      implementer: overrides.fallbacks?.implementer ?? fallbacks.implementer,
+      reviewer: overrides.fallbacks?.reviewer ?? fallbacks.reviewer,
+    },
   };
 }
 
@@ -287,6 +305,11 @@ export function holdsPreset(
           instructions: Object.fromEntries(
             Object.entries({ ...defaults.instructions, ...workflow.instructions }).filter(([, text]) => text),
           ),
+          fallbacks: {
+            planner: workflow.fallbacks?.planner ?? defaults.fallbacks.planner,
+            implementer: workflow.fallbacks?.implementer ?? defaults.fallbacks.implementer,
+            reviewer: workflow.fallbacks?.reviewer ?? defaults.fallbacks.reviewer,
+          },
         }
       : workflow;
   if (!same(effective(preset.workflow), effective(team.workflow))) return false;
@@ -525,7 +548,7 @@ export const RepoConfigSchema = z.object({
   profiles: z.array(ProfileSchema).default([]),
   // Its own shape, without the host's defaults: zod would fill every role a file leaves out.
   roles: PerRoleSchema.default({}),
-  fallbacks: z.object({ planner: z.array(z.string()), implementer: z.array(z.string()), reviewer: z.array(z.string()) }).partial().default({}),
+  fallbacks: PartialRoleFallbacksSchema.default({}),
   thinking: PerRoleSchema.default({}),
   modes: PerRoleSchema.default({}),
   parallel: ParallelSchema.optional(),

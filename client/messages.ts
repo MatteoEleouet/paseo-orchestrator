@@ -124,6 +124,10 @@ export const en = {
     stepLead: "Lead + sidekick",
     advisorName: "Executor + advisor",
     instructions: "Your instructions for this role",
+    fallbacks: "Fallback models (on quota limit)",
+    fallbacksHint: "Tried in order if this role hits a quota or rate limit.",
+    addFallback: "+ Add fallback",
+    closeFallback: "Close",
     instructionsPlaceholder: {
       planner: "e.g. Keep tasks under 200 lines; always plan the tests",
       implementer: "e.g. Write the tests first; follow the existing code style",
@@ -544,6 +548,10 @@ export const fr: Strings<typeof en> = {
     stepLead: "Chef + second",
     advisorName: "Exécutant + conseiller",
     instructions: "Tes consignes pour ce rôle",
+    fallbacks: "Modèles de secours (si quota atteint)",
+    fallbacksHint: "Essayés dans l'ordre si ce rôle atteint une limite de quota ou de débit.",
+    addFallback: "+ Ajouter un secours",
+    closeFallback: "Fermer",
     instructionsPlaceholder: {
       planner: "ex. Des tâches de moins de 200 lignes ; toujours prévoir les tests",
       implementer: "ex. Écris les tests d'abord ; suis le style du code existant",

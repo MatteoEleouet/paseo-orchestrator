@@ -424,6 +424,7 @@ export class Engine {
       }
 
       const thinking = team.advisor.thinking ?? profile.thinking;
+      const advisorFallbacks = workflowOf(settings, team.workflow).fallbacks.planner;
       const primaryAdvisor = { ...profile, ...(thinking ? { thinking } : {}) };
       let currentAdvisor: Profile | null = await prepareRoles(
         paseo,
@@ -433,7 +434,7 @@ export class Engine {
         .then((prepared) => prepared.planner)
         .catch(async (error) => {
           if (!isQuotaOrRateLimitError(messageIn("en", error))) throw error;
-          return this.nextFallback(paseo, settings, "planner", tried, "planner");
+          return this.nextFallback(paseo, settings, "planner", tried, "planner", advisorFallbacks);
         });
 
       while (currentAdvisor) {
@@ -465,7 +466,7 @@ export class Engine {
         const raw = outcome.rawError ?? outcome.error(SERVER_TEXT.en);
         await archiveAgent(advisor);
         if (!isQuotaOrRateLimitError(raw)) throw new UserError((t) => t.stepFailed(t.advisorTitle(), outcome.error(t)));
-        currentAdvisor = await this.nextFallback(paseo, settings, "planner", tried, "planner");
+        currentAdvisor = await this.nextFallback(paseo, settings, "planner", tried, "planner", advisorFallbacks);
       }
       throw new UserError((t) => t.stepFailed(t.advisorTitle(), t.agentFailed()));
     });
@@ -557,7 +558,7 @@ export class Engine {
         .then((prepared) => prepared.planner)
         .catch(async (error) => {
           if (!isQuotaOrRateLimitError(messageIn("en", error))) throw error;
-          return this.nextFallback(paseo, settings, "reviewer", tried, "planner");
+          return this.nextFallback(paseo, settings, "reviewer", tried, "planner", workflow.fallbacks.reviewer);
         });
 
       while (currentReviewer) {
@@ -580,7 +581,7 @@ export class Engine {
         } catch (error) {
           await archiveAgent(reviewer);
           if (!(error instanceof QuotaError)) throw error;
-          currentReviewer = await this.nextFallback(paseo, settings, "reviewer", tried, "planner");
+          currentReviewer = await this.nextFallback(paseo, settings, "reviewer", tried, "planner", workflow.fallbacks.reviewer);
         }
       }
       throw new UserError((t) => t.stepFailed(t.reviewerTitle(), t.agentFailed()));
@@ -718,7 +719,7 @@ export class Engine {
           await archiveAgent(worker);
           this.busySidekicks.delete(worker.id);
           const firstFailedLabel = activeLabel;
-          let fallback = await this.nextFallback(paseo, settings, "implementer", tried);
+          let fallback = await this.nextFallback(paseo, settings, "implementer", tried, "implementer", workflow.fallbacks.implementer);
           while (fallback) {
             const replacement = await paseo.workspaces
               .ref(workspaceId)
@@ -732,7 +733,7 @@ export class Engine {
               })
               .catch(() => null);
             if (!replacement) {
-              fallback = await this.nextFallback(paseo, settings, "implementer", tried);
+              fallback = await this.nextFallback(paseo, settings, "implementer", tried, "implementer", workflow.fallbacks.implementer);
               continue;
             }
             worker = replacement;
@@ -758,7 +759,7 @@ export class Engine {
             await archiveAgent(worker);
             this.busySidekicks.delete(worker.id);
             if (!isQuotaOrRateLimitError(nextRaw)) break;
-            fallback = await this.nextFallback(paseo, settings, "implementer", tried);
+            fallback = await this.nextFallback(paseo, settings, "implementer", tried, "implementer", workflow.fallbacks.implementer);
           }
         } else if (!outcome.ok) {
           // A sidekick that did not finish stops, so the lead taking the work back is alone in the checkout.
@@ -889,8 +890,9 @@ export class Engine {
     role: Role,
     tried: Set<string>,
     accessRole: Role = role,
+    refs: readonly string[] = settings.fallbacks[role],
   ): Promise<Profile | null> {
-    for (const ref of settings.fallbacks[role]) {
+    for (const ref of refs) {
       const profile = resolveProfile(settings.profiles, ref);
       if (!profile) continue;
       const key = modelRef(profile.provider, profile.model);
@@ -1559,7 +1561,14 @@ export class Engine {
         } catch (error) {
           if (!isQuotaOrRateLimitError(messageIn("en", error))) throw error;
           const { settings } = await effectiveSettings(await this.readSettings(), run.repoDir);
-          const fallback = await this.nextFallback(paseo, settings, "implementer", triedImplementers);
+          const fallback = await this.nextFallback(
+            paseo,
+            settings,
+            "implementer",
+            triedImplementers,
+            "implementer",
+            run.workflow?.fallbacks.implementer ?? settings.fallbacks.implementer,
+          );
           if (!fallback) throw error;
           const fromLabel = currentImplementerProfile.label;
           currentImplementerProfile = fallback;
@@ -1586,7 +1595,14 @@ export class Engine {
           throw new UserError((t) => t.stepFailed(step(t), outcome.error(t)));
         }
         const { settings } = await effectiveSettings(await this.readSettings(), run.repoDir);
-        const fallback = await this.nextFallback(paseo, settings, "implementer", triedImplementers);
+        const fallback = await this.nextFallback(
+          paseo,
+          settings,
+          "implementer",
+          triedImplementers,
+          "implementer",
+          run.workflow?.fallbacks.implementer ?? settings.fallbacks.implementer,
+        );
         if (!fallback) {
           throw new UserError((t) => t.stepFailed(step(t), outcome.error(t)));
         }
@@ -1851,7 +1867,14 @@ export class Engine {
             thread.reviewer = null;
           }
           const { settings } = await effectiveSettings(await this.readSettings(), run.repoDir);
-          const fallback = await this.nextFallback(paseo, settings, "reviewer", thread.tried);
+          const fallback = await this.nextFallback(
+            paseo,
+            settings,
+            "reviewer",
+            thread.tried,
+            "reviewer",
+            run.workflow?.fallbacks.reviewer ?? settings.fallbacks.reviewer,
+          );
           if (!fallback) throw error;
           run.notes.push(textOf(run).noteFallback(textOf(run).role.reviewer, thread.profile.label, fallback.label));
           thread.profile = fallback;

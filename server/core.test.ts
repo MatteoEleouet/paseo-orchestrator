@@ -434,6 +434,7 @@ describe("workflowOf", () => {
       reviewBy: "reviewer",
       companionReview: false,
       instructions: {},
+      fallbacks: { planner: [], implementer: [], reviewer: [] },
     });
     const repo = withRepoConfig(host, RepoConfigSchema.parse({ fixRounds: 1, freshReviewer: true }));
     assert.deepEqual(workflowOf(repo), {
@@ -450,6 +451,7 @@ describe("workflowOf", () => {
       reviewBy: "reviewer",
       companionReview: false,
       instructions: {},
+      fallbacks: { planner: [], implementer: [], reviewer: [] },
     });
     const team = composerTeamOf({ "orchestrator.team": { workflow: { fixRounds: 0, autoStart: true, delivery: "merge" } } });
     assert.deepEqual(workflowOf(repo, team?.workflow), {
@@ -466,6 +468,7 @@ describe("workflowOf", () => {
       reviewBy: "reviewer",
       companionReview: false,
       instructions: {},
+      fallbacks: { planner: [], implementer: [], reviewer: [] },
     });
   });
 
@@ -1105,5 +1108,30 @@ describe("quota preservation and fallbacks", () => {
     assert.equal(pickReadOnlyMode(MODES.antigravity, "antigravity"), undefined);
     assert.equal(isPromptPlanMode("antigravity", { id: "plan", label: "Plan" }), true);
     assert.equal(isPromptPlanMode("claude", { id: "plan", label: "Plan Mode", colorTier: "planning" }), false);
+  });
+
+  it("overrides per-role fallbacks in a conversation workflow and preserves them in presets", () => {
+    const host = hostSettings({ fallbacks: { planner: [], implementer: ["hy4"], reviewer: ["deepseek-flash"] } });
+    const team = composerTeamOf({
+      "orchestrator.team": { workflow: { fallbacks: { implementer: ["glm", "deepseek-flash"] } } },
+    })!;
+    const effective = workflowOf(host, team.workflow);
+    assert.deepEqual(effective.fallbacks, {
+      planner: [],
+      implementer: ["glm", "deepseek-flash"],
+      reviewer: ["deepseek-flash"],
+    });
+    const defaults = workflowOf(host);
+    const preset = presetFrom(team, { provider: "antigravity", model: "gemini-4-neon", thinking: "high" }, "custom", "Custom");
+    const applied = applyPreset(composerTeamOf({ "orchestrator.team": {} })!, preset);
+    assert.ok(holdsPreset(preset, applied, { provider: "antigravity", model: "gemini-4-neon", thinking: "high" }, defaults));
+    assert.ok(
+      !holdsPreset(
+        preset,
+        { ...applied, workflow: { ...applied.workflow, fallbacks: { implementer: ["hy4"] } } },
+        { provider: "antigravity", model: "gemini-4-neon", thinking: "high" },
+        defaults,
+      ),
+    );
   });
 });

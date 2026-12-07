@@ -51,6 +51,7 @@ import {
   UNSET_ROLE,
   type ComposerTeam,
   type Profile,
+  type Role,
   type RoleChoice,
   type RoleInstructions,
   type Workflow,
@@ -74,6 +75,7 @@ import { builtInWorkflowText, deliveryHint, deliveryLabel, workflowSteps } from 
 import { WorkflowPicker } from "./workflow-picker";
 import {
   DeliveryChoice,
+  FallbackEditor,
   InstructionsField,
   OptionRow,
   OptionSwitch,
@@ -338,8 +340,17 @@ function ComposerWorkflowEditor({
     </View>
   );
 
-  // As the server reads it: the conversation's options on the defaults, instructions merged role by role.
-  const workflow = { ...defaults, ...team.workflow, instructions: { ...defaults.instructions, ...team.workflow.instructions } };
+  // As the server reads it: the conversation's options on the defaults, instructions & fallbacks merged role by role.
+  const workflow = {
+    ...defaults,
+    ...team.workflow,
+    instructions: { ...defaults.instructions, ...team.workflow.instructions },
+    fallbacks: {
+      planner: team.workflow.fallbacks?.planner ?? defaults.fallbacks.planner,
+      implementer: team.workflow.fallbacks?.implementer ?? defaults.fallbacks.implementer,
+      reviewer: team.workflow.fallbacks?.reviewer ?? defaults.fallbacks.reviewer,
+    },
+  };
   const apply = (edit: (current: ComposerTeam) => ComposerTeam) =>
     void change(edit).catch((error: unknown) => toast.error(errorMessage(error)));
   const set = <Key extends keyof Workflow>(key: Key, value: Workflow[Key]) =>
@@ -362,6 +373,32 @@ function ComposerWorkflowEditor({
           ...current,
           // Only this role: an emptied field follows the settings again.
           workflow: { ...current.workflow, instructions: { ...current.workflow.instructions, [role]: text.trim() || undefined } },
+        }))
+      }
+    />
+  );
+  const fallbacksField = (role: Role) => (
+    <FallbackEditor
+      theme={theme}
+      label={t("workflow.fallbacks")}
+      hint={t("workflow.fallbacksHint")}
+      value={workflow.fallbacks[role]}
+      catalog={catalog}
+      isDefault={team.workflow.fallbacks?.[role] === undefined}
+      onReset={() =>
+        apply((current) => {
+          const { [role]: _dropped, ...rest } = current.workflow.fallbacks ?? {};
+          if (Object.keys(rest).length === 0) {
+            const { fallbacks: _none, ...wf } = current.workflow;
+            return { ...current, workflow: wf };
+          }
+          return { ...current, workflow: { ...current.workflow, fallbacks: rest } };
+        })
+      }
+      onChange={(next) =>
+        apply((current) => ({
+          ...current,
+          workflow: { ...current.workflow, fallbacks: { ...current.workflow.fallbacks, [role]: next } },
         }))
       }
     />
@@ -523,6 +560,7 @@ function ComposerWorkflowEditor({
           <OptionRow {...option("escalate")} label={t("workflow.escalate")} hint={t("workflow.escalateHint")}>
             <OptionSwitch theme={theme} value={workflow.escalate} onChange={(value) => set("escalate", value)} />
           </OptionRow>
+          {fallbacksField("implementer")}
           {instructionsField("implementer")}
         </>
       ),
@@ -578,6 +616,7 @@ function ComposerWorkflowEditor({
               <OptionSwitch theme={theme} value={workflow.freshReviewer} onChange={(value) => set("freshReviewer", value)} />
             </OptionRow>
           )}
+          {workflow.reviewBy === "reviewer" ? fallbacksField("reviewer") : null}
           {instructionsField("reviewer")}
         </>
       ),
@@ -631,6 +670,7 @@ function ComposerWorkflowEditor({
             onChange={(value) => set("fixRounds", value)}
           />
         </OptionRow>
+        {fallbacksField("reviewer")}
         {instructionsField("reviewer")}
       </>
     ),
@@ -685,6 +725,7 @@ function ComposerWorkflowEditor({
             />
           </OptionRow>
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.sidekickNote")}</Text>
+          {fallbacksField("implementer")}
           {instructionsField("sidekick")}
         </>
       ),
@@ -725,6 +766,7 @@ function ComposerWorkflowEditor({
       options: (
         <>
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.advisorNote")}</Text>
+          {fallbacksField("planner")}
           {instructionsField("advisor")}
         </>
       ),
