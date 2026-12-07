@@ -99,3 +99,28 @@ export function findModel<Model extends { id: string; aliases?: readonly string[
 ): Model | undefined {
   return models.find((entry) => entry.id === model || entry.aliases?.includes(model));
 }
+
+/**
+ * Picks a writing mode for an agent or composer: keeps `currentId` when it is not read-only, else restores
+ * `previousId` when it is not read-only, else picks the provider's writing/default mode.
+ */
+export function pickWritingMode(
+  modes: readonly ModeInfo[],
+  currentId: string | null | undefined,
+  previousId: string | null | undefined,
+): string | undefined {
+  const current = currentId ? modes.find((mode) => mode.id === currentId) : undefined;
+  if (current && !isReadOnlyMode(current)) return current.id;
+  const previous = previousId ? modes.find((mode) => mode.id === previousId) : undefined;
+  if (previous && !isReadOnlyMode(previous)) return previous.id;
+  return pickMode(modes, "write") ?? defaultModeOf(modes, "write") ?? currentId ?? undefined;
+}
+
+const QUOTA_OR_RATE_LIMIT_ERROR =
+  /\b(429|rate[- ]?limit(?:ed)?|too many requests|quota|usage limit|free usage limit|credit(?:s)?|billing|exhausted|overloaded|capacity|limit reached|insufficient_quota|resource_exhausted)\b/i;
+
+/** Whether a provider error indicates a quota, credit, or rate limit rather than a task/code failure. */
+export function isQuotaOrRateLimitError(message: string | null | undefined): boolean {
+  if (!message) return false;
+  return QUOTA_OR_RATE_LIMIT_ERROR.test(message);
+}

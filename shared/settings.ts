@@ -65,6 +65,14 @@ export function resolveProfile(profiles: readonly Profile[], ref: string): Profi
   return model ? { id: ref, label: model.model, ...model } : undefined;
 }
 
+/** Each role's ordered list of fallback profiles or `provider/model` references used on quota/rate limits. */
+export const RoleFallbacksSchema = z.object({
+  planner: z.array(z.string()).default([]),
+  implementer: z.array(z.string()).default([]),
+  reviewer: z.array(z.string()).default([]),
+});
+export type RoleFallbacks = z.infer<typeof RoleFallbacksSchema>;
+
 /** Each role's profile id or `provider/model`. */
 export const RoleAssignmentSchema = z.object({
   planner: z.string().default(UNSET_ROLE),
@@ -318,7 +326,7 @@ export const ADVISOR_WORKFLOW: WorkflowPreset = { ...DEFAULT_WORKFLOW, id: "advi
 export const LEAD_WORKFLOW: WorkflowPreset = { ...DEFAULT_WORKFLOW, id: "lead", workflow: { pattern: "lead" } };
 
 /** The workflows every user has, before the ones they saved; their names come from the app's language. */
-export const BUILT_IN_WORKFLOWS: readonly WorkflowPreset[] = [LEAD_WORKFLOW, DEFAULT_WORKFLOW, ADVISOR_WORKFLOW];
+export const BUILT_IN_WORKFLOWS: readonly WorkflowPreset[] = [DEFAULT_WORKFLOW, ADVISOR_WORKFLOW, LEAD_WORKFLOW];
 
 /** A preset id from a name people typed, unique among the ones taken. */
 export function presetIdFor(label: string, taken: ReadonlySet<string>): string {
@@ -421,12 +429,13 @@ const PROFILES_SINCE_V2 = ["mistral-large", "glm", "deepseek-vibe"];
  * saw them, while new installs start with none.
  */
 export function migrateSettings(values: unknown, fromVersion: number): unknown {
-  if (fromVersion >= 5 || typeof values !== "object" || values === null) return values;
+  if (fromVersion >= 6 || typeof values !== "object" || values === null) return values;
   const stored = { ...(values as Record<string, unknown> & { profiles?: unknown; roles?: unknown }) };
   // Version 4 works like Devin Fusion by default: the lead and its sidekick, a plan that starts without approval, the
   // planner that reviews and takes over a stuck task. Settings left on the old defaults move to the new ones.
   // Version 5: a saved workflow names its way of working; one saved before had the only one there was then.
-  if (Array.isArray(stored.workflows)) {
+  // Version 6: restore economical defaults so strong/expensive models are not burned as lead/reviewer/escalator.
+  if (fromVersion < 5 && Array.isArray(stored.workflows)) {
     stored.workflows = stored.workflows.map((entry: unknown) => {
       if (typeof entry !== "object" || entry === null) return entry;
       const preset = entry as { workflow?: Record<string, unknown> };
@@ -440,27 +449,34 @@ export function migrateSettings(values: unknown, fromVersion: number): unknown {
     if (stored.escalate === false) stored.escalate = true;
     if (stored.reviewBy === "reviewer") stored.reviewBy = "planner";
   }
-  if (fromVersion >= 3) return stored;
-  if (!Array.isArray(stored.profiles)) stored.profiles = LEGACY_PROFILES;
-  else if (fromVersion < 2) {
-    const ids = new Set(stored.profiles.map((profile: { id?: unknown }) => profile?.id));
-    const added = LEGACY_PROFILES.filter((profile) => PROFILES_SINCE_V2.includes(profile.id) && !ids.has(profile.id));
-    stored.profiles = [...stored.profiles, ...added];
+  if (fromVersion < 3) {
+    if (!Array.isArray(stored.profiles)) stored.profiles = LEGACY_PROFILES;
+    else if (fromVersion < 2) {
+      const ids = new Set(stored.profiles.map((profile: { id?: unknown }) => profile?.id));
+      const added = LEGACY_PROFILES.filter((profile) => PROFILES_SINCE_V2.includes(profile.id) && !ids.has(profile.id));
+      stored.profiles = [...stored.profiles, ...added];
+    }
+    const roles = typeof stored.roles === "object" && stored.roles !== null ? stored.roles : {};
+    stored.roles = { planner: "neon", implementer: "hy4", reviewer: "hy4", ...roles };
   }
-  const roles = typeof stored.roles === "object" && stored.roles !== null ? stored.roles : {};
-  stored.roles = { planner: "neon", implementer: "hy4", reviewer: "hy4", ...roles };
+  if (fromVersion < 6) {
+    if (stored.pattern === "lead") stored.pattern = "delegate";
+    if (stored.escalate === true) stored.escalate = false;
+    if (stored.reviewBy === "planner") stored.reviewBy = "reviewer";
+  }
   return stored;
 }
 
 export const orchestratorSettings = defineSettings({
   id: "orchestrator",
   scope: "host",
-  version: 5,
+  version: 6,
   migrate: migrateSettings,
   schema: z.object({
     /** The user's own shortcuts to models; every model of the host can be picked without one. */
     profiles: z.array(ProfileSchema).default([]),
     roles: RoleAssignmentSchema.prefault({}),
+    fallbacks: RoleFallbacksSchema.prefault({}),
     thinking: PerRoleSchema.prefault({}),
     /** The implementer's mode; the other roles always run read-only. */
     modes: PerRoleSchema.prefault({}),
@@ -477,17 +493,17 @@ export const orchestratorSettings = defineSettings({
     autoStart: z.boolean().default(true),
     /** What a run that finished with every task merged does with its integration branch. */
     delivery: DeliverySchema.default("manual"),
-    /** Like Devin Fusion by default: the conversation's model leads and briefs a sidekick. */
-    pattern: PatternSchema.default("lead"),
+    /** Plan and delegate by default: the strong model plans once, a parallel team implements and reviews. */
+    pattern: PatternSchema.default("delegate"),
     /** Words the user adds to each role's instructions, in every conversation unless one sets its own. */
     instructions: RoleInstructionsSchema.default({}),
     review: z.boolean().default(true),
     planReview: z.boolean().default(false),
     finalReview: z.boolean().default(false),
-    escalate: z.boolean().default(true),
+    escalate: z.boolean().default(false),
     companionReview: z.boolean().default(false),
-    /** The lead reviews, like Devin Fusion's: its conversation already holds the plan, so the cache serves it. */
-    reviewBy: z.enum(["reviewer", "planner"]).default("planner"),
+    /** Dedicated reviewer by default, so task reviews do not burn the planner's strong model. */
+    reviewBy: z.enum(["reviewer", "planner"]).default("reviewer"),
     /**
      * Workflows the user saved under a name, offered in the composer's Workflow dialog. One a later version can
      * no longer read is dropped, rather than make every setting unreadable.
@@ -509,6 +525,7 @@ export const RepoConfigSchema = z.object({
   profiles: z.array(ProfileSchema).default([]),
   // Its own shape, without the host's defaults: zod would fill every role a file leaves out.
   roles: PerRoleSchema.default({}),
+  fallbacks: z.object({ planner: z.array(z.string()), implementer: z.array(z.string()), reviewer: z.array(z.string()) }).partial().default({}),
   thinking: PerRoleSchema.default({}),
   modes: PerRoleSchema.default({}),
   parallel: ParallelSchema.optional(),
@@ -546,6 +563,11 @@ export function withRepoConfig(host: OrchestratorSettings, repo: RepoConfig): Or
   return {
     profiles: [...host.profiles.filter((profile) => !repoIds.has(profile.id)), ...repo.profiles],
     roles: { ...host.roles, ...repo.roles },
+    fallbacks: {
+      planner: repo.fallbacks.planner ?? host.fallbacks.planner,
+      implementer: repo.fallbacks.implementer ?? host.fallbacks.implementer,
+      reviewer: repo.fallbacks.reviewer ?? host.fallbacks.reviewer,
+    },
     thinking: perRole(repo, host.thinking, repo.thinking),
     modes: perRole(repo, host.modes, repo.modes),
     parallel: repo.parallel ?? host.parallel,

@@ -8,9 +8,11 @@ import {
   MAX_PARALLEL,
   orchestratorSettings,
   REPO_CONFIG_PATH,
+  ROLES,
   workflowOf,
   type Delivery,
   type OrchestratorSettings,
+  type Pattern,
   type Profile,
   type Role,
   type RoleChoice,
@@ -18,6 +20,7 @@ import {
 import { useModelCatalog } from "./catalog";
 import { InstructionsField } from "./workflow-editor";
 import { useText, type Translate } from "./i18n";
+import { ChoiceChip } from "./kit";
 import { deliveryLabel, workflowSteps } from "./presentation";
 import { ProfileForm } from "./profile-form";
 import { useRoleRows } from "./role-row";
@@ -53,9 +56,10 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
       modes: choice.mode ? { ...modes, [role]: choice.mode } : modes,
     });
   };
-  // A profile a role or a saved workflow uses stays: deleting it would leave them pointing at nothing.
+  // A profile a role, fallback, or saved workflow uses stays: deleting it would leave them pointing at nothing.
   const assigned = new Set([
     ...Object.values(values.roles),
+    ...Object.values(values.fallbacks).flat(),
     ...values.workflows.flatMap((preset) => [preset.planner, preset.implementer, preset.reviewer].flatMap((role) => (role ? [role.profile] : []))),
   ]);
   const minutes = (count: number) => t("settings.minutes", { count });
@@ -69,8 +73,26 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
         <DefaultTeam theme={theme} compact={layout.compact} values={values} onAssign={assign} />
       </SettingsSection>
 
+      <SettingsSection title={t("settings.fallbacks")} info={t("settings.fallbacksInfo")}>
+        <FallbackChains
+          theme={theme}
+          values={values}
+          onChange={(fallbacks) => save({ ...values, fallbacks })}
+        />
+      </SettingsSection>
+
       <SettingsSection title={t("settings.execution")}>
         <SettingsCard>
+          <SettingsSelect
+            label={t("settings.pattern")}
+            value={values.pattern}
+            options={[
+              { label: t("settings.patternDelegate"), value: "delegate" },
+              { label: t("settings.patternAdvisor"), value: "advisor" },
+              { label: t("settings.patternLead"), value: "lead" },
+            ]}
+            onValueChange={(pattern) => save({ ...values, pattern: pattern as Pattern })}
+          />
           <NumberSelect
             label={t("settings.parallel")}
             value={values.parallel}
@@ -217,6 +239,65 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
         onAdd={(profile) => save({ ...values, profiles: [...values.profiles, profile] })}
       />
     </View>
+  );
+}
+
+/** Ordered fallback chains per role used when the primary model hits a quota or rate limit. */
+function FallbackChains({
+  theme,
+  values,
+  onChange,
+}: {
+  theme: PluginTheme;
+  values: OrchestratorSettings;
+  onChange(fallbacks: OrchestratorSettings["fallbacks"]): void;
+}) {
+  const { t } = useText();
+  const catalog = useModelCatalog(values.profiles);
+  const allOptions = catalog.options("write");
+  return (
+    <SettingsCard>
+      {(["implementer", "reviewer", "planner"] as const).map((role) => {
+        const list = values.fallbacks[role];
+        const taken = new Set(list);
+        const choices = allOptions.filter((option) => !taken.has(option.id) && !option.disabled);
+        return (
+          <View key={role} style={{ gap: 8, paddingVertical: 8 }}>
+            <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>{t(`role.${role}`)}</Text>
+            {list.length === 0 ? (
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{t("settings.fallbacksEmpty")}</Text>
+            ) : (
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                {list.map((ref, index) => (
+                  <ChoiceChip
+                    key={ref}
+                    theme={theme}
+                    selected
+                    label={`${index + 1}. ${catalog.describeRef(ref).label} ×`}
+                    onPress={() => onChange({ ...values.fallbacks, [role]: list.filter((entry) => entry !== ref) })}
+                  />
+                ))}
+              </View>
+            )}
+            <SettingsSelect
+              label={t("settings.addFallback")}
+              value=""
+              options={[
+                { label: t("settings.addFallback"), value: "" },
+                ...choices.map((option) => ({
+                  label: option.group ? `${option.label} (${option.group})` : option.label,
+                  value: option.id,
+                })),
+              ]}
+              onValueChange={(next) => {
+                if (!next || taken.has(next)) return;
+                onChange({ ...values.fallbacks, [role]: [...list, next] });
+              }}
+            />
+          </View>
+        );
+      })}
+    </SettingsCard>
   );
 }
 

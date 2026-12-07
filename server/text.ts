@@ -111,8 +111,16 @@ const en = {
   switchNotFound: () => "The conversation to switch was not found: open it again and retry.",
   advisorBusy: () => "Your advisor is still answering an earlier question: ask again in a moment, or carry on.",
   sidekickTitle: () => "Sidekick",
+  sidekickSlotTitle: (slot: string) => `Sidekick · ${slot}`,
   noSidekick: () => "No sidekick is set for this conversation: pick one in the Workflow dialog, or do the task yourself.",
   delegated: () => "Handed over: your sidekick is working on it. Its report will arrive as a message; carry on meanwhile, without editing the files you gave it.",
+  delegatedTo: (model: string, slot: string | null, queued: boolean) => {
+    const where = slot ? ` on slot "${slot}"` : "";
+    const queue = queued ? " (queued behind the active slots)" : "";
+    return `Handed over to ${model}${where}${queue}. Its report will arrive as a message; carry on meanwhile, without editing the files you gave it.`;
+  },
+  noteFallback: (role: string, from: string, to: string) => `${role}: ${from} hit a quota/rate limit, switched to ${to}.`,
+  sidekickFallbackNote: (from: string, to: string) => `Note: ${from} hit a quota/rate limit; switched to ${to}.`,
   noteReviewsSkipped: (reason: string) => `The plan review and the final review are skipped: ${reason}.`,
   noReadOnlyCritic: () => "neither the reviewer's nor the planner's provider has a read-only mode, which this review needs",
   executorWithoutWorkspace: () => "This conversation belongs to no workspace: its advisor has nowhere to start.",
@@ -233,8 +241,16 @@ const fr: ServerText = {
   switchNotFound: () => "Conversation introuvable pour changer de façon de travailler : rouvre-la et réessaie.",
   advisorBusy: () => "Ton conseiller répond encore à une question précédente : redemande dans un instant, ou continue.",
   sidekickTitle: () => "Second",
+  sidekickSlotTitle: (slot: string) => `Second · ${slot}`,
   noSidekick: () => "Aucun second n'est choisi pour cette conversation : choisis-en un dans le dialogue Workflow, ou fais la tâche toi-même.",
   delegated: () => "Confié : ton second y travaille. Son rapport arrivera en message ; continue en attendant, sans toucher aux fichiers que tu lui as confiés.",
+  delegatedTo: (model: string, slot: string | null, queued: boolean) => {
+    const where = slot ? ` sur le créneau « ${slot} »` : "";
+    const queue = queued ? " (en file derrière les créneaux actifs)" : "";
+    return `Confié à ${model}${where}${queue}. Son rapport arrivera en message ; continue en attendant, sans toucher aux fichiers que tu lui as confiés.`;
+  },
+  noteFallback: (role: string, from: string, to: string) => `${role} : ${from} a atteint une limite de quota/débit, bascule vers ${to}.`,
+  sidekickFallbackNote: (from: string, to: string) => `Note : ${from} a atteint une limite de quota/débit ; bascule vers ${to}.`,
   noteReviewsSkipped: (reason) => `La revue du plan et la relecture finale sont sautées : ${reason}.`,
   noReadOnlyCritic: () => "ni le fournisseur du relecteur ni celui du planificateur n'a de mode lecture seule, dont cette relecture a besoin",
   executorWithoutWorkspace: () => "Cette conversation n'appartient à aucun espace de travail : son conseiller ne peut pas démarrer.",

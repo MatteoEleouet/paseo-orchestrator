@@ -21,6 +21,7 @@ import {
   isReadOnlyMode,
   modeForNewModel,
   pickMode,
+  pickWritingMode,
   modeLabel,
 } from "../shared/provider";
 import {
@@ -112,7 +113,7 @@ export function OrchestrateToggle() {
   const enabled = team !== null;
   // A chef or an executor writes code: only a planner is held to read-only. A draft that picks no way of working
   // takes the settings'.
-  const defaultPattern = settings.status === "ready" ? settings.values.pattern : "lead";
+  const defaultPattern = settings.status === "ready" ? settings.values.pattern : "delegate";
   const pattern = composer.context === "agent" ? patternOf(composer.agent.metadata) : (team?.workflow.pattern ?? defaultPattern);
   const plans = enabled && pattern === "delegate";
 
@@ -320,6 +321,31 @@ function ComposerWorkflowEditor({
   });
   const implementer = useTeamRow("implementer", team, change, profiles, catalog, t);
   const reviewer = useTeamRow("reviewer", team, change, profiles, catalog, t);
+  const ownerRef = composer.agent.provider && composer.agent.model ? modelRef(composer.agent.provider, composer.agent.model) : null;
+  const resolvesToOwner = (choice: RoleChoice | null | undefined, fallbackRef: string) => {
+    const ref = choice?.profile || fallbackRef;
+    if (!ref) return true;
+    const resolved = resolveProfile(profiles, ref);
+    return Boolean(ownerRef && resolved && modelRef(resolved.provider, resolved.model) === ownerRef);
+  };
+  const defaultImplRef = settings.status === "ready" ? settings.values.roles.implementer : UNSET_ROLE;
+  const defaultRevRef = settings.status === "ready" ? settings.values.roles.reviewer : UNSET_ROLE;
+  const sidekickSameAsLead = resolvesToOwner(team.sidekick, defaultImplRef);
+  const implementerSameAsPlanner = resolvesToOwner(team.implementer, defaultImplRef);
+  const reviewerSameAsPlanner = resolvesToOwner(team.reviewer, defaultRevRef);
+  const quotaWarning = (message: string) => (
+    <View
+      style={{
+        padding: 10,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: theme.colors.statusWarning,
+        backgroundColor: theme.colors.surface0,
+      }}
+    >
+      <Text style={{ color: theme.colors.statusWarning, fontSize: 12, fontWeight: "600" }}>{message}</Text>
+    </View>
+  );
 
   // As the server reads it: the conversation's options on the defaults, instructions merged role by role.
   const workflow = { ...defaults, ...team.workflow, instructions: { ...defaults.instructions, ...team.workflow.instructions } };
@@ -492,6 +518,7 @@ function ComposerWorkflowEditor({
       row: implementer,
       options: (
         <>
+          {implementerSameAsPlanner ? quotaWarning(t("workflow.sameModelWarning")) : null}
           <OptionRow {...option("parallel")} label={t("workflow.parallel")}>
             <Stepper
               theme={theme}
@@ -522,6 +549,11 @@ function ComposerWorkflowEditor({
       off: workflow.review ? undefined : { note: t("workflow.reviewOffHint") },
       options: (
         <>
+          {workflow.review && workflow.reviewBy === "planner"
+            ? quotaWarning(t("workflow.plannerReviewQuotaWarning"))
+            : workflow.review && reviewerSameAsPlanner
+              ? quotaWarning(t("workflow.sameModelWarning"))
+              : null}
           <OptionRow
             {...option("reviewBy")}
             label={t("workflow.whoReviews")}
@@ -650,6 +682,17 @@ function ComposerWorkflowEditor({
       },
       options: (
         <>
+          {sidekickSameAsLead ? quotaWarning(t("workflow.sameSidekickWarning")) : null}
+          <OptionRow {...option("parallel")} label={t("workflow.parallel")}>
+            <Stepper
+              theme={theme}
+              label={t("workflow.parallel")}
+              value={workflow.parallel}
+              min={1}
+              max={MAX_PARALLEL}
+              onChange={(value) => set("parallel", value)}
+            />
+          </OptionRow>
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.sidekickNote")}</Text>
           {instructionsField("sidekick")}
         </>
@@ -752,10 +795,7 @@ async function writingMode(
 ): Promise<void> {
   if (!provider) return;
   const modes = (await paseo.providers.listModes(provider)).modes ?? [];
-  const now = modes.find((mode) => mode.id === composer.agent.mode);
-  if (now && !isReadOnlyMode(now)) return;
-  const kept = previous && modes.some((mode) => mode.id === previous) ? previous : null;
-  const mode = kept ?? pickMode(modes, "write") ?? defaultModeOf(modes, "write");
+  const mode = pickWritingMode(modes, composer.agent.mode, previous);
   if (mode && mode !== composer.agent.mode) await composer.setMode(mode);
 }
 
