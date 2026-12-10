@@ -310,6 +310,19 @@ describe("treeChanges", () => {
     assert.match(stat, /2 files changed/);
     assert.equal((await treeChanges(dir, now.tree, now.tree)).diff, "");
   });
+
+  it("scopes stat and diff to requested paths when paths are provided", async () => {
+    const { dir, shown } = await taskUnderReview();
+    await writeFile(join(dir, "feature.txt"), "fixed\n");
+    await writeFile(join(dir, "other.txt"), "unrelated change\n");
+    await stagedChanges(dir);
+    const now = await reviewedState(dir);
+
+    const scoped = await treeChanges(dir, shown.tree, now.tree, ["feature.txt"]);
+    assert.match(scoped.stat, /1 file changed/);
+    assert.match(scoped.diff, /\+\+\+ b\/feature\.txt/);
+    assert.doesNotMatch(scoped.diff, /other\.txt/);
+  });
 });
 
 describe("uncommitSince", () => {

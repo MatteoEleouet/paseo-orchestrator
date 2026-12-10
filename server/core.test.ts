@@ -43,7 +43,9 @@ import { addUsage, cachedShare, compactCount, turnUsage } from "../shared/usage"
 import { isBlocking, parseVerdict } from "../shared/verdict";
 import { agentConfig, type PaseoApi } from "./agents";
 import {
+  consolidateSidekickReports,
   executorInstructions,
+  formatRunStatus,
   implementerPrompt,
   leadInstructions,
   orchestratorInstructions,
@@ -52,6 +54,9 @@ import {
   planRevisionPrompt,
   reviewerPrompt,
   reviewFollowUpPrompt,
+  runOutcomeReport,
+  SIDEKICK_INLINE_DIFF_MAX,
+  sidekickPrompt,
   sidekickReport,
 } from "./prompts";
 import { prepareRoles, selectRoles } from "./roles";
@@ -1111,6 +1116,123 @@ describe("quota preservation and fallbacks", () => {
     });
     assert.ok(report.includes("Your sidekick [api] (GLM 5.3) finished its task."));
     assert.ok(report.includes("switched to GLM 5.3"));
+  });
+
+  it("inlines compact checkout diffs, omits oversized diffs, and reports zero-change or scoped sidekick runs", () => {
+    const inline = sidekickReport("Added route", false, {
+      slot: "api",
+      model: "DeepSeek V4.1",
+      changes: {
+        stat: " src/api.ts | 2 ++\n 1 file changed, 2 insertions(+)",
+        diff: "diff --git a/src/api.ts b/src/api.ts\n+export const ok = true;",
+        scopedPaths: ["src/api.ts"],
+      },
+    });
+    assert.ok(inline.includes("Checkout changes (scoped to: src/api.ts):"));
+    assert.ok(inline.includes("+export const ok = true;"));
+    assert.ok(inline.includes("Review the diff above before going on."));
+
+    const hugeDiff = "+line\n".repeat(Math.ceil((SIDEKICK_INLINE_DIFF_MAX + 500) / 6));
+    const omitted = sidekickReport("Big change", false, {
+      changes: { stat: " big.ts | 3000 +", diff: hugeDiff },
+    });
+    assert.ok(omitted.includes(`Diff omitted (${hugeDiff.length} chars > ${SIDEKICK_INLINE_DIFF_MAX})`));
+    assert.ok(!omitted.includes("```diff"));
+
+    const none = sidekickReport("Checked only", false, { changes: "none" });
+    assert.ok(none.includes("Checkout changes: none (no files modified)."));
+
+    assert.equal(consolidateSidekickReports(["only one"]), "only one");
+    const wave = consolidateSidekickReports(["first report", "second report"]);
+    assert.ok(wave.includes("Consolidated report for 2 sidekick tasks:"));
+    assert.ok(wave.includes("first report") && wave.includes("second report"));
+  });
+
+  it("teaches lead, sidekick, and orchestrator closed-loop back-and-forth tools and escalation", () => {
+    const lead = leadInstructions("DeepSeek", 3);
+    assert.ok(lead.includes("wait: true"));
+    assert.ok(lead.includes("wait_delegates"));
+    assert.ok(lead.includes("cancel_delegate"));
+    assert.ok(lead.includes("BLOCKED:"));
+
+    const sidekick = sidekickPrompt("Implement auth");
+    assert.ok(sidekick.includes("BLOCKED:"));
+
+    const orch = orchestratorInstructions({ implementer: "DeepSeek", reviewer: "DeepSeek", parallel: 2 });
+    assert.ok(orch.includes("run_status"));
+    assert.ok(orch.includes("manage_run"));
+  });
+
+  it("formats structured run status and closed-loop outcome reports for done, failed, and interrupted runs", () => {
+    const baseRun = RunSchema.parse({
+      id: "12345678-aaaa-bbbb-cccc-000000000001",
+      workspaceId: "ws-1",
+      repoDir: "/repo",
+      gitDir: "/repo/.git",
+      request: "Improve auth",
+      planOnly: false,
+      origin: "composer",
+      locale: "en",
+      status: "failed",
+      roles: {
+        planner: { id: "neon", label: "Neon", provider: "antigravity", model: "gemini-4-neon" },
+        implementer: { id: "deepseek", label: "DeepSeek", provider: "mistral-vibe", model: "deepseek" },
+        reviewer: { id: "deepseek", label: "DeepSeek", provider: "mistral-vibe", model: "deepseek" },
+      },
+      plannerAgentId: "planner-1",
+      plan: {
+        goal: "Harden auth tokens",
+        decisions: [],
+        tasks: [task("auth")],
+        acceptance: [],
+        outOfScope: [],
+      },
+      baseRef: "main",
+      integration: { workspaceId: "ws-int", branch: "orchestrator/auth-123456", directory: "/wt/int" },
+      tasks: [
+        {
+          id: "auth",
+          title: "Token validation",
+          files: ["auth.ts"],
+          dependsOn: [],
+          status: "failed",
+          round: 1,
+          waitingPermission: false,
+          workspaceId: null,
+          branch: "orchestrator/auth-123456--1",
+          implementerAgentId: "impl-1",
+          reviewerAgentIds: [],
+          verdict: {
+            verdict: "CHANGES_REQUESTED",
+            findings: [{ severity: "blocking", location: "auth.ts:12", problem: "Empty secret accepted", fix: "Reject empty string" }],
+          },
+          error: "Findings remain",
+          attempt: 1,
+          previousAttempt: null,
+        },
+      ],
+      error: "1 task did not succeed.",
+      notes: [],
+      createdAt: "2026-12-10T10:00:00.000Z",
+      updatedAt: "2026-12-10T10:05:00.000Z",
+    });
+
+    const status = formatRunStatus([baseRun]);
+    assert.ok(status.includes("Run 12345678"));
+    assert.ok(status.includes("Integration branch: orchestrator/auth-123456"));
+    assert.ok(status.includes("auth (Token validation): failed, round 1"));
+    assert.ok(status.includes("Empty secret accepted"));
+
+    const failedReport = runOutcomeReport(baseRun);
+    assert.ok(failedReport.includes('ended with status "failed"'));
+    assert.ok(failedReport.includes('manage_run(action="retry")'));
+
+    const interruptedReport = runOutcomeReport({ ...baseRun, status: "interrupted" });
+    assert.ok(interruptedReport.includes("was interrupted (plugin restarted/stopped)"));
+
+    const doneReport = runOutcomeReport({ ...baseRun, status: "done", error: null, pullRequestUrl: "https://example.com/pr/9" });
+    assert.ok(doneReport.includes("finished successfully."));
+    assert.ok(doneReport.includes("https://example.com/pr/9"));
   });
 
   it("excludes Antigravity's /plan prompt macro from read-only mode selection", () => {

@@ -87,7 +87,7 @@ const en = {
     `The branch ${base} tracks could not be fetched (${reason}): the run starts from the local ${base}.`,
   autoStartHeld: (busy: boolean): string =>
     busy
-      ? "This plan waits for you: an earlier plan of this conversation is still running."
+      ? "This plan waits for you: an earlier plan of this conversation is still running (or call manage_run with action=\"cancel\" first)."
       : "This plan waits for you: the same plan already ran in this conversation.",
   commitRefused: (reason: string) => `The reviewed work could not be committed, usually a commit hook refusing it: ${reason}`,
   noteHookChanged: (title: string, files: string) =>
@@ -119,6 +119,18 @@ const en = {
     const queue = queued ? " (queued behind the active slots)" : "";
     return `Handed over to ${model}${where}${queue}. Its report will arrive as a message; carry on meanwhile, without editing the files you gave it.`;
   },
+  delegateStillRunning: (slots: string[]) =>
+    `Sidekick slot(s) still running after wait timeout: ${slots.join(", ")}. They continue in the background and will report when finished (or call wait_delegates again).`,
+  noActiveDelegates: () => "No active sidekick slots or buffered reports.",
+  delegatesCancelled: (slots: string[]) => `Cancelled and archived sidekick slot(s): ${slots.join(", ")}.`,
+  noRunsForConversation: () => "No orchestrator runs found for this conversation yet.",
+  runNotOwned: (runId: string) => `Run "${runId}" was not found for this conversation.`,
+  runCancelledByPlanner: (runId: string) => `Cancelled orchestrator run ${runId}.`,
+  runRetriedByPlanner: (runId: string) => `Resumed unfinished tasks of orchestrator run ${runId}.`,
+  noRunToManage: (action: "cancel" | "retry"): string =>
+    action === "cancel"
+      ? "No active orchestrator run to cancel for this conversation."
+      : "No failed, cancelled, or interrupted orchestrator run to retry for this conversation.",
   noteFallback: (role: string, from: string, to: string) => `${role}: ${from} hit a quota/rate limit, switched to ${to}.`,
   sidekickFallbackNote: (from: string, to: string) => `Note: ${from} hit a quota/rate limit; switched to ${to}.`,
   noteReviewsSkipped: (reason: string) => `The plan review and the final review are skipped: ${reason}.`,
@@ -216,7 +228,7 @@ const fr: ServerText = {
     `La branche que suit ${base} n'a pas pu être récupérée (${reason}) : l'exécution part de ${base} local.`,
   autoStartHeld: (busy) =>
     busy
-      ? "Ce plan t'attend : un plan précédent de cette conversation est encore en cours."
+      ? "Ce plan t'attend : un plan précédent de cette conversation est encore en cours (ou appelle manage_run avec action=\"cancel\")."
       : "Ce plan t'attend : le même plan a déjà tourné dans cette conversation.",
   commitRefused: (reason) => `Le travail relu n'a pas pu être commité, en général un hook de commit qui le refuse : ${reason}`,
   noteHookChanged: (title, files) =>
@@ -249,6 +261,18 @@ const fr: ServerText = {
     const queue = queued ? " (en file derrière les créneaux actifs)" : "";
     return `Confié à ${model}${where}${queue}. Son rapport arrivera en message ; continue en attendant, sans toucher aux fichiers que tu lui as confiés.`;
   },
+  delegateStillRunning: (slots: string[]) =>
+    `Créneau(x) du second encore en cours après le délai d'attente : ${slots.join(", ")}. Ils continuent en arrière-plan et enverront leur rapport une fois terminés (ou rappelle wait_delegates).`,
+  noActiveDelegates: () => "Aucun créneau actif ni rapport en attente.",
+  delegatesCancelled: (slots: string[]) => `Créneau(x) du second annulé(s) et archivé(s) : ${slots.join(", ")}.`,
+  noRunsForConversation: () => "Aucune exécution d'orchestration trouvée pour cette conversation.",
+  runNotOwned: (runId: string) => `Exécution « ${runId} » introuvable pour cette conversation.`,
+  runCancelledByPlanner: (runId: string) => `Exécution ${runId} annulée.`,
+  runRetriedByPlanner: (runId: string) => `Tâches inachevées de l'exécution ${runId} relancées.`,
+  noRunToManage: (action) =>
+    action === "cancel"
+      ? "Aucune exécution active à annuler pour cette conversation."
+      : "Aucune exécution échouée, annulée ou interrompue à relancer pour cette conversation.",
   noteFallback: (role: string, from: string, to: string) => `${role} : ${from} a atteint une limite de quota/débit, bascule vers ${to}.`,
   sidekickFallbackNote: (from: string, to: string) => `Note : ${from} a atteint une limite de quota/débit ; bascule vers ${to}.`,
   noteReviewsSkipped: (reason) => `La revue du plan et la relecture finale sont sautées : ${reason}.`,

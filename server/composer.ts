@@ -11,17 +11,25 @@ import type { Engine } from "./engine";
 import {
   ASK_ADVISOR_DESCRIPTION,
   ASK_ADVISOR_TOOL,
+  CANCEL_DELEGATE_DESCRIPTION,
+  CANCEL_DELEGATE_TOOL,
   DELEGATE_DESCRIPTION,
   DELEGATE_TOOL,
   executorInstructions,
   jsonCorrectionPrompt,
   leadInstructions,
+  MANAGE_RUN_DESCRIPTION,
+  MANAGE_RUN_TOOL,
   orchestratorInstructions,
   ORCHESTRATOR_REMINDER,
   userInstructions,
   planReceivedMessage,
   PROPOSE_PLAN_DESCRIPTION,
   PROPOSE_PLAN_TOOL,
+  RUN_STATUS_DESCRIPTION,
+  RUN_STATUS_TOOL,
+  WAIT_DELEGATES_DESCRIPTION,
+  WAIT_DELEGATES_TOOL,
 } from "./prompts";
 import { readOnlyModeOf } from "./roles";
 import { inLocale, messageIn, UserError } from "./text";
@@ -102,11 +110,84 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     input: z.object({
       brief: z.string().trim().min(1),
       slot: z.string().trim().min(1).max(40).optional(),
+      wait: z.boolean().optional(),
+      files: z.array(z.string().trim().min(1)).max(50).optional(),
     }),
-    async execute({ brief, slot }, { agent, paseo }) {
+    async execute({ brief, slot, wait, files }, { agent, paseo, signal }) {
       const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
       try {
-        return { text: await engine.delegate(agent.id, brief, paseo, slot) };
+        return { text: await engine.delegate(agent.id, brief, paseo, { slot, wait, files, signal }) };
+      } catch (error) {
+        return { text: messageIn(locale, error), isError: true };
+      }
+    },
+  });
+
+  const waitDelegates = defineAgentTool({
+    name: WAIT_DELEGATES_TOOL,
+    title: "Wait for delegated sidekicks",
+    description: WAIT_DELEGATES_DESCRIPTION,
+    input: z.object({
+      slots: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
+    }),
+    async execute({ slots }, { agent, paseo, signal }) {
+      const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
+      try {
+        return { text: await engine.waitDelegates(agent.id, paseo, { slots, signal }) };
+      } catch (error) {
+        return { text: messageIn(locale, error), isError: true };
+      }
+    },
+  });
+
+  const cancelDelegate = defineAgentTool({
+    name: CANCEL_DELEGATE_TOOL,
+    title: "Cancel delegated sidekick",
+    description: CANCEL_DELEGATE_DESCRIPTION,
+    input: z.object({
+      slot: z.string().trim().min(1).max(40).optional(),
+    }),
+    async execute({ slot }, { agent, paseo }) {
+      const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
+      try {
+        return { text: await engine.cancelDelegates(agent.id, paseo, slot) };
+      } catch (error) {
+        return { text: messageIn(locale, error), isError: true };
+      }
+    },
+  });
+
+  const runStatus = defineAgentTool({
+    name: RUN_STATUS_TOOL,
+    title: "Orchestrator run status",
+    description: RUN_STATUS_DESCRIPTION,
+    input: z.object({
+      runId: z.string().trim().min(1).optional(),
+    }),
+    async execute({ runId }, { agent, paseo }) {
+      const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
+      try {
+        if (!agent.workspaceId) throw new UserError((t) => t.plannerWithoutWorkspace());
+        return { text: await engine.plannerRunStatus(agent.id, agent.workspaceId, paseo, runId, locale) };
+      } catch (error) {
+        return { text: messageIn(locale, error), isError: true };
+      }
+    },
+  });
+
+  const manageRun = defineAgentTool({
+    name: MANAGE_RUN_TOOL,
+    title: "Manage orchestrator run",
+    description: MANAGE_RUN_DESCRIPTION,
+    input: z.object({
+      action: z.enum(["cancel", "retry"]),
+      runId: z.string().trim().min(1).optional(),
+    }),
+    async execute({ action, runId }, { agent, paseo }) {
+      const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
+      try {
+        if (!agent.workspaceId) throw new UserError((t) => t.plannerWithoutWorkspace());
+        return { text: await engine.managePlannerRun(agent.id, agent.workspaceId, action, paseo, runId) };
       } catch (error) {
         return { text: messageIn(locale, error), isError: true };
       }
@@ -200,7 +281,8 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
   // The team picked for the conversation implements the plan. An agent the planner starts on its own, as
   // some providers do through Paseo's tools, would work outside the plan and its review: it is stopped.
   // A lead or an executor that ends takes its sidekick(s), advisor, and companion reviewer with it.
-  const stopHelpers = async ({ agent }: { agent: { metadata: Readonly<Record<string, unknown>> } }, { paseo }: { paseo: PaseoApi }) => {
+  const stopHelpers = async ({ agent }: { agent: { id: string; metadata: Readonly<Record<string, unknown>> } }, { paseo }: { paseo: PaseoApi }) => {
+    await engine.cancelDelegates(agent.id, paseo).catch(() => undefined);
     const ids = new Set<string>();
     for (const key of [SIDEKICK_KEY, ADVISOR_KEY, COMPANION_REVIEWER_KEY]) {
       const helper = agent.metadata[key] as { id?: unknown } | undefined;
@@ -266,14 +348,19 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     const team = composerTeamOf(request.metadata);
     if (!team) return undefined;
     const pattern = patternOf(request.metadata);
-    const tool = pattern === "advisor" ? askAdvisor : pattern === "lead" ? delegateTask : proposePlan;
+    const tools =
+      pattern === "advisor"
+        ? [askAdvisor]
+        : pattern === "lead"
+          ? [delegateTask, waitDelegates, cancelDelegate]
+          : [proposePlan, runStatus, manageRun];
     // A conversation switched to another way of working: its saved system prompt holds the first one's
     // instructions, so the new ones come with each open and say they replace them.
     const created = PatternSchema.safeParse(request.metadata[CREATED_PATTERN_KEY]).data;
-    if (!created || created === pattern) return { ...request, tools: [...request.tools, tool] };
+    if (!created || created === pattern) return { ...request, tools: [...request.tools, ...tools] };
     const instructions = await instructionsForPattern(team, pattern, { provider: request.provider });
     const appendSystemPrompt = [...(request.appendSystemPrompt ?? []), SWITCHED_PREFACE + instructions];
-    return { ...request, tools: [...request.tools, tool], appendSystemPrompt };
+    return { ...request, tools: [...request.tools, ...tools], appendSystemPrompt };
   });
 
   // A model of another provider for a started conversation: Paseo keeps its provider, so a new conversation opens
