@@ -4,6 +4,7 @@ import { parsePlan, taskAcceptance } from "../shared/plan";
 import { canRetry, canShip, RunSchema, type RunStatus, type TaskState, type TaskStatus } from "../shared/run";
 import {
   askingModeOf,
+  defaultModeOf,
   FULL_ACCESS,
   fullAccessMode,
   isDangerousMode,
@@ -816,9 +817,9 @@ describe("prepareRoles", () => {
       modeId: "default",
       thinkingOptionId: "high",
     });
-    // A run goes on unattended: the implementer defaults to the mode that asks the least.
+    // A run goes on unattended: both the implementer and the task reviewer default to the mode that asks the least.
     assert.equal(agentConfig(roles.implementer, "implementer").modeId, "bypassPermissions");
-    assert.equal(agentConfig(roles.reviewer, "reviewer").modeId, "plan");
+    assert.equal(agentConfig(roles.reviewer, "reviewer").modeId, "build");
   });
 
   it("resolves full access to each role's provider mode, the reviewer's included", async () => {
@@ -1057,9 +1058,19 @@ describe("quota preservation and fallbacks", () => {
 
   it("never picks a read-only previous mode when switching to a writing pattern", () => {
     const modes = MODES.antigravity;
-    assert.equal(pickWritingMode(modes, "plan", "plan"), "auto");
+    assert.equal(pickWritingMode(modes, "plan", "plan"), "full-access");
     assert.equal(pickWritingMode(modes, "plan", "full-access"), "full-access");
     assert.equal(pickWritingMode(modes, "full-access", "plan"), "full-access");
+  });
+
+  it("defaults unattended workers and reviewers to full access with zero hardcoded defaults in fresh settings", () => {
+    assert.equal(defaultModeOf(MODES.claude, "read"), "bypassPermissions");
+    assert.equal(defaultModeOf(MODES.antigravity, "read"), "full-access");
+    const fresh = orchestratorSettings.schema.parse({});
+    assert.deepEqual(fresh.profiles, []);
+    assert.deepEqual(fresh.roles, { planner: "", implementer: "", reviewer: "" });
+    assert.deepEqual(fresh.fallbacks, { planner: [], implementer: [], reviewer: [] });
+    assert.deepEqual(fresh.workflows, []);
   });
 
   it("merges per-role fallback chains from repository configuration", () => {

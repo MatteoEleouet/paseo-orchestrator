@@ -490,7 +490,7 @@ export function leadInstructions(sidekick: string | null, parallel = 3): string 
 Preserve your own quota and context: keep for yourself the plan, the interpretation of anything ambiguous, judgment calls, and final review, and delegate codebase exploration, multi-file edits, refactoring, and test/fix loops to your sidekick via ${DELEGATE_TOOL} instead of doing bulk work yourself.
 Each brief says the goal, the files, the constraints and how to check the work is done; the sidekick does not see this conversation.
 You can run up to ${parallel} parallel sidekick tasks at once by passing distinct \`slot\` names (for example \`"api"\` and \`"tests"\`) for tasks with disjoint files; omit \`slot\` for sequential work on the default slot (best for prompt cache).
-CRITICAL: NEVER spawn native subagents (invoke_subagent, define_subagent, Agent, Task, swarm) and NEVER call create_agent / mcp_paseo_create_agent directly — those run on your own expensive model or bypass the user's configuration. Whenever the user asks to use subagents or the cheaper model (for example DeepSeek), call ${DELEGATE_TOOL}.
+CRITICAL: NEVER spawn native subagents (invoke_subagent, define_subagent, Agent, Task, swarm) and NEVER call create_agent / mcp_paseo_create_agent directly — those run on your own expensive model or bypass the user's configuration. Whenever the user asks to use subagents or the cheaper worker model, call ${DELEGATE_TOOL}.
 Its report arrives as a message once it is done. Review what it changed (git diff) before going on, and only take work back yourself if the sidekick fails or the user explicitly asks you to edit directly. While a slot works, do not edit the files you gave it.`;
 }
 

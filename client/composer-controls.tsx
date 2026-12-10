@@ -147,11 +147,11 @@ export function OrchestrateToggle() {
         if (planning && !realReadOnly && !asking) throw new Error(t("team.noReadOnlyMode", { provider }));
         const currentMode = modes.find((entry) => entry.id === composer.agent.mode);
         // Only switch to a real read-only mode; for prompt-macro `/plan` providers (Antigravity), leave the user's
-        // mode untouched unless they are on `/plan` itself, in which case move to `asking` (`default`).
+        // mode untouched unless they are on `/plan` itself, in which case move to auto-approve/full-access (else asking).
         const nextMode = realReadOnly
           ? realReadOnly
           : planning && currentMode && isPromptPlanMode(provider, currentMode)
-            ? asking
+            ? (fullAccessMode(modes) ?? asking)
             : null;
         // Both roles start on the default team, which a repository's team file can set.
         await saveTeam(

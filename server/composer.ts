@@ -3,7 +3,7 @@ import { errorMessage } from "../shared/format";
 import { jsonCandidates } from "../shared/json";
 import { parsePlan, PlanSchema } from "../shared/plan";
 import { z } from "zod";
-import { askingModeOf, isPromptPlanMode, isReadOnlyMode, pickReadOnlyMode, pickWritingMode } from "../shared/provider";
+import { askingModeOf, fullAccessMode, isPromptPlanMode, isReadOnlyMode, pickReadOnlyMode, pickWritingMode } from "../shared/provider";
 import { forkConversation, switchPattern } from "../shared/run";
 import { COMPOSER_TEAM_KEY, composerTeamOf, CREATED_PATTERN_KEY, modelRef, PATTERN_KEY, PatternSchema, patternOf, SWITCH_KEY, type ComposerTeam } from "../shared/settings";
 import { ADVISOR_KEY, COMPANION_REVIEWER_KEY, SIDEKICK_KEY, SIDEKICKS_KEY, turnOutput, WORKER_KEY, type PaseoApi } from "./agents";
@@ -181,6 +181,7 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
       const previous = team.previousMode ? modes.find((entry) => entry.id === team.previousMode) : undefined;
       modeId =
         (previous && !isReadOnlyMode(previous) ? previous.id : undefined) ??
+        fullAccessMode(modes) ??
         askingModeOf(modes) ??
         (await inLocale(team.locale, () => readOnlyModeOf(paseo, request.config.provider)));
     } else if (!modeId) {

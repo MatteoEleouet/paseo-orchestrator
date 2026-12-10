@@ -88,12 +88,12 @@ export function askingModeOf(modes: readonly ModeInfo[]): string | undefined {
 }
 
 /**
- * The mode a role runs in when none was picked: read-only for the planner and the reviewer, and for a role
- * that writes, full access, since a run goes on unattended and a mode that stops to ask would stall it. A
- * reviewer whose provider has no read-only mode runs in full access too: its changes are undone before the merge.
+ * The mode a worker role (implementer or task reviewer) runs in when none was picked: full access / auto-approve
+ * with the fewest permission prompts, since runs execute unattended in isolated worktrees and any reviewer edits
+ * are reverted before commit.
  */
-export function defaultModeOf(modes: readonly ModeInfo[], access: Access): string | undefined {
-  return access === "read" ? (pickMode(modes, "read") ?? fullAccessMode(modes)) : fullAccessMode(modes);
+export function defaultModeOf(modes: readonly ModeInfo[], _access: Access): string | undefined {
+  return fullAccessMode(modes);
 }
 
 /** The mode a role keeps when it moves to another model: only full access means the same on every provider. */
@@ -127,7 +127,7 @@ export function pickWritingMode(
   if (current && !isReadOnlyMode(current)) return current.id;
   const previous = previousId ? modes.find((mode) => mode.id === previousId) : undefined;
   if (previous && !isReadOnlyMode(previous)) return previous.id;
-  return pickMode(modes, "write") ?? defaultModeOf(modes, "write") ?? currentId ?? undefined;
+  return fullAccessMode(modes) ?? pickMode(modes, "write") ?? currentId ?? undefined;
 }
 
 const QUOTA_OR_RATE_LIMIT_ERROR =
