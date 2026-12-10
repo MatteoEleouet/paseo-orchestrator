@@ -329,7 +329,14 @@ export const RunCardSchema = z.object({
   workflow: StoredWorkflowSchema.optional(),
   goal: z.string().nullable(),
   tasks: z.array(
-    z.object({ id: z.string(), title: z.string(), status: TaskStatusSchema, round: z.number(), waitingPermission: z.boolean() }),
+    z.object({
+      id: z.string(),
+      title: z.string(),
+      status: TaskStatusSchema,
+      round: z.number(),
+      waitingPermission: z.boolean(),
+      error: z.string().nullable().optional(),
+    }),
   ),
   integrationBranch: z.string().nullable(),
   /** Absent on cards written before runs could ship. */
@@ -343,6 +350,8 @@ export const RunCardSchema = z.object({
   notes: z.array(z.string()).optional(),
   /** Where the plan's review and the final review stand; absent when the workflow has none. */
   checks: z.object({ plan: CheckSchema.shape.status.optional(), final: CheckSchema.shape.status.optional() }).optional(),
+  /** Per-role token and cache counters when known. */
+  usage: RunUsageSchema.optional(),
 });
 export type RunCard = z.infer<typeof RunCardSchema>;
 export const RUN_CARD_KIND = "orchestrator-run";
@@ -362,7 +371,14 @@ export function toRunCard(run: Run): RunCard {
     },
     workflow: run.workflow,
     goal: run.plan?.goal.slice(0, 1_000) ?? null,
-    tasks: run.tasks.map(({ id, title, status, round, waitingPermission }) => ({ id, title, status, round, waitingPermission })),
+    tasks: run.tasks.map(({ id, title, status, round, waitingPermission, error }) => ({
+      id,
+      title,
+      status,
+      round,
+      waitingPermission,
+      error: error ? error.slice(0, 300) : null,
+    })),
     integrationBranch: run.integration?.branch ?? null,
     baseRef: run.baseRef,
     pullRequestUrl: run.pullRequestUrl,
@@ -371,6 +387,7 @@ export function toRunCard(run: Run): RunCard {
     error: run.error?.slice(0, 2_000) ?? null,
     notes: run.notes.slice(-5).map((note) => note.slice(0, 500)),
     checks: { plan: run.planReview?.status, final: run.finalReview?.status },
+    usage: Object.keys(run.usage).length > 0 ? run.usage : undefined,
   };
 }
 

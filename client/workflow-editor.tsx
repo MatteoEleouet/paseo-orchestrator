@@ -387,17 +387,72 @@ export function FallbackEditor({
       {value.length === 0 ? (
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{t("settings.fallbacksEmpty")}</Text>
       ) : (
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          {value.map((ref, index) => (
-            <ChoiceChip
-              key={`${ref}-${index}`}
-              theme={theme}
-              selected
-              disabled={disabled}
-              label={`${index + 1}. ${catalog.describeRef(ref).label} ×`}
-              onPress={() => onChange(value.filter((_, idx) => idx !== index))}
-            />
-          ))}
+        <View style={{ gap: 6 }}>
+          {value.map((ref, index) => {
+            const move = (delta: -1 | 1) => {
+              const target = index + delta;
+              if (target < 0 || target >= value.length) return;
+              const next = [...value];
+              [next[index], next[target]] = [next[target], next[index]];
+              onChange(next);
+            };
+            const actionStyle = (btnDisabled: boolean) => ({
+              padding: 4,
+              borderRadius: 6,
+              opacity: btnDisabled ? 0.35 : 1,
+            });
+            return (
+              <View
+                key={`${ref}-${index}`}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 6,
+                  paddingVertical: 5,
+                  paddingHorizontal: 10,
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  backgroundColor: theme.colors.surface0,
+                }}
+              >
+                <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: theme.colors.foreground, fontSize: 13, fontWeight: "500" }}>
+                  {`${index + 1}. ${catalog.describeRef(ref).label}`}
+                </Text>
+                {value.length > 1 ? (
+                  <>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t("workflow.moveUp")}
+                      disabled={disabled || index === 0}
+                      onPress={() => move(-1)}
+                      style={() => actionStyle(disabled || index === 0)}
+                    >
+                      <Icon name="ArrowUp" size={14} color={theme.colors.foregroundMuted} />
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t("workflow.moveDown")}
+                      disabled={disabled || index === value.length - 1}
+                      onPress={() => move(1)}
+                      style={() => actionStyle(disabled || index === value.length - 1)}
+                    >
+                      <Icon name="ArrowDown" size={14} color={theme.colors.foregroundMuted} />
+                    </Pressable>
+                  </>
+                ) : null}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("workflow.removeFallback")}
+                  disabled={disabled}
+                  onPress={() => onChange(value.filter((_, idx) => idx !== index))}
+                  style={() => actionStyle(disabled)}
+                >
+                  <Icon name="X" size={14} color={theme.colors.foregroundMuted} />
+                </Pressable>
+              </View>
+            );
+          })}
         </View>
       )}
       {open && !disabled ? (

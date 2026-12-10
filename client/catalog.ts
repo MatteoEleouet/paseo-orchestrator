@@ -151,6 +151,8 @@ export function useModelCatalog(profiles: readonly Profile[]): ModelCatalog {
     ids.map((provider, index) => [provider, (lists[index]?.data ?? []).filter((entry) => entry.isSelectable !== false)]),
   );
   const group = (provider: string) => providers.labels.get(provider) ?? provider;
+  const modelGroup = (provider: string, modelId: string) =>
+    provider === "opencode" && modelId.startsWith("openrouter/") ? "OpenRouter" : group(provider);
   const fits = (provider: string, access: Access) => access === "write" || Boolean(readOnly.get(provider));
 
   const describe = (profile: Profile): ModelOption => {
@@ -171,7 +173,7 @@ export function useModelCatalog(profiles: readonly Profile[]): ModelCatalog {
       id: modelRef(profile.provider, listed?.id ?? profile.model),
       label: listed?.label ?? profile.model,
       detail: model,
-      group: group(profile.provider),
+      group: modelGroup(profile.provider, listed?.id ?? profile.model),
       disabled: !runnable,
     };
   };
@@ -189,7 +191,7 @@ export function useModelCatalog(profiles: readonly Profile[]): ModelCatalog {
             id: modelRef(provider, entry.id),
             label: entry.label,
             detail: entry.id,
-            group: group(provider),
+            group: modelGroup(provider, entry.id),
           })),
         ),
     ],

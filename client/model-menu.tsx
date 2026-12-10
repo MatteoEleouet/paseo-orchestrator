@@ -1,14 +1,16 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { stripAccents } from "../shared/format";
+import { isFreeModelRef } from "../shared/provider";
 import type { ModelOption } from "./catalog";
 import { useText } from "./i18n";
 import { ChoiceChip } from "./kit";
 
 /** A list longer than this gets a search field. */
 const SEARCH_FROM = 8;
+const INITIAL_VISIBLE = 60;
 const MENU_MAX_HEIGHT = 320;
 
 /** Case and accents aside, so « equipe » finds « Équipe ». */
@@ -17,8 +19,8 @@ function fold(text: string): string {
 }
 
 /**
- * The options under the field: a search, one chip per provider, and the list, gathered by provider
- * in the order they first appear. It opens on the current model's provider; typing searches them all.
+ * The options under the field: a search, one chip per provider (plus a Free filter when present), and a paginated list
+ * gathered by provider in the order they first appear. It opens on the current model's provider; typing searches all.
  */
 export function ModelMenu({
   options,
@@ -36,21 +38,41 @@ export function ModelMenu({
   onSelect(option: ModelOption): void;
 }) {
   const { t } = useText();
-  const groupNames = [...new Set(options.flatMap((option) => (option.group ? [option.group] : [])))];
+  const groupNames = useMemo(
+    () => [...new Set(options.flatMap((option) => (option.group ? [option.group] : [])))],
+    [options],
+  );
+  const indexed = useMemo(
+    () =>
+      options.map((option) => ({
+        option,
+        haystack: fold(`${option.label} ${option.detail} ${option.group ?? ""}`),
+        free: isFreeModelRef(option.id, option.label),
+      })),
+    [options],
+  );
+  const hasFree = useMemo(() => indexed.some((entry) => entry.free), [indexed]);
   const [group, setGroup] = useState<string | null>(
     current?.group && groupNames.length > 1 && groupNames.includes(current.group) ? current.group : null,
   );
+  const [freeOnly, setFreeOnly] = useState(false);
+  const [limit, setLimit] = useState(INITIAL_VISIBLE);
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const words = fold(query).split(/\s+/).filter(Boolean);
   // Options outside any provider, such as the default team, stay above whatever chip is on.
-  const visible = options.filter(
-    (option) =>
-      (group === null || option.group === undefined || option.group === group) &&
-      words.every((word) => fold(`${option.label} ${option.detail} ${option.group ?? ""}`).includes(word)),
-  );
+  const visible = indexed
+    .filter(
+      (entry) =>
+        (group === null || entry.option.group === undefined || entry.option.group === group) &&
+        (!freeOnly || entry.option.group === undefined || entry.free) &&
+        words.every((word) => entry.haystack.includes(word)),
+    )
+    .map((entry) => entry.option);
+  const shown = visible.slice(0, limit);
+  const remaining = Math.max(0, visible.length - shown.length);
   const groups: { name: string | undefined; options: ModelOption[] }[] = [];
-  for (const option of visible) {
+  for (const option of shown) {
     const entry = groups.find((candidate) => candidate.name === option.group);
     if (entry) entry.options.push(option);
     else groups.push({ name: option.group, options: [option] });
@@ -87,6 +109,7 @@ export function ModelMenu({
             onChangeText={(text) => {
               // Starting a search looks through every provider; a chip can narrow it again.
               if (query === "" && text !== "") setGroup(null);
+              setLimit(INITIAL_VISIBLE);
               setQuery(text);
             }}
             placeholder={t("editor.searchPlaceholder", { count: options.length })}
@@ -100,19 +123,48 @@ export function ModelMenu({
             // The field's border shows the focus; the browser's own outline would draw a second box.
             style={{ flex: 1, minWidth: 0, paddingVertical: 8, fontSize: 14, color: theme.colors.foreground, outlineStyle: "solid", outlineWidth: 0 }}
           />
+          {query !== "" ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("editor.clearSearch")}
+              onPress={() => {
+                setQuery("");
+                setLimit(INITIAL_VISIBLE);
+              }}
+              style={{ padding: 4 }}
+            >
+              <Icon name="X" size={14} color={theme.colors.foregroundMuted} />
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
-      {groupNames.length > 1 ? (
+      {groupNames.length > 1 || hasFree ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          {[null, ...groupNames].map((name) => (
+          {groupNames.length > 1
+            ? [null, ...groupNames].map((name) => (
+                <ChoiceChip
+                  key={name ?? ""}
+                  label={name ?? t("editor.all")}
+                  selected={group === name}
+                  theme={theme}
+                  onPress={() => {
+                    setGroup(name);
+                    setLimit(INITIAL_VISIBLE);
+                  }}
+                />
+              ))
+            : null}
+          {hasFree ? (
             <ChoiceChip
-              key={name ?? ""}
-              label={name ?? t("editor.all")}
-              selected={group === name}
+              label={t("editor.freeOnly")}
+              selected={freeOnly}
               theme={theme}
-              onPress={() => setGroup(name)}
+              onPress={() => {
+                setFreeOnly((was) => !was);
+                setLimit(INITIAL_VISIBLE);
+              }}
             />
-          ))}
+          ) : null}
         </View>
       ) : null}
       <ScrollView style={{ maxHeight: MENU_MAX_HEIGHT }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
@@ -149,6 +201,22 @@ export function ModelMenu({
             ))}
           </View>
         ))}
+        {remaining > 0 ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => setLimit((was) => was + INITIAL_VISIBLE)}
+            style={({ pressed }) => ({
+              alignItems: "center",
+              paddingVertical: 8,
+              borderRadius: 8,
+              backgroundColor: pressed ? theme.colors.surface2 : "transparent",
+            })}
+          >
+            <Text style={{ color: theme.colors.accent, fontSize: 13, fontWeight: "600" }}>
+              {t("editor.showMore", { count: remaining })}
+            </Text>
+          </Pressable>
+        ) : null}
       </ScrollView>
       {note ? <Text style={{ paddingHorizontal: 4, fontSize: 12, color: theme.colors.foregroundMuted }}>{note}</Text> : null}
     </View>

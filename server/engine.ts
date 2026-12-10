@@ -99,6 +99,7 @@ import {
   advisorQuestion,
   escalationPrompt,
   formatRunStatus,
+  isBlockedSidekickReport,
   plannerReviewPrompt,
   runOutcomeReport,
   sidekickBrief,
@@ -187,6 +188,7 @@ interface ActiveSidekickTask {
   modelLabel: string;
   agent: AgentHandle | null;
   lead: AgentHandle;
+  startedAt: number;
   abortController: AbortController;
   done: Promise<string>;
   resolveDone(report: string): void;
@@ -724,6 +726,7 @@ export class Engine {
         modelLabel: initialLabel,
         agent: null,
         lead,
+        startedAt: Date.now(),
         abortController,
         done,
         resolveDone,
@@ -914,8 +917,9 @@ export class Engine {
 
           if (slotTask.cancelled) return;
 
+          const blocked = outcome.ok && isBlockedSidekickReport(outcome.text);
           let reviewNote = "";
-          if (outcome.ok && reviewing && before && !slotTask.cancelled && worker) {
+          if (outcome.ok && !blocked && reviewing && before && !slotTask.cancelled && worker) {
             const activeWorker = worker;
             reviewNote = await this.reviewSidekick(
               paseo,
@@ -952,6 +956,7 @@ export class Engine {
             model: reportLabel,
             fallbackNote,
             changes,
+            blocked,
           });
           if (reviewNote) report = `${report}\n\n${reviewNote}`;
           slotTask.report = report;
@@ -992,23 +997,42 @@ export class Engine {
   async waitDelegates(
     leadId: string,
     paseo: PaseoApi,
-    opts?: { slots?: readonly string[]; signal?: AbortSignal },
+    opts?: { slots?: readonly string[]; block?: boolean; signal?: AbortSignal },
   ): Promise<string> {
     const lead = paseo.agents.ref(leadId);
     await lead.refresh().catch(() => null);
-    const locale = composerTeamOf(lead.current()?.metadata)?.locale ?? "en";
+    const snapshot = lead.current();
+    const locale = composerTeamOf(snapshot?.metadata)?.locale ?? "en";
     const text = SERVER_TEXT[locale];
     const wanted = opts?.slots && opts.slots.length > 0 ? new Set(opts.slots.map(normalizeSlot)) : null;
 
     const buffered = this.bufferedSidekickReports.get(leadId) ?? [];
+    const active = [...(this.activeSidekickTasks.get(leadId)?.values() ?? [])].filter(
+      (task) => !task.cancelled && (!wanted || wanted.has(task.slot)),
+    );
+
+    if (opts?.block === false) {
+      const bufferedMatching = buffered.filter((entry) => !wanted || wanted.has(entry.slot));
+      const storedMap = SidekicksMapSchema.safeParse(snapshot?.metadata?.[SIDEKICKS_KEY]).data ?? {};
+      const activeSlotNames = new Set(active.map((task) => task.slot));
+      const cachedIdle = Object.keys(storedMap).filter((slot) => (!wanted || wanted.has(slot)) && !activeSlotNames.has(slot));
+      if (active.length === 0 && bufferedMatching.length === 0 && cachedIdle.length === 0) return text.noActiveDelegates();
+      const lines = [
+        ...active.map(
+          (task) => `- Active [${task.slot}] (${task.modelLabel}): running ${Math.max(0, Math.round((Date.now() - task.startedAt) / 1000))}s`,
+        ),
+        ...bufferedMatching.map((entry) => `- Buffered [${entry.slot}]: finished report waiting`),
+        ...cachedIdle.map((slot) => `- Cached [${slot}]: idle`),
+      ];
+      return `Sidekick slot status:\n${lines.join("\n")}`;
+    }
+
     const taken = buffered.filter((entry) => !wanted || wanted.has(entry.slot));
     const kept = buffered.filter((entry) => wanted && !wanted.has(entry.slot));
     if (kept.length > 0) this.bufferedSidekickReports.set(leadId, kept);
     else this.bufferedSidekickReports.delete(leadId);
 
-    const matching = [...(this.activeSidekickTasks.get(leadId)?.values() ?? [])].filter(
-      (task) => !task.cancelled && (!wanted || wanted.has(task.slot)),
-    );
+    const matching = active;
     if (taken.length === 0 && matching.length === 0) return text.noActiveDelegates();
 
     for (const task of matching) task.consumedByWait = true;
@@ -1551,11 +1575,18 @@ export class Engine {
     return formatRunStatus(runs);
   }
 
-  /** Cancels an active run or retries unfinished tasks of a stopped run owned by `agentId`. */
+  /** Returns the first active run owned by `plannerAgentId` in `gitDir` (excluding `excludeRunId`). */
+  activeRunId(plannerAgentId: string, gitDir: string, excludeRunId?: string): string | undefined {
+    return this.store
+      .list(gitDir)
+      .find((run) => run.plannerAgentId === plannerAgentId && run.id !== excludeRunId && isActive(run.status))?.id;
+  }
+
+  /** Cancels an active run, retries unfinished tasks, or cleans up workspaces of a finished run owned by `agentId`. */
   async managePlannerRun(
     agentId: string,
     workspaceId: string,
-    action: "cancel" | "retry",
+    action: "cancel" | "retry" | "cleanup",
     paseo: PaseoApi,
     runId?: string,
   ): Promise<string> {
@@ -1565,16 +1596,28 @@ export class Engine {
       target = this.resolveOwnedRun(runs, runId);
     } else if (action === "cancel") {
       target = runs.find((r) => isActive(r.status) || r.status === "plan_ready");
-    } else {
+    } else if (action === "retry") {
       target = runs.find((r) => canRetry(toRunCard(r)));
+    } else {
+      target = runs.find(
+        (r) =>
+          !this.active.has(r.id) &&
+          TERMINAL_RUN_STATUSES.includes(r.status) &&
+          !r.cleanedAt &&
+          (r.integration !== null || r.tasks.some((task) => task.workspaceId !== null)),
+      );
     }
     if (!target) throw new UserError((t) => t.noRunToManage(action));
     if (action === "cancel") {
       await this.cancel(target.id, paseo, workspaceId);
       return SERVER_TEXT[target.locale].runCancelledByPlanner(target.id.slice(0, 8));
     }
-    await this.retry(target.id, paseo, workspaceId);
-    return SERVER_TEXT[target.locale].runRetriedByPlanner(target.id.slice(0, 8));
+    if (action === "retry") {
+      await this.retry(target.id, paseo, workspaceId);
+      return SERVER_TEXT[target.locale].runRetriedByPlanner(target.id.slice(0, 8));
+    }
+    const archived = await this.cleanup(target.id, paseo, workspaceId);
+    return SERVER_TEXT[target.locale].runCleanedByPlanner(target.id.slice(0, 8), archived);
   }
 
   /** Sends a single closed-loop summary to a composer planner when a run finishes, fails, or is found interrupted. */

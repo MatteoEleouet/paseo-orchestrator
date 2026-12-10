@@ -127,10 +127,14 @@ const en = {
   runNotOwned: (runId: string) => `Run "${runId}" was not found for this conversation.`,
   runCancelledByPlanner: (runId: string) => `Cancelled orchestrator run ${runId}.`,
   runRetriedByPlanner: (runId: string) => `Resumed unfinished tasks of orchestrator run ${runId}.`,
-  noRunToManage: (action: "cancel" | "retry"): string =>
+  runCleanedByPlanner: (runId: string, archived: number) =>
+    `Cleaned up ${archived} leftover workspace(s) of orchestrator run ${runId} (branches kept).`,
+  noRunToManage: (action: "cancel" | "retry" | "cleanup"): string =>
     action === "cancel"
       ? "No active orchestrator run to cancel for this conversation."
-      : "No failed, cancelled, or interrupted orchestrator run to retry for this conversation.",
+      : action === "retry"
+        ? "No failed, cancelled, or interrupted orchestrator run to retry for this conversation."
+        : "No finished orchestrator run with uncleaned workspaces for this conversation.",
   noteFallback: (role: string, from: string, to: string) => `${role}: ${from} hit a quota/rate limit, switched to ${to}.`,
   sidekickFallbackNote: (from: string, to: string) => `Note: ${from} hit a quota/rate limit; switched to ${to}.`,
   noteReviewsSkipped: (reason: string) => `The plan review and the final review are skipped: ${reason}.`,
@@ -269,10 +273,14 @@ const fr: ServerText = {
   runNotOwned: (runId: string) => `Exécution « ${runId} » introuvable pour cette conversation.`,
   runCancelledByPlanner: (runId: string) => `Exécution ${runId} annulée.`,
   runRetriedByPlanner: (runId: string) => `Tâches inachevées de l'exécution ${runId} relancées.`,
+  runCleanedByPlanner: (runId: string, archived: number) =>
+    `${archived} espace(s) de travail restants de l'exécution ${runId} rangé(s) (branches conservées).`,
   noRunToManage: (action) =>
     action === "cancel"
       ? "Aucune exécution active à annuler pour cette conversation."
-      : "Aucune exécution échouée, annulée ou interrompue à relancer pour cette conversation.",
+      : action === "retry"
+        ? "Aucune exécution échouée, annulée ou interrompue à relancer pour cette conversation."
+        : "Aucune exécution terminée avec des espaces à ranger pour cette conversation.",
   noteFallback: (role: string, from: string, to: string) => `${role} : ${from} a atteint une limite de quota/débit, bascule vers ${to}.`,
   sidekickFallbackNote: (from: string, to: string) => `Note : ${from} a atteint une limite de quota/débit ; bascule vers ${to}.`,
   noteReviewsSkipped: (reason) => `La revue du plan et la relecture finale sont sautées : ${reason}.`,

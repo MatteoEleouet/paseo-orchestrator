@@ -99,7 +99,8 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     async execute(plan, { agent, paseo }) {
       const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
       const run = await inLocale(locale, () => engine.proposePlan(agent.id, plan, paseo));
-      return { text: planReceivedMessage(run.tasks.length, run.status === "running") };
+      const heldByRunId = run.status === "plan_ready" ? engine.activeRunId(agent.id, run.gitDir, run.id)?.slice(0, 8) : undefined;
+      return { text: planReceivedMessage(run.tasks.length, run.status === "running", heldByRunId) };
     },
   });
 
@@ -129,11 +130,12 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     description: WAIT_DELEGATES_DESCRIPTION,
     input: z.object({
       slots: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
+      block: z.boolean().optional(),
     }),
-    async execute({ slots }, { agent, paseo, signal }) {
+    async execute({ slots, block }, { agent, paseo, signal }) {
       const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
       try {
-        return { text: await engine.waitDelegates(agent.id, paseo, { slots, signal }) };
+        return { text: await engine.waitDelegates(agent.id, paseo, { slots, block, signal }) };
       } catch (error) {
         return { text: messageIn(locale, error), isError: true };
       }
@@ -180,7 +182,7 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     title: "Manage orchestrator run",
     description: MANAGE_RUN_DESCRIPTION,
     input: z.object({
-      action: z.enum(["cancel", "retry"]),
+      action: z.enum(["cancel", "retry", "cleanup"]),
       runId: z.string().trim().min(1).optional(),
     }),
     async execute({ action, runId }, { agent, paseo }) {
