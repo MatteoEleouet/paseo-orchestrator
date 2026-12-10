@@ -25,6 +25,7 @@ import {
   composerTeamOf,
   orchestratorSettings,
   modelRef,
+  patternOf,
   resolveProfile,
   ROLE_ACCESS,
   ROLES,
@@ -184,7 +185,8 @@ interface ActiveSidekickTask {
   leadId: string;
   slot: string;
   modelLabel: string;
-  agent: AgentHandle;
+  agent: AgentHandle | null;
+  lead: AgentHandle;
   abortController: AbortController;
   done: Promise<string>;
   resolveDone(report: string): void;
@@ -224,7 +226,6 @@ export class Engine {
   private readonly executorTurns = new KeyedQueue();
   /** The other ways of working's reviews, one at a time per lead or executor. */
   private readonly companionReviews = new KeyedQueue();
-  private readonly busySidekicks = new Set<string>();
   /** In-flight delegated sidekick turns, keyed by lead agent id then task id. */
   private readonly activeSidekickTasks = new Map<string, Map<string, ActiveSidekickTask>>();
   /** Finished async sidekick reports waiting for the rest of the wave (or `wait_delegates`). */
@@ -250,8 +251,15 @@ export class Engine {
     const [root, gitDir] = await Promise.all([repoRoot(directory), commonDir(directory)]);
     await this.store.load(gitDir);
     for (const run of this.store.takeInterrupted()) {
-      await this.save(run, paseo).catch((error: unknown) => console.error(`Orchestrator: saving interrupted run ${run.id} failed`, errorMessage(error)));
-      if (!this.disposing && run.origin === "composer" && run.plannerAgentId) {
+      let saved = false;
+      try {
+        await this.save(run, paseo);
+        saved = true;
+      } catch (error: unknown) {
+        console.error(`Orchestrator: saving interrupted run ${run.id} failed`, errorMessage(error));
+      }
+      const recent = Date.now() - Date.parse(run.updatedAt) < RECENT_INTERRUPTED_MS;
+      if (saved && recent && !this.disposing && run.origin === "composer" && run.plannerAgentId) {
         void this.notifyPlannerOfRun(run, paseo);
       }
     }
@@ -426,6 +434,9 @@ export class Engine {
       if (!profile) throw new UserError((t) => t.notAProfileOrModel(t.advisorTitle(), team.advisor?.profile ?? ""));
       tried.add(modelRef(profile.provider, profile.model));
 
+      let quotaFailedOnKnown = false;
+      let lastError: Message = (t) => t.agentFailed();
+
       if (known) {
         const advisor = paseo.agents.ref(known.id);
         const current = await advisor.refresh().then(() => advisor.current(), () => null);
@@ -443,6 +454,8 @@ export class Engine {
           if (outcome.ok) return outcome.text;
           const raw = outcome.rawError ?? outcome.error(SERVER_TEXT.en);
           if (!isQuotaOrRateLimitError(raw)) throw new UserError((t) => t.stepFailed(t.advisorTitle(), outcome.error(t)));
+          quotaFailedOnKnown = true;
+          lastError = outcome.error;
           await archiveAgent(advisor);
         } else if (alive) {
           // Another model picked since: the old advisor stops, a new one starts with it.
@@ -453,16 +466,19 @@ export class Engine {
       const thinking = team.advisor.thinking ?? profile.thinking;
       const advisorFallbacks = workflowOf(settings, team.workflow).fallbacks.planner;
       const primaryAdvisor = { ...profile, ...(thinking ? { thinking } : {}) };
-      let currentAdvisor: Profile | null = await prepareRoles(
-        paseo,
-        { planner: primaryAdvisor, implementer: primaryAdvisor, reviewer: primaryAdvisor },
-        ["planner"],
-      )
-        .then((prepared) => prepared.planner)
-        .catch(async (error) => {
-          if (!isQuotaOrRateLimitError(messageIn("en", error))) throw error;
-          return this.nextFallback(paseo, settings, "planner", tried, "planner", advisorFallbacks);
-        });
+      let currentAdvisor: Profile | null = quotaFailedOnKnown
+        ? await this.nextFallback(paseo, settings, "planner", tried, "planner", advisorFallbacks)
+        : await prepareRoles(
+            paseo,
+            { planner: primaryAdvisor, implementer: primaryAdvisor, reviewer: primaryAdvisor },
+            ["planner"],
+          )
+            .then((prepared) => prepared.planner)
+            .catch(async (error) => {
+              if (!isQuotaOrRateLimitError(messageIn("en", error))) throw error;
+              lastError = (t) => messageIn(team.locale, error) || t.agentFailed();
+              return this.nextFallback(paseo, settings, "planner", tried, "planner", advisorFallbacks);
+            });
 
       while (currentAdvisor) {
         if (signal.aborted) throw new UserError((t) => t.runCancelled());
@@ -493,9 +509,10 @@ export class Engine {
         const raw = outcome.rawError ?? outcome.error(SERVER_TEXT.en);
         await archiveAgent(advisor);
         if (!isQuotaOrRateLimitError(raw)) throw new UserError((t) => t.stepFailed(t.advisorTitle(), outcome.error(t)));
+        lastError = outcome.error;
         currentAdvisor = await this.nextFallback(paseo, settings, "planner", tried, "planner", advisorFallbacks);
       }
-      throw new UserError((t) => t.stepFailed(t.advisorTitle(), t.agentFailed()));
+      throw new UserError((t) => t.stepFailed(t.advisorTitle(), lastError(t)));
     });
   }
 
@@ -554,6 +571,9 @@ export class Engine {
       if (!profile) throw new UserError((t) => t.notAProfileOrModel(t.reviewerTitle(), picked.profile));
       const tried = new Set<string>([modelRef(profile.provider, profile.model)]);
 
+      let quotaFailedOnKnown = false;
+      let lastError: Message = (t) => t.agentFailed();
+
       if (known) {
         const reviewer = paseo.agents.ref(known.id);
         const current = await reviewer.refresh().then(() => reviewer.current(), () => null);
@@ -567,6 +587,8 @@ export class Engine {
             );
           } catch (error) {
             if (!(error instanceof QuotaError)) throw error;
+            quotaFailedOnKnown = true;
+            lastError = error.describe;
             await archiveAgent(reviewer);
           }
         } else if (alive) {
@@ -577,16 +599,19 @@ export class Engine {
       const thinking = picked.thinking ?? profile.thinking;
       const reviewerProfile = { ...profile, ...(thinking ? { thinking } : {}) };
       // Read-only, as a planner: it reads the user's own checkout, where nothing would undo a change.
-      let currentReviewer: Profile | null = await prepareRoles(
-        paseo,
-        { planner: reviewerProfile, implementer: reviewerProfile, reviewer: reviewerProfile },
-        ["planner"],
-      )
-        .then((prepared) => prepared.planner)
-        .catch(async (error) => {
-          if (!isQuotaOrRateLimitError(messageIn("en", error))) throw error;
-          return this.nextFallback(paseo, settings, "reviewer", tried, "planner", workflow.fallbacks.reviewer);
-        });
+      let currentReviewer: Profile | null = quotaFailedOnKnown
+        ? await this.nextFallback(paseo, settings, "reviewer", tried, "planner", workflow.fallbacks.reviewer)
+        : await prepareRoles(
+            paseo,
+            { planner: reviewerProfile, implementer: reviewerProfile, reviewer: reviewerProfile },
+            ["planner"],
+          )
+            .then((prepared) => prepared.planner)
+            .catch(async (error) => {
+              if (!isQuotaOrRateLimitError(messageIn("en", error))) throw error;
+              lastError = (t) => messageIn(team.locale, error) || t.agentFailed();
+              return this.nextFallback(paseo, settings, "reviewer", tried, "planner", workflow.fallbacks.reviewer);
+            });
 
       while (currentReviewer) {
         const reviewer = await paseo.workspaces.ref(snapshot.workspaceId).agents.create({
@@ -608,10 +633,11 @@ export class Engine {
         } catch (error) {
           await archiveAgent(reviewer);
           if (!(error instanceof QuotaError)) throw error;
+          lastError = error.describe;
           currentReviewer = await this.nextFallback(paseo, settings, "reviewer", tried, "planner", workflow.fallbacks.reviewer);
         }
       }
-      throw new UserError((t) => t.stepFailed(t.reviewerTitle(), t.agentFailed()));
+      throw new UserError((t) => t.stepFailed(t.reviewerTitle(), lastError(t)));
     });
   }
 
@@ -626,7 +652,7 @@ export class Engine {
     paseo: PaseoApi,
     opts?: { slot?: string; wait?: boolean; files?: string[]; signal?: AbortSignal },
   ): Promise<string> {
-    const { task, immediateReply, stillRunningText } = await this.sidekicks.run(leadId, async () => {
+    const { task, immediateReply, cancelledText, stillRunningText } = await this.sidekicks.run(leadId, async () => {
       const lead = paseo.agents.ref(leadId);
       await lead.refresh();
       const snapshot = lead.current();
@@ -655,23 +681,26 @@ export class Engine {
         ...storedMap,
         ...(legacy && !storedMap.default ? { default: legacy } : {}),
       };
-      const liveMap: Record<string, { id: string; choice: string }> = {};
-      const handles = new Map<string, { agent: AgentHandle; modelLabel: string | null }>();
+      const knownSlots = new Set<string>();
+      const modelLabels = new Map<string, string>();
       for (const [slotName, entry] of Object.entries(initialMap)) {
         const existing = paseo.agents.ref(entry.id);
         const current = await existing.refresh().then(() => existing.current(), () => null);
         if (current && !current.archivedAt) {
-          liveMap[slotName] = entry;
-          handles.set(slotName, { agent: existing, modelLabel: current.model ?? null });
+          knownSlots.add(slotName);
+          if (current.model) modelLabels.set(slotName, current.model);
         }
+      }
+      for (const entry of this.activeSidekickTasks.get(leadId)?.values() ?? []) {
+        if (!entry.cancelled) knownSlots.add(entry.slot);
       }
 
       let targetSlot = requested;
-      let queued = false;
-      if (!liveMap[targetSlot] && Object.keys(liveMap).length >= maxSlots) {
-        const idleSlot = Object.keys(liveMap).find((name) => !this.busySidekicks.has(liveMap[name].id));
-        targetSlot = idleSlot ?? Object.keys(liveMap)[0];
-        if (this.busySidekicks.has(liveMap[targetSlot].id)) queued = true;
+      let queued = this.isSlotBusy(leadId, targetSlot);
+      if (!knownSlots.has(targetSlot) && knownSlots.size >= maxSlots) {
+        const idleSlot = [...knownSlots].find((name) => !this.isSlotBusy(leadId, name));
+        targetSlot = idleSlot ?? [...knownSlots][0];
+        queued = this.isSlotBusy(leadId, targetSlot);
       }
 
       const profile = resolveProfile(settings.profiles, picked.profile);
@@ -681,51 +710,7 @@ export class Engine {
       const chosen = { ...profile, ...(thinking ? { thinking } : {}), ...(mode ? { writeMode: mode } : {}) };
       const prepared = await prepareRoles(paseo, { planner: chosen, implementer: chosen, reviewer: chosen }, ["implementer"]);
       const activeProfile = prepared.implementer;
-      let activeLabel = activeProfile.label;
-
-      let before: string | null = null;
-      let sidekick: AgentHandle | null = null;
-      let start: TurnStart;
-      const existingEntry = liveMap[targetSlot];
-      if (existingEntry) {
-        const existingHandle = handles.get(targetSlot)!;
-        if (existingEntry.choice === choice || this.busySidekicks.has(existingHandle.agent.id)) {
-          sidekick = existingHandle.agent;
-          if (this.busySidekicks.has(sidekick.id)) queued = true;
-          if (existingHandle.modelLabel) activeLabel = existingHandle.modelLabel;
-        } else {
-          await archiveAgent(existingHandle.agent);
-          delete liveMap[targetSlot];
-        }
-      }
-
-      if (sidekick) {
-        const ongoing = sidekick;
-        // Sent as the lead's message, so it waits for the slot's current task instead of cutting it off.
-        start = (ms) => ongoing.run(sidekickBrief(brief), { timeoutMs: ms, sourceAgentId: leadId, activeTurnBehavior: "queue" });
-      } else {
-        before = await workingTree(checkout).catch(() => null);
-        const created = await paseo.workspaces.ref(snapshot.workspaceId).agents.create({
-          config: agentConfig(activeProfile, "implementer"),
-          title: targetSlot === "default" ? text.sidekickTitle() : text.sidekickSlotTitle(targetSlot),
-          prompt: sidekickPrompt(brief, workflow.instructions.sidekick),
-          parent: leadId,
-          labels: { "orchestrator.role": "sidekick", "orchestrator.slot": targetSlot },
-          metadata: { [WORKER_KEY]: "sidekick" },
-        });
-        liveMap[targetSlot] = { id: created.id, choice };
-        try {
-          await lead.setMetadata({
-            [SIDEKICKS_KEY]: liveMap,
-            ...(targetSlot === "default" ? { [SIDEKICK_KEY]: liveMap.default } : {}),
-          });
-        } catch (error) {
-          await archiveAgent(created);
-          throw error;
-        }
-        sidekick = created;
-        start = (ms) => created.waitForFinish(ms);
-      }
+      const initialLabel = modelLabels.get(targetSlot) ?? activeProfile.label;
 
       const abortController = new AbortController();
       let resolveDone!: (report: string) => void;
@@ -736,8 +721,9 @@ export class Engine {
         id: randomUUID(),
         leadId,
         slot: targetSlot,
-        modelLabel: activeLabel,
-        agent: sidekick,
+        modelLabel: initialLabel,
+        agent: null,
+        lead,
         abortController,
         done,
         resolveDone,
@@ -747,8 +733,7 @@ export class Engine {
       };
       this.registerSidekickTask(slotTask);
 
-      // One brief at a time per slot; independent slots run concurrently up to `workflow.parallel`.
-      let worker = sidekick;
+      // One brief at a time per slot; worker creation/reuse happens inside `sidekickTurns` so queued briefs never touch an archived handle.
       const slotQueueKey = `${leadId}:${targetSlot}`;
       const options: TurnOptions = {
         timeoutMs: minutes(settings.timeoutMinutes.implement),
@@ -757,15 +742,102 @@ export class Engine {
         onPermission: IGNORE_PERMISSION,
       };
       void this.sidekickTurns.run(slotQueueKey, async () => {
-        if (slotTask.cancelled) {
-          this.removeSidekickTask(slotTask);
-          resolveDone("");
-          return;
-        }
-        this.busySidekicks.add(worker.id);
+        let worker: AgentHandle | null = null;
         try {
-          // A brief queued behind another starts from what the checkout holds once the earlier one is done.
-          if (before === null) before = await workingTree(checkout).catch(() => null);
+          if (slotTask.cancelled) return;
+
+          let before: string | null = null;
+          let start!: TurnStart;
+          let activeLabel = activeProfile.label;
+          let currentProvider = activeProfile.provider;
+          let currentModel = activeProfile.model;
+
+          const resolved = await this.sidekicks.run(leadId, async () => {
+            if (slotTask.cancelled) return null;
+            await lead.refresh().catch(() => null);
+            const curMeta = lead.current()?.metadata;
+            const curStored = SidekicksMapSchema.safeParse(curMeta?.[SIDEKICKS_KEY]).data ?? {};
+            const curLegacy = AdvisorRefSchema.safeParse(curMeta?.[SIDEKICK_KEY]).data;
+            const slotMap: Record<string, { id: string; choice: string }> = {
+              ...curStored,
+              ...(curLegacy && !curStored.default ? { default: curLegacy } : {}),
+            };
+            const existingEntry = slotMap[targetSlot];
+            if (existingEntry) {
+              const existing = paseo.agents.ref(existingEntry.id);
+              const current = await existing.refresh().then(() => existing.current(), () => null);
+              if (current && !current.archivedAt && existingEntry.choice === choice) {
+                return { existing, current };
+              }
+              if (current && !current.archivedAt) await archiveAgent(existing);
+              delete slotMap[targetSlot];
+              await lead
+                .setMetadata({
+                  [SIDEKICKS_KEY]: slotMap,
+                  ...(targetSlot === "default" ? { [SIDEKICK_KEY]: null } : {}),
+                })
+                .catch(() => undefined);
+            }
+            return { slotMap };
+          });
+
+          if (!resolved || slotTask.cancelled) return;
+
+          if ("existing" in resolved && resolved.existing) {
+            const existing = resolved.existing;
+            worker = existing;
+            slotTask.agent = existing;
+            if (resolved.current.model) activeLabel = resolved.current.model;
+            if (resolved.current.provider && resolved.current.model) {
+              currentProvider = resolved.current.provider;
+              currentModel = resolved.current.model;
+            }
+            slotTask.modelLabel = activeLabel;
+            before = await workingTree(checkout).catch(() => null);
+            start = (ms) => existing.run(sidekickBrief(brief), { timeoutMs: ms, sourceAgentId: leadId, activeTurnBehavior: "queue" });
+          } else {
+            before = await workingTree(checkout).catch(() => null);
+            const created = await paseo.workspaces.ref(workspaceId).agents.create({
+              config: agentConfig(activeProfile, "implementer"),
+              title: targetSlot === "default" ? text.sidekickTitle() : text.sidekickSlotTitle(targetSlot),
+              prompt: sidekickPrompt(brief, workflow.instructions.sidekick),
+              parent: leadId,
+              labels: { "orchestrator.role": "sidekick", "orchestrator.slot": targetSlot },
+              metadata: { [WORKER_KEY]: "sidekick" },
+            });
+            if (slotTask.cancelled) {
+              await archiveAgent(created);
+              return;
+            }
+            worker = created;
+            slotTask.agent = created;
+            await this.sidekicks.run(leadId, async () => {
+              if (slotTask.cancelled) {
+                await archiveAgent(created);
+                slotTask.agent = null;
+                return;
+              }
+              await lead.refresh().catch(() => null);
+              const latestStored = SidekicksMapSchema.safeParse(lead.current()?.metadata?.[SIDEKICKS_KEY]).data ?? {};
+              const latestMap: Record<string, { id: string; choice: string }> = {
+                ...latestStored,
+                [targetSlot]: { id: created.id, choice },
+              };
+              try {
+                await lead.setMetadata({
+                  [SIDEKICKS_KEY]: latestMap,
+                  ...(targetSlot === "default" ? { [SIDEKICK_KEY]: latestMap.default } : {}),
+                });
+              } catch (error) {
+                await archiveAgent(created);
+                slotTask.agent = null;
+                throw error;
+              }
+            });
+            if (slotTask.cancelled) return;
+            start = (ms) => created.waitForFinish(ms);
+          }
+
           const turn = (target: AgentHandle, begin: TurnStart) =>
             finishTurn(target, begin, options).catch(
               (error: unknown): TurnOutcome => ({ ok: false, rawError: errorMessage(error), error: () => messageIn(team.locale, error) }),
@@ -775,9 +847,12 @@ export class Engine {
           let reportLabel = activeLabel;
 
           if (!slotTask.cancelled && !outcome.ok && isQuotaOrRateLimitError(outcome.rawError ?? outcome.error(SERVER_TEXT.en))) {
-            const tried = new Set<string>([modelRef(activeProfile.provider, activeProfile.model)]);
+            const tried = new Set<string>([
+              modelRef(activeProfile.provider, activeProfile.model),
+              modelRef(currentProvider, currentModel),
+            ]);
             await archiveAgent(worker);
-            this.busySidekicks.delete(worker.id);
+            slotTask.agent = null;
             const firstFailedLabel = activeLabel;
             let fallback = await this.nextFallback(paseo, settings, "implementer", tried, "implementer", workflow.fallbacks.implementer);
             while (fallback && !slotTask.cancelled) {
@@ -796,9 +871,12 @@ export class Engine {
                 fallback = await this.nextFallback(paseo, settings, "implementer", tried, "implementer", workflow.fallbacks.implementer);
                 continue;
               }
+              if (slotTask.cancelled) {
+                await archiveAgent(replacement);
+                break;
+              }
               worker = replacement;
               slotTask.agent = replacement;
-              this.busySidekicks.add(worker.id);
               reportLabel = fallback.label;
               slotTask.modelLabel = fallback.label;
               fallbackNote = text.sidekickFallbackNote(firstFailedLabel, fallback.label);
@@ -806,8 +884,9 @@ export class Engine {
               const latestChoice = choice;
               await this.sidekicks
                 .run(leadId, async () => {
+                  if (slotTask.cancelled) return;
                   await lead.refresh().catch(() => null);
-                  const latestMap = SidekicksMapSchema.safeParse(lead.current()?.metadata?.[SIDEKICKS_KEY]).data ?? { ...liveMap };
+                  const latestMap = SidekicksMapSchema.safeParse(lead.current()?.metadata?.[SIDEKICKS_KEY]).data ?? {};
                   latestMap[targetSlot] = { id: replacement.id, choice: latestChoice };
                   await lead.setMetadata({
                     [SIDEKICKS_KEY]: latestMap,
@@ -815,31 +894,37 @@ export class Engine {
                   });
                 })
                 .catch(() => undefined);
-              outcome = await turn(worker, (ms) => worker.waitForFinish(ms));
+              if (slotTask.cancelled) {
+                await archiveAgent(replacement);
+                break;
+              }
+              outcome = await turn(worker, (ms) => worker!.waitForFinish(ms));
               if (outcome.ok) break;
               const nextRaw = outcome.rawError ?? outcome.error(SERVER_TEXT.en);
               await archiveAgent(worker);
-              this.busySidekicks.delete(worker.id);
+              slotTask.agent = null;
               if (!isQuotaOrRateLimitError(nextRaw)) break;
               fallback = await this.nextFallback(paseo, settings, "implementer", tried, "implementer", workflow.fallbacks.implementer);
             }
           } else if (!slotTask.cancelled && !outcome.ok) {
             // A sidekick that did not finish stops, so the lead taking the work back is alone in the checkout.
             await archiveAgent(worker);
+            slotTask.agent = null;
           }
 
           if (slotTask.cancelled) return;
 
           let reviewNote = "";
-          if (outcome.ok && reviewing && before && !slotTask.cancelled) {
+          if (outcome.ok && reviewing && before && !slotTask.cancelled && worker) {
+            const activeWorker = worker;
             reviewNote = await this.reviewSidekick(
               paseo,
               leadId,
-              worker,
+              activeWorker,
               brief,
               before,
               workflow.fixRounds,
-              (begin) => turn(worker, begin),
+              (begin) => turn(activeWorker, begin),
               text,
               files,
             );
@@ -874,11 +959,10 @@ export class Engine {
           if (!slotTask.cancelled && slotTask.report === null) {
             slotTask.report = sidekickReport(messageIn(team.locale, error), true, {
               slot: targetSlot,
-              model: activeLabel,
+              model: slotTask.modelLabel,
             });
           }
         } finally {
-          this.busySidekicks.delete(worker.id);
           await this.finishSidekickTask(slotTask, lead);
           resolveDone(slotTask.report ?? "");
         }
@@ -886,13 +970,15 @@ export class Engine {
 
       return {
         task: slotTask,
-        immediateReply: text.delegatedTo(activeLabel, targetSlot === "default" ? null : targetSlot, queued),
+        immediateReply: text.delegatedTo(initialLabel, targetSlot === "default" ? null : targetSlot, queued),
+        cancelledText: text.delegatesCancelled([targetSlot]),
         stillRunningText: text.delegateStillRunning([targetSlot]),
       };
     });
 
     if (!opts?.wait) return immediateReply;
     const waited = await waitWithinBudget(task.done, DELEGATE_WAIT_MAX_MS, opts.signal);
+    if (task.cancelled) return cancelledText;
     if (waited === "settled" && task.report !== null) return task.report;
     task.consumedByWait = false;
     if (task.report !== null) return task.report;
@@ -926,6 +1012,9 @@ export class Engine {
     if (taken.length === 0 && matching.length === 0) return text.noActiveDelegates();
 
     for (const task of matching) task.consumedByWait = true;
+    // If a filtered wait just consumed the last remaining async slot(s), flush any earlier kept buffered reports now.
+    if (kept.length > 0) await this.flushBufferedSidekickReports(leadId, lead);
+
     if (matching.length > 0) {
       await waitWithinBudget(Promise.all(matching.map((task) => task.done)), DELEGATE_WAIT_MAX_MS, opts?.signal);
     }
@@ -969,10 +1058,9 @@ export class Engine {
       for (const task of matchingTasks) {
         task.cancelled = true;
         task.abortController.abort();
-        this.busySidekicks.delete(task.agent.id);
         taskMap?.delete(task.id);
         task.resolveDone("");
-        toArchive.add(task.agent);
+        if (task.agent) toArchive.add(task.agent);
         cancelledSlots.push(task.slot);
       }
       if (taskMap && taskMap.size === 0) this.activeSidekickTasks.delete(leadId);
@@ -1006,8 +1094,17 @@ export class Engine {
           .catch(() => undefined);
       }
 
+      await this.flushBufferedSidekickReports(leadId, lead);
       return cancelledSlots.length > 0 ? text.delegatesCancelled([...new Set(cancelledSlots)]) : text.noActiveDelegates();
     });
+  }
+
+  hasSidekickState(agentId: string): boolean {
+    return (this.activeSidekickTasks.get(agentId)?.size ?? 0) > 0 || (this.bufferedSidekickReports.get(agentId)?.length ?? 0) > 0;
+  }
+
+  private isSlotBusy(leadId: string, slot: string): boolean {
+    return [...(this.activeSidekickTasks.get(leadId)?.values() ?? [])].some((task) => !task.cancelled && task.slot === slot);
   }
 
   private registerSidekickTask(task: ActiveSidekickTask): void {
@@ -1026,28 +1123,32 @@ export class Engine {
     if (byLead.size === 0) this.activeSidekickTasks.delete(task.leadId);
   }
 
-  private async finishSidekickTask(task: ActiveSidekickTask, lead: AgentHandle): Promise<void> {
-    this.removeSidekickTask(task);
-    if (task.cancelled || task.consumedByWait || task.report === null) return;
-
-    const buffered = this.bufferedSidekickReports.get(task.leadId) ?? [];
-    buffered.push({ taskId: task.id, slot: task.slot, report: task.report });
-    this.bufferedSidekickReports.set(task.leadId, buffered);
-
+  private async flushBufferedSidekickReports(leadId: string, lead: AgentHandle, sourceAgentId?: string): Promise<void> {
+    if (this.disposing) return;
     // Hold buffered reports until all other async slots in this wave have finished so the lead wakes up once.
-    const hasPendingAsync = [...(this.activeSidekickTasks.get(task.leadId)?.values() ?? [])].some(
+    const hasPendingAsync = [...(this.activeSidekickTasks.get(leadId)?.values() ?? [])].some(
       (entry) => !entry.cancelled && !entry.consumedByWait,
     );
     if (hasPendingAsync) return;
 
-    const ready = this.bufferedSidekickReports.get(task.leadId) ?? [];
-    this.bufferedSidekickReports.delete(task.leadId);
+    const ready = this.bufferedSidekickReports.get(leadId) ?? [];
+    this.bufferedSidekickReports.delete(leadId);
     if (ready.length === 0) return;
 
     const combined = consolidateSidekickReports(ready.map((entry) => entry.report));
     await lead
-      .send(combined, { sourceAgentId: task.agent.id, activeTurnBehavior: "queue" })
+      .send(combined, { ...(sourceAgentId ? { sourceAgentId } : {}), activeTurnBehavior: "queue" })
       .catch((error: unknown) => console.error("Orchestrator: the sidekick's report did not reach its lead", errorMessage(error)));
+  }
+
+  private async finishSidekickTask(task: ActiveSidekickTask, lead: AgentHandle): Promise<void> {
+    this.removeSidekickTask(task);
+    if (!task.cancelled && !task.consumedByWait && task.report !== null) {
+      const buffered = this.bufferedSidekickReports.get(task.leadId) ?? [];
+      buffered.push({ taskId: task.id, slot: task.slot, report: task.report });
+      this.bufferedSidekickReports.set(task.leadId, buffered);
+    }
+    await this.flushBufferedSidekickReports(task.leadId, lead, task.agent?.id);
   }
 
   /**
@@ -1411,14 +1512,29 @@ export class Engine {
     this.disposing = true;
     for (const { controller } of this.active.values()) controller.abort();
     for (const tasks of this.activeSidekickTasks.values()) {
-      for (const task of tasks.values()) task.abortController.abort();
+      for (const task of tasks.values()) {
+        task.cancelled = true;
+        task.abortController.abort();
+        task.resolveDone("");
+      }
     }
+    this.bufferedSidekickReports.clear();
   }
 
   /** Lists runs created by `plannerAgentId` in this workspace's repository, newest first. */
   private async plannerRuns(agentId: string, workspaceId: string, paseo: PaseoApi): Promise<Run[]> {
     const { gitDir } = await this.repoOf(paseo, workspaceId);
     return this.store.list(gitDir).filter((run) => run.plannerAgentId === agentId);
+  }
+
+  private resolveOwnedRun(runs: readonly Run[], runId: string): Run {
+    const exact = runs.find((r) => r.id === runId);
+    if (exact) return exact;
+    if (runId.length >= 6) {
+      const matches = runs.filter((r) => r.id.startsWith(runId));
+      if (matches.length === 1) return matches[0];
+    }
+    throw new UserError((t) => t.runNotOwned(runId));
   }
 
   /** Returns structured status for this planner conversation's orchestrator run(s). */
@@ -1431,11 +1547,7 @@ export class Engine {
   ): Promise<string> {
     const runs = await this.plannerRuns(agentId, workspaceId, paseo);
     if (runs.length === 0) return SERVER_TEXT[locale].noRunsForConversation();
-    if (runId) {
-      const match = runs.find((r) => r.id === runId || r.id.startsWith(runId));
-      if (!match) throw new UserError((t) => t.runNotOwned(runId));
-      return formatRunStatus([match]);
-    }
+    if (runId) return formatRunStatus([this.resolveOwnedRun(runs, runId)]);
     return formatRunStatus(runs);
   }
 
@@ -1450,8 +1562,7 @@ export class Engine {
     const runs = await this.plannerRuns(agentId, workspaceId, paseo);
     let target: Run | undefined;
     if (runId) {
-      target = runs.find((r) => r.id === runId || r.id.startsWith(runId));
-      if (!target) throw new UserError((t) => t.runNotOwned(runId));
+      target = this.resolveOwnedRun(runs, runId);
     } else if (action === "cancel") {
       target = runs.find((r) => isActive(r.status) || r.status === "plan_ready");
     } else {
@@ -1468,10 +1579,13 @@ export class Engine {
 
   /** Sends a single closed-loop summary to a composer planner when a run finishes, fails, or is found interrupted. */
   private async notifyPlannerOfRun(run: Run, paseo: PaseoApi): Promise<void> {
-    if (run.origin !== "composer" || !run.plannerAgentId) return;
+    if (this.disposing || run.origin !== "composer" || !run.plannerAgentId) return;
+    const newest = this.store.list(run.gitDir).find((entry) => entry.plannerAgentId === run.plannerAgentId);
+    if (newest && newest.id !== run.id) return;
     const planner = paseo.agents.ref(run.plannerAgentId);
     const current = await planner.refresh().then(() => planner.current(), () => null);
-    if (!current || current.archivedAt) return;
+    if (!current || current.archivedAt || current.status === "closed") return;
+    if (!composerTeamOf(current.metadata) || patternOf(current.metadata) !== "delegate") return;
     await planner
       .send(runOutcomeReport(run), { activeTurnBehavior: "queue" })
       .catch((error: unknown) => console.error("Orchestrator: notifying planner of run outcome failed", errorMessage(error)));
@@ -1918,6 +2032,7 @@ export class Engine {
         } catch (error) {
           const msg = messageIn("en", error);
           if (!isQuotaOrRateLimitError(msg)) throw error;
+          await archiveAgent(implementer);
           outcome = { ok: false, rawError: msg, error: () => messageIn(run.locale, error) };
         }
         if (outcome.ok) return outcome.text;
@@ -2051,7 +2166,11 @@ export class Engine {
           : null;
       changed(
         prompt
-          ? await runImplementerTurn((ms) => implementer.run(prompt, { timeoutMs: ms }), prompt, (t) => t.conflictResolution())
+          ? await runImplementerTurn(
+              (ms) => implementer.run(prompt, { timeoutMs: ms }),
+              `${initialPrompt}\n\n${prompt}`,
+              (t) => t.conflictResolution(),
+            )
           : "",
       );
     }
@@ -2142,6 +2261,7 @@ export class Engine {
     } else {
       for (;;) {
         const currentReviewer = thread.reviewer;
+        let createdReviewer: AgentHandle | null = null;
         try {
           if (currentReviewer && since) {
             // On the same base, the trees it judged and is shown now: what changed since its verdict, unless that is
@@ -2175,6 +2295,7 @@ export class Engine {
               },
               thread.profile,
             );
+            createdReviewer = agent;
             task.reviewerAgentIds.push(agent.id);
             await this.persist(run);
             verdict = await this.askJson(
@@ -2193,11 +2314,13 @@ export class Engine {
         } catch (error) {
           const msg = messageIn("en", error);
           if (!isQuotaOrRateLimitError(msg)) throw error;
-          if (currentReviewer) {
-            await archiveAgent(currentReviewer.agent);
-            this.activeOf(run).workers.delete(currentReviewer.agent);
-            thread.reviewer = null;
+          const failedReviewer = createdReviewer ?? currentReviewer?.agent ?? null;
+          if (failedReviewer) {
+            await archiveAgent(failedReviewer);
+            this.activeOf(run).workers.delete(failedReviewer);
           }
+          if (currentReviewer) thread.reviewer = null;
+          await restoreReviewedState(directory, shown);
           const { settings } = await effectiveSettings(await this.readSettings(), run.repoDir);
           const fallback = await this.nextFallback(
             paseo,
@@ -2442,6 +2565,7 @@ const IDLE_POLL_MS = 2_000;
 /** Below the ten minutes Paseo gives a tool call. */
 const ADVISOR_MAX_MS = 9 * 60_000;
 const DELEGATE_WAIT_MAX_MS = 9 * 60_000;
+const RECENT_INTERRUPTED_MS = 24 * 60 * 60_000;
 
 function normalizeSlot(rawSlot?: string): string {
   return (rawSlot?.trim() || "default").replace(/[^\w.-]+/g, "-").slice(0, 40) || "default";

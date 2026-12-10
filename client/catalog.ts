@@ -136,6 +136,8 @@ export interface ModelCatalog {
   describe(profile: Profile): ModelOption;
   /** How a role's stored choice reads, including one that matches nothing on this host any more. */
   describeRef(ref: string): ModelOption;
+  /** Underlying `provider/model` ref for deduplicating profiles against bare host models. */
+  canonicalRef(ref: string): string;
 }
 
 export function useModelCatalog(profiles: readonly Profile[]): ModelCatalog {
@@ -202,6 +204,10 @@ export function useModelCatalog(profiles: readonly Profile[]): ModelCatalog {
     describeRef: (ref) => {
       const profile = resolveProfile(profiles, ref);
       return profile ? describe(profile) : { id: ref, label: ref, detail: t("editor.unresolved") };
+    },
+    canonicalRef: (ref) => {
+      const profile = resolveProfile(profiles, ref);
+      return profile ? modelRef(profile.provider, profile.model) : ref;
     },
   };
 }

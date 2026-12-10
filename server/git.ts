@@ -94,17 +94,28 @@ export async function stagedChanges(dir: string, base = "HEAD"): Promise<{ stat:
  * The stat and diff between two trees already written, such as the one a reviewer judged and the one it is
  * shown now. Nothing is staged: the second tree is exactly what will be committed.
  */
+function safeLiteralPath(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes("\0") || trimmed.startsWith(":") || /^[\\/]|^[a-zA-Z]:/.test(trimmed)) return null;
+  if (trimmed.split(/[\\/]/).includes("..")) return null;
+  return `:(literal)${trimmed}`;
+}
+
 export async function treeChanges(
   dir: string,
   from: string,
   to: string,
   paths?: readonly string[],
 ): Promise<{ stat: string; diff: string }> {
-  const cleanPaths = (paths ?? []).map((p) => p.trim()).filter((p) => p !== "" && !p.startsWith(":") && !p.startsWith("-"));
-  const pathArgs = cleanPaths.length > 0 ? ["--", ...cleanPaths] : [];
+  let literalPaths: string[] = [];
+  if (paths && paths.length > 0) {
+    literalPaths = paths.map(safeLiteralPath).filter((p): p is string => p !== null);
+    if (literalPaths.length === 0) return { stat: "", diff: "" };
+  }
+  const pathArgs = literalPaths.length > 0 ? ["--", ...literalPaths] : [];
   const [stat, diff] = await Promise.all([
     git(dir, ["diff", "--stat", ...PLAIN_DIFF, from, to, ...pathArgs]),
-    readableDiff(dir, [from, to], cleanPaths),
+    readableDiff(dir, [from, to], literalPaths),
   ]);
   return { stat, diff };
 }

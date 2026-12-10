@@ -8,7 +8,6 @@ import {
   MAX_PARALLEL,
   orchestratorSettings,
   REPO_CONFIG_PATH,
-  ROLES,
   workflowOf,
   type Delivery,
   type OrchestratorSettings,
@@ -79,6 +78,7 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
         <FallbackChains
           theme={theme}
           compact={layout.compact}
+          disabled={settings.saving}
           values={values}
           onChange={(fallbacks) => save({ ...values, fallbacks })}
         />
@@ -249,11 +249,13 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
 function FallbackChains({
   theme,
   compact,
+  disabled,
   values,
   onChange,
 }: {
   theme: PluginTheme;
   compact: boolean;
+  disabled: boolean;
   values: OrchestratorSettings;
   onChange(fallbacks: OrchestratorSettings["fallbacks"]): void;
 }) {
@@ -267,6 +269,8 @@ function FallbackChains({
             key={role}
             theme={theme}
             compact={compact}
+            disabled={disabled}
+            excludeRef={values.roles[role] || undefined}
             label={t(`role.${role}`)}
             value={values.fallbacks[role]}
             catalog={catalog}

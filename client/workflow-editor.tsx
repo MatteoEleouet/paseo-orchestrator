@@ -344,6 +344,8 @@ export function FallbackEditor({
   label,
   hint,
   compact = false,
+  disabled = false,
+  excludeRef,
   value,
   catalog,
   isDefault = true,
@@ -354,6 +356,8 @@ export function FallbackEditor({
   label: string;
   hint?: string;
   compact?: boolean;
+  disabled?: boolean;
+  excludeRef?: string;
   value: readonly string[];
   catalog: ModelCatalog;
   isDefault?: boolean;
@@ -362,8 +366,11 @@ export function FallbackEditor({
 }) {
   const { t } = useText();
   const [open, setOpen] = useState(false);
-  const taken = new Set(value);
-  const options = catalog.options("write").filter((option) => !taken.has(option.id) && !option.disabled);
+  const taken = new Set([
+    ...value.map((ref) => catalog.canonicalRef(ref)),
+    ...(excludeRef ? [catalog.canonicalRef(excludeRef)] : []),
+  ]);
+  const options = catalog.options("write").filter((option) => !taken.has(catalog.canonicalRef(option.id)) && !option.disabled);
   return (
     <View style={{ gap: 6 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -371,7 +378,8 @@ export function FallbackEditor({
         <Button
           theme={theme}
           tone="secondary"
-          label={t(open ? "workflow.closeFallback" : "workflow.addFallback")}
+          disabled={disabled}
+          label={t(open && !disabled ? "workflow.closeFallback" : "workflow.addFallback")}
           onPress={() => setOpen((was) => !was)}
         />
       </View>
@@ -382,16 +390,17 @@ export function FallbackEditor({
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
           {value.map((ref, index) => (
             <ChoiceChip
-              key={ref}
+              key={`${ref}-${index}`}
               theme={theme}
               selected
+              disabled={disabled}
               label={`${index + 1}. ${catalog.describeRef(ref).label} ×`}
-              onPress={() => onChange(value.filter((entry) => entry !== ref))}
+              onPress={() => onChange(value.filter((_, idx) => idx !== index))}
             />
           ))}
         </View>
       )}
-      {open ? (
+      {open && !disabled ? (
         <ModelMenu
           options={options}
           current={null}
@@ -399,12 +408,12 @@ export function FallbackEditor({
           compact={compact}
           onSelect={(option) => {
             setOpen(false);
-            if (!taken.has(option.id)) onChange([...value, option.id]);
+            if (!taken.has(catalog.canonicalRef(option.id))) onChange([...value, option.id]);
           }}
         />
       ) : null}
       {isDefault || !onReset ? null : (
-        <Pressable accessibilityRole="button" onPress={onReset} style={{ alignSelf: "flex-start" }}>
+        <Pressable accessibilityRole="button" disabled={disabled} onPress={onReset} style={{ alignSelf: "flex-start", opacity: disabled ? 0.5 : 1 }}>
           <Text style={{ color: theme.colors.accent, fontSize: 11, fontWeight: "600" }}>{t("workflow.reset")}</Text>
         </Pressable>
       )}

@@ -130,8 +130,26 @@ export function pickWritingMode(
   return fullAccessMode(modes) ?? pickMode(modes, "write") ?? currentId ?? undefined;
 }
 
-const QUOTA_OR_RATE_LIMIT_ERROR =
-  /\b(429|rate[- ]?limit(?:ed)?|too many requests|quota|usage limit|free usage limit|credit(?:s)?|billing|exhausted|overloaded|capacity|limit reached|insufficient_quota|resource_exhausted)\b/i;
+const QUOTA_OR_RATE_LIMIT_ERROR = new RegExp(
+  [
+    "(?:^|[^a-z0-9])rate[-_ ]?limit(?:s|ed|ing|[-_ ]?(?:error|exceeded|reached))?(?:$|[^a-z0-9])",
+    "(?:^|[^a-z0-9])too[-_ ]?many[-_ ]?requests(?:$|[^a-z0-9])",
+    "(?:^|[^a-z0-9])(?:free[-_ ]?)?usage[-_ ]?limit(?:[-_ ]?(?:error|reached|exceeded))?(?:$|[^a-z0-9])",
+    "freeusagelimiterror",
+    "(?:^|[^a-z0-9])overloaded[-_ ]?error(?:$|[^a-z0-9])",
+    "\\b(?:service|server|model|api)\\s+(?:is\\s+)?overloaded\\b",
+    "(?:^|[^a-z0-9])resource[-_ ]?exhausted(?:$|[^a-z0-9])",
+    "(?:^|[^a-z0-9])insufficient[-_ ]?quota(?:$|[^a-z0-9])",
+    "(?<!\\bdisk[-_ ])\\bquota[-_ ]?(?:exceeded|exhausted|limit|reached|error)(?:$|[^a-z0-9])",
+    "\\b(?:exceeded\\s+(?:your\\s+)?(?:current\\s+)?quota|out\\s+of\\s+quota)\\b",
+    "(?:http|status|code|error|response|returned|got)[^\\n]{0,16}\\b(?:429|529)\\b|^\\s*(?:429|529)\\b",
+    "\\b(?:insufficient|out\\s+of|no)\\s+(?:credits?|balance)\\b",
+    "\\bbilling\\s+(?:limit|error|issue|required|disabled|quota|hard[-_ ]?limit)\\b",
+    "\\b(?:at|over|no)\\s+capacity\\b|\\b(?:server|service|model|api|provider|system)\\s+capacity\\s+(?:limit|exceeded|exhausted)\\b",
+    "\\b(?:quota|credit|budget|token|rate|usage|resource)\\s+exhausted\\b",
+  ].join("|"),
+  "i",
+);
 
 /** Whether a provider error indicates a quota, credit, or rate limit rather than a task/code failure. */
 export function isQuotaOrRateLimitError(message: string | null | undefined): boolean {

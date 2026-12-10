@@ -212,6 +212,7 @@ describe("Engine agentic back-and-forth", () => {
 
     const leadSent: string[] = [];
     const onLeadSend: Array<() => void> = [];
+    const onWorkerCreated: Array<() => void> = [];
     const archivedIds: string[] = [];
     let leadMetadata: Record<string, unknown> = {
       "orchestrator.team": {
@@ -307,6 +308,7 @@ describe("Engine agentic back-and-forth", () => {
               }));
               const handle = makeAgentHandle(id, false, turnPromise);
               agents.set(id, handle);
+              while (onWorkerCreated.length > 0) onWorkerCreated.shift()?.();
               return handle;
             },
           },
@@ -323,6 +325,16 @@ describe("Engine agentic back-and-forth", () => {
       paseo,
       leadSent,
       archivedIds,
+      waitForWorkerCreated: () =>
+        workerCounter > 0
+          ? Promise.resolve()
+          : new Promise<void>((resolve, reject) => {
+              const timer = setTimeout(() => reject(new Error("Timed out waiting for worker creation")), 5000);
+              onWorkerCreated.push(() => {
+                clearTimeout(timer);
+                resolve();
+              });
+            }),
       waitForSend: () =>
         leadSent.length > 0
           ? Promise.resolve()
@@ -413,19 +425,104 @@ describe("Engine agentic back-and-forth", () => {
     const stuck = new Promise<void>((r) => {
       release = r;
     });
-    const { engine, paseo, leadSent, archivedIds } = makeHarness(repoDir, async () => {
+    const { engine, paseo, leadSent, archivedIds, waitForWorkerCreated } = makeHarness(repoDir, async () => {
       await stuck;
       return { ok: true, text: "Late answer" };
     });
 
     await engine.delegate("lead-1", "Slow task", paseo, { slot: "slow" });
+    await waitForWorkerCreated();
     const cancelledMsg = await engine.cancelDelegates("lead-1", paseo, "slow");
     assert.ok(cancelledMsg.includes("slow"));
     assert.equal(archivedIds.length, 1);
 
     release();
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await new Promise((resolve) => setTimeout(resolve, 60));
     assert.equal(leadSent.length, 0);
+  });
+
+  it("flushes buffered slot reports when filtered waitDelegates or cancelDelegates consumes the last async slot", async () => {
+    const repoDir = await initRepo({ "a.txt": "a0\n", "b.txt": "b0\n" });
+    let releaseA!: () => void;
+    let releaseB!: () => void;
+    const gateA = new Promise<void>((r) => {
+      releaseA = r;
+    });
+    const gateB = new Promise<void>((r) => {
+      releaseB = r;
+    });
+    const { engine, paseo, leadSent, waitForSend } = makeHarness(repoDir, async (slot) => {
+      if (slot === "slot-a") await gateA;
+      else await gateB;
+      return { ok: true, text: `Done ${slot}` };
+    });
+
+    await engine.delegate("lead-1", "Task A", paseo, { slot: "slot-a", wait: false });
+    await engine.delegate("lead-1", "Task B", paseo, { slot: "slot-b", wait: false });
+
+    releaseA();
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    assert.equal(leadSent.length, 0);
+
+    // Filtered wait only consumes slot-b; slot-a's buffered report must flush instead of staying stranded.
+    const waitB = engine.waitDelegates("lead-1", paseo, { slots: ["slot-b"] });
+    await waitForSend();
+    assert.equal(leadSent.length, 1);
+    assert.ok(leadSent[0].includes("Done slot-a"));
+
+    releaseB();
+    const resB = await waitB;
+    assert.ok(resB.includes("Done slot-b"));
+    assert.equal(leadSent.length, 1);
+  });
+
+  it("flushes buffered slot reports when filtered cancelDelegates stops the last active slot", async () => {
+    const repoDir = await initRepo({ "a.txt": "a0\n", "b.txt": "b0\n" });
+    let releaseA!: () => void;
+    let releaseB!: () => void;
+    const gateA = new Promise<void>((r) => {
+      releaseA = r;
+    });
+    const gateB = new Promise<void>((r) => {
+      releaseB = r;
+    });
+    const { engine, paseo, leadSent, waitForSend } = makeHarness(repoDir, async (slot) => {
+      if (slot === "slot-a") await gateA;
+      else await gateB;
+      return { ok: true, text: `Done ${slot}` };
+    });
+
+    await engine.delegate("lead-1", "Task A", paseo, { slot: "slot-a", wait: false });
+    await engine.delegate("lead-1", "Task B", paseo, { slot: "slot-b", wait: false });
+
+    releaseA();
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    assert.equal(leadSent.length, 0);
+
+    await engine.cancelDelegates("lead-1", paseo, "slot-b");
+    await waitForSend();
+    assert.equal(leadSent.length, 1);
+    assert.ok(leadSent[0].includes("Done slot-a"));
+    releaseB();
+  });
+
+  it("returns cancelled status when an in-flight wait: true delegate is cancelled", async () => {
+    const repoDir = await initRepo({ "a.txt": "a0\n" });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const { engine, paseo, waitForWorkerCreated } = makeHarness(repoDir, async () => {
+      await gate;
+      return { ok: true, text: "Unreachable" };
+    });
+
+    const waiting = engine.delegate("lead-1", "Wait task", paseo, { slot: "w1", wait: true });
+    await waitForWorkerCreated();
+    await engine.cancelDelegates("lead-1", paseo, "w1");
+    const reply = await waiting;
+    assert.match(reply, /Cancelled|w1/);
+    release();
   });
 
   it("scopes plannerRunStatus and managePlannerRun strictly to runs owned by the planner", async () => {
@@ -460,6 +557,7 @@ describe("Engine agentic back-and-forth", () => {
       updatedAt: "2026-12-10T10:00:00.000Z",
     });
     await store.save(makeRun("run-mine-1111", "planner-A", "plan_ready"));
+    await store.save(makeRun("run-mine-2222", "planner-A", "plan_ready"));
     await store.save(makeRun("run-other-2222", "planner-B", "plan_ready"));
 
     const ownStatus = await engine.plannerRunStatus("planner-A", "ws-1", paseo);
@@ -467,10 +565,13 @@ describe("Engine agentic back-and-forth", () => {
     assert.ok(!ownStatus.includes("run-other-2222"));
 
     await assert.rejects(engine.plannerRunStatus("planner-A", "ws-1", paseo, "run-other-2222"), /not found/i);
+    await assert.rejects(engine.plannerRunStatus("planner-A", "ws-1", paseo, "run-m"), /not found/i);
+    await assert.rejects(engine.plannerRunStatus("planner-A", "ws-1", paseo, "run-mine-"), /not found/i);
 
-    const cancelled = await engine.managePlannerRun("planner-A", "ws-1", "cancel", paseo);
+    const cancelled = await engine.managePlannerRun("planner-A", "ws-1", "cancel", paseo, "run-mine-1111");
     assert.ok(cancelled.includes("run-mine"));
     assert.equal(store.get("run-mine-1111").status, "cancelled");
+    assert.equal(store.get("run-mine-2222").status, "plan_ready");
     assert.equal(store.get("run-other-2222").status, "plan_ready");
   });
 });

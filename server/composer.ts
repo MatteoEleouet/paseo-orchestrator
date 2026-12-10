@@ -3,7 +3,7 @@ import { errorMessage } from "../shared/format";
 import { jsonCandidates } from "../shared/json";
 import { parsePlan, PlanSchema } from "../shared/plan";
 import { z } from "zod";
-import { askingModeOf, fullAccessMode, isPromptPlanMode, isReadOnlyMode, pickReadOnlyMode, pickWritingMode } from "../shared/provider";
+import { askingModeOf, isPromptPlanMode, isReadOnlyMode, pickReadOnlyMode, pickWritingMode } from "../shared/provider";
 import { forkConversation, switchPattern } from "../shared/run";
 import { COMPOSER_TEAM_KEY, composerTeamOf, CREATED_PATTERN_KEY, modelRef, PATTERN_KEY, PatternSchema, patternOf, SWITCH_KEY, type ComposerTeam } from "../shared/settings";
 import { ADVISOR_KEY, COMPANION_REVIEWER_KEY, SIDEKICK_KEY, SIDEKICKS_KEY, turnOutput, WORKER_KEY, type PaseoApi } from "./agents";
@@ -45,7 +45,7 @@ function advises(metadata: Readonly<Record<string, unknown>> | null | undefined)
 /** Tools that change files, which a planner is refused whatever its mode. */
 const WRITING_TOOL =
   /^(write|edit|multiedit|multi_edit|notebookedit|notebook_edit|str_replace|str_replace_editor|apply_patch|apply_diff|patch|create_file|write_file|edit_file|delete_file)$/i;
-const SUBAGENT_TOOL = /^(invoke_subagent|define_subagent|create_agent|mcp_paseo_create_agent)$/i;
+const SUBAGENT_TOOL = /^(invoke_subagent|define_subagent|create_agent|mcp_paseo_create_agent|spawn_agent|agent|task|swarm)$/i;
 const PLANNER_WRITE_DENIAL = "You are the planner: you do not modify files. Put this change in the plan instead.";
 const PLANNER_SUBAGENT_DENIAL = "You are the planner: do not start subagents yourself. Put the work in propose_plan instead.";
 const LEAD_SUBAGENT_DENIAL = "Do not start native subagents or create_agent directly: use the delegate tool so work runs on the configured sidekick model.";
@@ -257,18 +257,13 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     }
     const modes = (await paseo.providers.listModes(request.config.provider).catch(() => ({ modes: [] }))).modes ?? [];
     const currentMode = request.config.modeId ? modes.find((entry) => entry.id === request.config.modeId) : undefined;
-    let modeId = request.config.modeId;
-    if (currentMode && isPromptPlanMode(request.config.provider, currentMode)) {
-      const previous = team.previousMode ? modes.find((entry) => entry.id === team.previousMode) : undefined;
-      modeId =
-        (previous && !isReadOnlyMode(previous) ? previous.id : undefined) ??
-        fullAccessMode(modes) ??
-        askingModeOf(modes) ??
-        (await inLocale(team.locale, () => readOnlyModeOf(paseo, request.config.provider)));
-    } else if (!modeId) {
-      modeId =
-        pickReadOnlyMode(modes, request.config.provider) ??
-        (await inLocale(team.locale, () => readOnlyModeOf(paseo, request.config.provider)));
+    const realReadOnly = pickReadOnlyMode(modes, request.config.provider);
+    let modeId = realReadOnly;
+    if (!modeId) {
+      const safeFallback = askingModeOf(modes) ?? (await inLocale(team.locale, () => readOnlyModeOf(paseo, request.config.provider)));
+      modeId = !currentMode || isPromptPlanMode(request.config.provider, currentMode) || isReadOnlyMode(currentMode)
+        ? safeFallback
+        : (safeFallback ?? request.config.modeId);
     }
     const instructions = await instructionsForPattern(team, "delegate", {
       provider: request.config.provider,
@@ -282,7 +277,6 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
   // some providers do through Paseo's tools, would work outside the plan and its review: it is stopped.
   // A lead or an executor that ends takes its sidekick(s), advisor, and companion reviewer with it.
   const stopHelpers = async ({ agent }: { agent: { id: string; metadata: Readonly<Record<string, unknown>> } }, { paseo }: { paseo: PaseoApi }) => {
-    await engine.cancelDelegates(agent.id, paseo).catch(() => undefined);
     const ids = new Set<string>();
     for (const key of [SIDEKICK_KEY, ADVISOR_KEY, COMPANION_REVIEWER_KEY]) {
       const helper = agent.metadata[key] as { id?: unknown } | undefined;
@@ -294,6 +288,8 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
         if (typeof entry?.id === "string") ids.add(entry.id);
       }
     }
+    if (!engine.hasSidekickState(agent.id) && ids.size === 0) return;
+    if (engine.hasSidekickState(agent.id)) await engine.cancelDelegates(agent.id, paseo).catch(() => undefined);
     for (const id of ids) {
       await paseo.agents
         .ref(id)
@@ -332,7 +328,7 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     const detail = (request as { detail?: { type?: unknown } }).detail?.type;
     const name = request.name.split(/[.:/]|__/).at(-1) ?? "";
     let denial: string | null = null;
-    if (SUBAGENT_TOOL.test(name)) {
+    if (detail === "sub_agent" || SUBAGENT_TOOL.test(name)) {
       denial = pattern === "delegate" ? PLANNER_SUBAGENT_DENIAL : LEAD_SUBAGENT_DENIAL;
     } else if (pattern === "delegate" && (detail === "edit" || detail === "write" || WRITING_TOOL.test(name))) {
       denial = PLANNER_WRITE_DENIAL;

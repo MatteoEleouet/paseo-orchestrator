@@ -88,7 +88,6 @@ export const en = {
     compactOption: "{{role}} · {{model}}",
     pickPlannerFirst: "Pick the model that will plan first.",
     noReadOnlyMode: "{{provider}} has no read-only mode: pick another model to plan.",
-    readOnlyNotApplied: "The planner could not be switched to read-only: {{error}}",
     modeNotRestored: "The previous mode could not be restored: {{error}}",
   },
   workflow: {
@@ -356,7 +355,6 @@ export const en = {
     fallbacks: "Fallback models (on quota limit)",
     fallbacksInfo: "Tried in order when a role's primary model hits a provider quota or rate limit.",
     fallbacksEmpty: "No fallback configured for this role.",
-    addFallback: "Add a fallback model…",
     pattern: "Default way of working",
     patternDelegate: "Plan and delegate (recommended)",
     patternAdvisor: "Executor + advisor",
@@ -395,7 +393,7 @@ export const en = {
   },
   profileForm: {
     title: "Add a profile",
-    info: 'Leave the modes on "Automatic": it takes the plan mode for the planner and the reviewer, and a reviewed auto mode for the implementer.',
+    info: 'Leave the modes on "Automatic": the planner uses read-only (or asking mode when none exists), and unattended workers (implementer and task reviewer) use auto-approve / full access.',
     provider: "Provider",
     model: "Model",
     thinking: "Reasoning",
@@ -512,7 +510,6 @@ export const fr: Strings<typeof en> = {
     compactOption: "{{role}} · {{model}}",
     pickPlannerFirst: "Choisis d'abord le modèle qui planifiera.",
     noReadOnlyMode: "{{provider}} n'a pas de mode lecture seule : choisis un autre modèle pour planifier.",
-    readOnlyNotApplied: "Le planificateur n'a pas pu passer en lecture seule : {{error}}",
     modeNotRestored: "Le mode précédent n'a pas pu être rétabli : {{error}}",
   },
   workflow: {
@@ -781,7 +778,6 @@ export const fr: Strings<typeof en> = {
     fallbacks: "Modèles de secours (si quota atteint)",
     fallbacksInfo: "Essayés dans l'ordre quand le modèle principal d'un rôle atteint une limite de quota ou de débit.",
     fallbacksEmpty: "Aucun secours configuré pour ce rôle.",
-    addFallback: "Ajouter un modèle de secours…",
     pattern: "Façon de travailler par défaut",
     patternDelegate: "Planifier et déléguer (recommandé)",
     patternAdvisor: "Exécutant + conseiller",
@@ -820,7 +816,7 @@ export const fr: Strings<typeof en> = {
   },
   profileForm: {
     title: "Ajouter un profil",
-    info: "Laisse les modes sur « Automatique » : il prend le mode plan pour le planificateur et le relecteur, et un mode auto relu pour l'implémenteur.",
+    info: "Laisse les modes sur « Automatique » : le planificateur utilise le mode lecture seule (ou demande si absent), et les agents autonomes (implémenteur et relecteur) utilisent l'approbation automatique / accès complet.",
     provider: "Fournisseur",
     model: "Modèle",
     thinking: "Réflexion",

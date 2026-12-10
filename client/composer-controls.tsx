@@ -21,7 +21,6 @@ import {
   isPromptPlanMode,
   isReadOnlyMode,
   modeForNewModel,
-  pickMode,
   pickReadOnlyMode,
   pickWritingMode,
   modeLabel,
@@ -114,6 +113,7 @@ export function OrchestrateToggle() {
   const team = composerTeamOf(composer.agent.metadata);
   const provider = composer.agent.provider;
   const readOnlyMode = useReadOnlyModes(provider ? [provider] : []).get(provider ?? "");
+  const appliedModeRef = useRef<string | null>(null);
   const enabled = team !== null;
   // A chef or an executor writes code: only a planner is held to read-only. A draft that picks no way of working
   // takes the settings'.
@@ -131,8 +131,10 @@ export function OrchestrateToggle() {
       onValueChange={async ({ value }) => {
         if (!value) {
           await saveTeam(composer, null, locale);
-          // Only a read-only mode orchestration set is undone; a mode picked since stays.
-          if (!team?.previousMode || !plans || !readOnlyMode || composer.agent.mode !== readOnlyMode) return;
+          const applied = appliedModeRef.current ?? readOnlyMode;
+          appliedModeRef.current = null;
+          // Only a mode orchestration applied is undone; a mode picked manually since stays.
+          if (!team?.previousMode || !plans || !applied || composer.agent.mode !== applied) return;
           await composer
             .setMode(team.previousMode)
             .catch((error: unknown) => toast.error(t("team.modeNotRestored", { error: errorMessage(error) })));
@@ -146,13 +148,14 @@ export function OrchestrateToggle() {
         const asking = planning ? askingModeOf(modes) : null;
         if (planning && !realReadOnly && !asking) throw new Error(t("team.noReadOnlyMode", { provider }));
         const currentMode = modes.find((entry) => entry.id === composer.agent.mode);
-        // Only switch to a real read-only mode; for prompt-macro `/plan` providers (Antigravity), leave the user's
-        // mode untouched unless they are on `/plan` itself, in which case move to auto-approve/full-access (else asking).
+        // Never put a delegate planner into Antigravity `/plan` or dangerous/full-access mode in the user's checkout;
+        // if the provider has no real read-only mode, switch off `/plan` or dangerous modes into `asking`.
         const nextMode = realReadOnly
           ? realReadOnly
-          : planning && currentMode && isPromptPlanMode(provider, currentMode)
-            ? (fullAccessMode(modes) ?? asking)
+          : planning && currentMode && (isPromptPlanMode(provider, currentMode) || isDangerousMode(currentMode))
+            ? asking
             : null;
+        appliedModeRef.current = nextMode ?? null;
         // Both roles start on the default team, which a repository's team file can set.
         await saveTeam(
           composer,
@@ -254,13 +257,12 @@ function ComposerWorkflowEditor({
   // A running conversation keeps the pattern it was created with; a draft takes the one picked here.
   const running = composer.context === "agent";
   const pattern = running ? patternOf(composer.agent.metadata) : { ...defaults, ...team.workflow }.pattern;
-  const advising = pattern !== "delegate";
   // The advisor pattern's executor writes code, so any provider can be it; a planner needs a read-only mode.
   // A model of another provider for a started conversation: a new conversation with it, once asked.
   const [forkTo, setForkTo] = useState<OtherProviderModel | null>(null);
   const [forking, setForking] = useState(false);
   const forkRpc = useRpc(forkConversation);
-  const planner = usePlannerRow(composer, profiles, catalog, t, advising ? "write" : "read", setForkTo);
+  const planner = usePlannerRow(composer, paseo, profiles, catalog, t, pattern, setForkTo);
   const confirmFork = async (target: OtherProviderModel) => {
     if (forking) return;
     setForking(true);
@@ -377,11 +379,20 @@ function ComposerWorkflowEditor({
       }
     />
   );
+  const primaryRefForFallback = (role: Role): string | undefined => {
+    if (role === "implementer") {
+      if (pattern === "lead") return (team.sidekick?.profile || defaultImplRef || ownerRef || undefined);
+      return team.implementer?.profile || defaultImplRef || ownerRef || undefined;
+    }
+    if (role === "reviewer") return team.reviewer?.profile || defaultRevRef || ownerRef || undefined;
+    return team.advisor?.profile || undefined;
+  };
   const fallbacksField = (role: Role) => (
     <FallbackEditor
       theme={theme}
       label={t("workflow.fallbacks")}
       hint={t("workflow.fallbacksHint")}
+      excludeRef={primaryRefForFallback(role)}
       value={workflow.fallbacks[role]}
       catalog={catalog}
       isDefault={team.workflow.fallbacks?.[role] === undefined}
@@ -449,7 +460,8 @@ function ComposerWorkflowEditor({
       await change((current) => applyPreset(current, preset));
       // A chef or an executor writes: a planner's read-only mode gives way to the mode it had, or a writing one.
       // A planner's read-only mode is set by the toggle once the conversation plans.
-      if (target !== "delegate") await writingMode(paseo, composer, latest.current.previousMode);
+      if (target === "delegate") await planningMode(paseo, composer);
+      else await writingMode(paseo, composer, latest.current.previousMode);
     } catch (error) {
       toast.error(errorMessage(error));
     } finally {
@@ -484,8 +496,9 @@ function ComposerWorkflowEditor({
           if (thinking && click === clicks.current) await composer.setThinking(thinking);
         }
         // The mode, from the provider now picked: a chef or an executor writes; a planner's is set by the toggle.
-        if (click === clicks.current && target !== "delegate") {
-          await writingMode(paseo, composer, latest.current.previousMode, picked?.provider);
+        if (click === clicks.current) {
+          if (target === "delegate") await planningMode(paseo, composer, picked?.provider);
+          else await writingMode(paseo, composer, latest.current.previousMode, picked?.provider);
         }
       })
       .catch((error: unknown) => toast.error(errorMessage(error)));
@@ -827,9 +840,35 @@ async function writingMode(
   provider = composer.agent.provider,
 ): Promise<void> {
   if (!provider) return;
+  const providerChanged = provider !== composer.agent.provider;
   const modes = (await paseo.providers.listModes(provider)).modes ?? [];
-  const mode = pickWritingMode(modes, composer.agent.mode, previous);
-  if (mode && mode !== composer.agent.mode) await composer.setMode(mode);
+  const mode = pickWritingMode(modes, providerChanged ? null : composer.agent.mode, providerChanged ? null : previous);
+  if (mode && (providerChanged || mode !== composer.agent.mode)) await composer.setMode(mode);
+}
+
+/**
+ * A planner's mode when using `delegate`: real read-only when available, else asking mode (never Antigravity `/plan`
+ * macro or writing/dangerous modes in the user's checkout).
+ */
+async function planningMode(
+  paseo: ReturnType<typeof usePaseo>,
+  composer: PluginComposer,
+  provider = composer.agent.provider,
+): Promise<void> {
+  if (!provider) return;
+  const providerChanged = provider !== composer.agent.provider;
+  const modes = (await paseo.providers.listModes(provider)).modes ?? [];
+  const readOnly = pickReadOnlyMode(modes, provider);
+  if (readOnly) {
+    if (providerChanged || readOnly !== composer.agent.mode) await composer.setMode(readOnly);
+    return;
+  }
+  const currentMode = !providerChanged ? modes.find((entry) => entry.id === composer.agent.mode) : undefined;
+  const asking = askingModeOf(modes);
+  if (!asking) return;
+  if (providerChanged || !currentMode || isPromptPlanMode(provider, currentMode) || !isReadOnlyMode(currentMode)) {
+    if (providerChanged || asking !== composer.agent.mode) await composer.setMode(asking);
+  }
 }
 
 /** The planner a workflow can set: a draft's; a running agent keeps its model, so none. */
@@ -848,10 +887,11 @@ interface OtherProviderModel {
 /** The planner is the composer's own model: its row drives the composer's pickers. */
 function usePlannerRow(
   composer: PluginComposer,
+  paseo: ReturnType<typeof usePaseo>,
   profiles: Profile[],
   catalog: ModelCatalog,
   t: Translate,
-  access: "read" | "write" = "read",
+  pattern: "delegate" | "advisor" | "lead",
   onOtherProvider?: (model: OtherProviderModel) => void,
 ): TeamRow {
   const { provider, model, thinking } = composer.agent;
@@ -878,9 +918,14 @@ function usePlannerRow(
         onOtherProvider?.({ provider: picked.provider, model: picked.model, thinking: picked.thinking ?? null, label: option.label });
         return;
       }
-      if (picked.provider !== provider) await composer.setProvider(picked.provider);
+      const providerChanged = picked.provider !== provider;
+      if (providerChanged) await composer.setProvider(picked.provider);
       await composer.setModel(picked.model);
       if (picked.thinking) await composer.setThinking(picked.thinking);
+      if (providerChanged) {
+        if (pattern === "delegate") await planningMode(paseo, composer, picked.provider);
+        else await writingMode(paseo, composer, null, picked.provider);
+      }
     },
     levels,
     level: thinking,
