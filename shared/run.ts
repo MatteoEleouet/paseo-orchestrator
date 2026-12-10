@@ -2,7 +2,16 @@ import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 import { LocaleSchema } from "./locale";
 import { PlanSchema } from "./plan";
-import { PatternSchema, PerRoleSchema, ProfileSchema, RoleChoiceSchema, RoleProfileSchema, WorkflowSchema, type Profile } from "./settings";
+import {
+  PatternSchema,
+  PerRoleSchema,
+  ProfileSchema,
+  RoleChoiceSchema,
+  RoleFallbacksSchema,
+  RoleProfileSchema,
+  WorkflowSchema,
+  type Profile,
+} from "./settings";
 import { RunUsageSchema } from "./usage";
 import { FindingSchema, VerdictSchema } from "./verdict";
 
@@ -71,6 +80,7 @@ const StoredWorkflowSchema = WorkflowSchema.extend({
   escalate: z.boolean().default(false),
   reviewBy: z.enum(["reviewer", "planner"]).default("reviewer"),
   instructions: WorkflowSchema.shape.instructions.default({}),
+  fallbacks: RoleFallbacksSchema.prefault({}),
   review: z.boolean().default(true),
   planReview: z.boolean().default(false),
   finalReview: z.boolean().default(false),

@@ -94,10 +94,28 @@ export async function stagedChanges(dir: string, base = "HEAD"): Promise<{ stat:
  * The stat and diff between two trees already written, such as the one a reviewer judged and the one it is
  * shown now. Nothing is staged: the second tree is exactly what will be committed.
  */
-export async function treeChanges(dir: string, from: string, to: string): Promise<{ stat: string; diff: string }> {
+function safeLiteralPath(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes("\0") || trimmed.startsWith(":") || /^[\\/]|^[a-zA-Z]:/.test(trimmed)) return null;
+  if (trimmed.split(/[\\/]/).includes("..")) return null;
+  return `:(literal)${trimmed}`;
+}
+
+export async function treeChanges(
+  dir: string,
+  from: string,
+  to: string,
+  paths?: readonly string[],
+): Promise<{ stat: string; diff: string }> {
+  let literalPaths: string[] = [];
+  if (paths && paths.length > 0) {
+    literalPaths = paths.map(safeLiteralPath).filter((p): p is string => p !== null);
+    if (literalPaths.length === 0) return { stat: "", diff: "" };
+  }
+  const pathArgs = literalPaths.length > 0 ? ["--", ...literalPaths] : [];
   const [stat, diff] = await Promise.all([
-    git(dir, ["diff", "--stat", ...PLAIN_DIFF, from, to]),
-    readableDiff(dir, [from, to]),
+    git(dir, ["diff", "--stat", ...PLAIN_DIFF, from, to, ...pathArgs]),
+    readableDiff(dir, [from, to], literalPaths),
   ]);
   return { stat, diff };
 }
@@ -106,8 +124,9 @@ export async function treeChanges(dir: string, from: string, to: string): Promis
  * The diff a reviewer reads. A real binary file shows as one line; a text file that git only calls binary, because
  * `.gitattributes` marks it `-diff` or `binary`, shows its lines, so nothing merges unseen.
  */
-async function readableDiff(dir: string, range: string[]): Promise<string> {
-  const numstat = await git(dir, ["diff", "--numstat", "-z", "--no-renames", ...PLAIN_DIFF, ...range]);
+async function readableDiff(dir: string, range: string[], paths: readonly string[] = []): Promise<string> {
+  const pathArgs = paths.length > 0 ? ["--", ...paths] : [];
+  const numstat = await git(dir, ["diff", "--numstat", "-z", "--no-renames", ...PLAIN_DIFF, ...range, ...pathArgs]);
   const binary = numstat
     .split("\0")
     .filter((entry) => entry.startsWith("-\t-\t"))
@@ -118,9 +137,9 @@ async function readableDiff(dir: string, range: string[]): Promise<string> {
     const text = await git(dir, ["diff", "--text", "--no-renames", ...PLAIN_DIFF, ...range, "--", `:(literal)${path}`]).catch(() => "\0");
     if (!text.includes("\0")) shown.push(path);
   }
-  if (shown.length === 0) return git(dir, ["diff", ...PLAIN_DIFF, ...range]);
+  if (shown.length === 0) return git(dir, ["diff", ...PLAIN_DIFF, ...range, ...pathArgs]);
   const excluded = shown.map((path) => `:(exclude,literal)${path}`);
-  const rest = await git(dir, ["diff", ...PLAIN_DIFF, ...range, "--", ".", ...excluded]);
+  const rest = await git(dir, ["diff", ...PLAIN_DIFF, ...range, "--", ...(paths.length > 0 ? paths : ["."]), ...excluded]);
   const texts = await git(dir, ["diff", "--text", "--no-renames", ...PLAIN_DIFF, ...range, "--", ...shown.map((path) => `:(literal)${path}`)]);
   return [rest, texts].filter(Boolean).join("\n");
 }

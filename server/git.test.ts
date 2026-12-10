@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -309,6 +309,37 @@ describe("treeChanges", () => {
     assert.doesNotMatch(diff, /app\.txt|late\.txt/);
     assert.match(stat, /2 files changed/);
     assert.equal((await treeChanges(dir, now.tree, now.tree)).diff, "");
+  });
+
+  it("scopes stat and diff to requested paths when paths are provided", async () => {
+    const { dir, shown } = await taskUnderReview();
+    await writeFile(join(dir, "feature.txt"), "fixed\n");
+    await writeFile(join(dir, "other.txt"), "unrelated change\n");
+    await stagedChanges(dir);
+    const now = await reviewedState(dir);
+
+    const scoped = await treeChanges(dir, shown.tree, now.tree, ["feature.txt"]);
+    assert.match(scoped.stat, /1 file changed/);
+    assert.match(scoped.diff, /\+\+\+ b\/feature\.txt/);
+    assert.doesNotMatch(scoped.diff, /other\.txt/);
+  });
+
+  it("handles literal bracket pathspecs and never widens when all paths are invalid", async () => {
+    const { dir, shown } = await taskUnderReview();
+    await mkdir(join(dir, "app", "[id]"), { recursive: true });
+    await writeFile(join(dir, "app", "[id]", "page.ts"), "export default 1;\n");
+    await writeFile(join(dir, "unrelated.txt"), "noise\n");
+    await stagedChanges(dir);
+    const now = await reviewedState(dir);
+
+    const literal = await treeChanges(dir, shown.tree, now.tree, ["app/[id]/page.ts"]);
+    assert.match(literal.stat, /1 file changed/);
+    assert.match(literal.diff, /\+\+\+ b\/app\/\[id\]\/page\.ts/);
+    assert.doesNotMatch(literal.diff, /unrelated\.txt/);
+
+    const rejected = await treeChanges(dir, shown.tree, now.tree, ["../escape", ":(top)"]);
+    assert.equal(rejected.stat, "");
+    assert.equal(rejected.diff, "");
   });
 });
 

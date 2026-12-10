@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+import type { PluginSettings } from "@getpaseo/plugin/server";
 import { formatIssues, stripAccents } from "../shared/format";
 import { localeOf } from "../shared/locale";
-import { LEGACY_PROFILES } from "../shared/settings";
+import { LEGACY_PROFILES, orchestratorSettings } from "../shared/settings";
 import type { Run, TaskState } from "../shared/run";
+import type { PaseoApi } from "./agents";
+import { Engine } from "./engine";
+import { commonDir } from "./git";
 import { KeyedQueue } from "./queue";
 import { RunStore } from "./store";
 
@@ -165,5 +170,408 @@ describe("RunStore history", () => {
     await writeFile(join(blocked, "orchestrator", "runs", "r1.json"), JSON.stringify(run("r1", "done", [], blocked)));
     await store.load(blocked);
     assert.equal(store.get("r1").status, "done");
+  });
+});
+
+describe("Engine agentic back-and-forth", () => {
+  const dirs: string[] = [];
+  after(() => Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true }))));
+
+  const gitExec = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd, stdio: "pipe", encoding: "utf8" }).trim();
+
+  async function initRepo(initialFiles: Record<string, string>): Promise<string> {
+    const dir = await mkdtemp(join(tmpdir(), "orchestrator-engine-"));
+    dirs.push(dir);
+    gitExec(dir, "init", "--initial-branch=main");
+    gitExec(dir, "config", "user.name", "Test");
+    gitExec(dir, "config", "user.email", "test@example.com");
+    for (const [name, content] of Object.entries(initialFiles)) await writeFile(join(dir, name), content);
+    gitExec(dir, "add", "-A");
+    gitExec(dir, "commit", "-m", "initial");
+    return dir;
+  }
+
+  function makeHarness(
+    repoDir: string,
+    behavior: (slot: string | undefined, seq: number) => Promise<{ ok: boolean; text: string }>,
+  ) {
+    const store = new RunStore();
+    const settings = {
+      read: async () => ({
+        status: "ready" as const,
+        values: orchestratorSettings.schema.parse({
+          roles: {
+            planner: "antigravity/gemini-4-neon",
+            implementer: "mistral-vibe/deepseek-v4-1-flash-1017",
+            reviewer: "mistral-vibe/deepseek-v4-1-flash-1017",
+          },
+        }),
+      }),
+    } as unknown as PluginSettings<typeof orchestratorSettings.schema>;
+
+    const leadSent: string[] = [];
+    const onLeadSend: Array<() => void> = [];
+    const onWorkerCreated: Array<() => void> = [];
+    const archivedIds: string[] = [];
+    let leadMetadata: Record<string, unknown> = {
+      "orchestrator.team": {
+        locale: "en",
+        workflow: { pattern: "lead", parallel: 3, companionReview: false },
+      },
+    };
+    const leadState = {
+      id: "lead-1",
+      workspaceId: "ws-1",
+      cwd: repoDir,
+      provider: "antigravity",
+      model: "gemini-4-neon",
+      archivedAt: null as string | null,
+      get metadata() {
+        return leadMetadata;
+      },
+    };
+
+    let workerCounter = 0;
+    const agents = new Map<string, ReturnType<typeof makeAgentHandle>>();
+
+    function makeAgentHandle(id: string, isLead: boolean, finishPromise?: Promise<{ status: "idle"; lastMessage: string }>) {
+      const state = isLead
+        ? leadState
+        : {
+            id,
+            workspaceId: "ws-1",
+            cwd: repoDir,
+            provider: "mistral-vibe",
+            model: "deepseek-v4-1-flash-1017",
+            archivedAt: null as string | null,
+            metadata: {},
+          };
+      return {
+        id,
+        lastUsage: null,
+        pendingPermissions: [],
+        refresh: async () => undefined,
+        current: () => state,
+        waitForFinish: () => finishPromise ?? Promise.resolve({ status: "idle" as const, lastMessage: "OK" }),
+        run: async () => ({ status: "idle" as const, lastMessage: "OK" }),
+        send: async (text: string) => {
+          if (isLead) {
+            leadSent.push(text);
+            while (onLeadSend.length > 0) onLeadSend.shift()?.();
+          }
+        },
+        setMetadata: async (patch: Record<string, unknown>) => {
+          if (isLead) leadMetadata = { ...leadMetadata, ...patch };
+        },
+        archive: async () => {
+          state.archivedAt = new Date().toISOString();
+          archivedIds.push(id);
+        },
+        timeline: {
+          refetch: async () => ({ entries: [] }),
+          append: async () => undefined,
+        },
+      };
+    }
+
+    agents.set("lead-1", makeAgentHandle("lead-1", true));
+
+    const paseo = {
+      providers: {
+        listAvailable: async () => ({
+          providers: [
+            { provider: "antigravity", available: true, reason: null },
+            { provider: "mistral-vibe", available: true, reason: null },
+          ],
+        }),
+        listModels: async (provider: string) => ({
+          models:
+            provider === "mistral-vibe"
+              ? [{ id: "deepseek-v4-1-flash-1017", label: "DeepSeek V4.1" }]
+              : [{ id: "gemini-4-neon", label: "Gemini 4 Neon" }],
+        }),
+        listModes: async () => ({ modes: [{ id: "auto-approve", label: "Auto Approve" }] }),
+      },
+      workspaces: {
+        ref: (wsId: string) => ({
+          id: wsId,
+          refresh: async () => ({ id: wsId, workspaceDirectory: repoDir }),
+          agents: {
+            create: async (req: { labels?: Record<string, string> }) => {
+              workerCounter += 1;
+              const id = `worker-${workerCounter}`;
+              const slot = req.labels?.["orchestrator.slot"];
+              const turnPromise = behavior(slot, workerCounter).then((res) => ({
+                status: "idle" as const,
+                lastMessage: res.text,
+              }));
+              const handle = makeAgentHandle(id, false, turnPromise);
+              agents.set(id, handle);
+              while (onWorkerCreated.length > 0) onWorkerCreated.shift()?.();
+              return handle;
+            },
+          },
+        }),
+      },
+      agents: {
+        ref: (id: string) => agents.get(id) ?? makeAgentHandle(id, false),
+      },
+    } as unknown as PaseoApi;
+
+    return {
+      engine: new Engine(settings, store),
+      store,
+      paseo,
+      leadSent,
+      archivedIds,
+      waitForWorkerCreated: () =>
+        workerCounter > 0
+          ? Promise.resolve()
+          : new Promise<void>((resolve, reject) => {
+              const timer = setTimeout(() => reject(new Error("Timed out waiting for worker creation")), 5000);
+              onWorkerCreated.push(() => {
+                clearTimeout(timer);
+                resolve();
+              });
+            }),
+      waitForSend: () =>
+        leadSent.length > 0
+          ? Promise.resolve()
+          : new Promise<void>((resolve, reject) => {
+              const timer = setTimeout(() => reject(new Error("Timed out waiting for lead.send")), 5000);
+              onLeadSend.push(() => {
+                clearTimeout(timer);
+                resolve();
+              });
+            }),
+    };
+  }
+
+  it("delegate with wait: true returns enriched report + inline git diff directly without duplicate lead.send", async () => {
+    const repoDir = await initRepo({ "a.txt": "before\n" });
+    const { engine, paseo, leadSent } = makeHarness(repoDir, async () => {
+      await writeFile(join(repoDir, "a.txt"), "after\n");
+      return { ok: true, text: "Updated a.txt" };
+    });
+
+    const result = await engine.delegate("lead-1", "Update a.txt", paseo, { wait: true });
+    assert.ok(result.includes("Updated a.txt"));
+    assert.ok(result.includes("+after"));
+    assert.ok(result.includes("Review the diff above before going on."));
+    assert.equal(leadSent.length, 0);
+  });
+
+  it("waitDelegates consolidates parallel slot results with scoped diffs in one return and zero lead.send", async () => {
+    const repoDir = await initRepo({ "a.txt": "a0\n", "b.txt": "b0\n" });
+    const { engine, paseo, leadSent } = makeHarness(repoDir, async (slot) => {
+      await new Promise((resolve) => setTimeout(resolve, slot === "slot-a" ? 30 : 10));
+      if (slot === "slot-a") await writeFile(join(repoDir, "a.txt"), "a1\n");
+      if (slot === "slot-b") await writeFile(join(repoDir, "b.txt"), "b1\n");
+      return { ok: true, text: `Finished ${slot}` };
+    });
+
+    const launchA = await engine.delegate("lead-1", "Edit a", paseo, { slot: "slot-a", wait: false, files: ["a.txt"] });
+    const launchB = await engine.delegate("lead-1", "Edit b", paseo, { slot: "slot-b", wait: false, files: ["b.txt"] });
+    assert.ok(launchA.includes("slot-a") && launchB.includes("slot-b"));
+
+    const consolidated = await engine.waitDelegates("lead-1", paseo);
+    assert.ok(consolidated.includes("Consolidated report for 2 sidekick tasks:"));
+    assert.ok(consolidated.includes("Checkout changes (scoped to: a.txt):"));
+    assert.ok(consolidated.includes("Checkout changes (scoped to: b.txt):"));
+    assert.ok(consolidated.includes("+a1") && consolidated.includes("+b1"));
+    assert.equal(leadSent.length, 0);
+  });
+
+  it("coalesces parallel async sidekick finishes into one single lead.send wake-up", async () => {
+    const repoDir = await initRepo({ "a.txt": "a0\n", "b.txt": "b0\n" });
+    let releaseA!: () => void;
+    let releaseB!: () => void;
+    const gateA = new Promise<void>((r) => {
+      releaseA = r;
+    });
+    const gateB = new Promise<void>((r) => {
+      releaseB = r;
+    });
+    const { engine, paseo, leadSent, waitForSend } = makeHarness(repoDir, async (slot) => {
+      if (slot === "slot-a") {
+        await gateA;
+        await writeFile(join(repoDir, "a.txt"), "a2\n");
+      } else {
+        await gateB;
+        await writeFile(join(repoDir, "b.txt"), "b2\n");
+      }
+      return { ok: true, text: `Done ${slot}` };
+    });
+
+    await engine.delegate("lead-1", "Task A", paseo, { slot: "slot-a" });
+    await engine.delegate("lead-1", "Task B", paseo, { slot: "slot-b" });
+
+    releaseA();
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    // Slot B is still running, so slot A stays buffered without waking the lead yet.
+    assert.equal(leadSent.length, 0);
+
+    releaseB();
+    await waitForSend();
+    assert.equal(leadSent.length, 1);
+    assert.ok(leadSent[0].includes("Consolidated report for 2 sidekick tasks:"));
+    assert.ok(leadSent[0].includes("Done slot-a") && leadSent[0].includes("Done slot-b"));
+  });
+
+  it("cancelDelegates aborts active slot, archives agent, and suppresses completion messages", async () => {
+    const repoDir = await initRepo({ "a.txt": "a0\n" });
+    let release!: () => void;
+    const stuck = new Promise<void>((r) => {
+      release = r;
+    });
+    const { engine, paseo, leadSent, archivedIds, waitForWorkerCreated } = makeHarness(repoDir, async () => {
+      await stuck;
+      return { ok: true, text: "Late answer" };
+    });
+
+    await engine.delegate("lead-1", "Slow task", paseo, { slot: "slow" });
+    await waitForWorkerCreated();
+    const cancelledMsg = await engine.cancelDelegates("lead-1", paseo, "slow");
+    assert.ok(cancelledMsg.includes("slow"));
+    assert.equal(archivedIds.length, 1);
+
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(leadSent.length, 0);
+  });
+
+  it("flushes buffered slot reports when filtered waitDelegates or cancelDelegates consumes the last async slot", async () => {
+    const repoDir = await initRepo({ "a.txt": "a0\n", "b.txt": "b0\n" });
+    let releaseA!: () => void;
+    let releaseB!: () => void;
+    const gateA = new Promise<void>((r) => {
+      releaseA = r;
+    });
+    const gateB = new Promise<void>((r) => {
+      releaseB = r;
+    });
+    const { engine, paseo, leadSent, waitForSend } = makeHarness(repoDir, async (slot) => {
+      if (slot === "slot-a") await gateA;
+      else await gateB;
+      return { ok: true, text: `Done ${slot}` };
+    });
+
+    await engine.delegate("lead-1", "Task A", paseo, { slot: "slot-a", wait: false });
+    await engine.delegate("lead-1", "Task B", paseo, { slot: "slot-b", wait: false });
+
+    releaseA();
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    assert.equal(leadSent.length, 0);
+
+    // Filtered wait only consumes slot-b; slot-a's buffered report must flush instead of staying stranded.
+    const waitB = engine.waitDelegates("lead-1", paseo, { slots: ["slot-b"] });
+    await waitForSend();
+    assert.equal(leadSent.length, 1);
+    assert.ok(leadSent[0].includes("Done slot-a"));
+
+    releaseB();
+    const resB = await waitB;
+    assert.ok(resB.includes("Done slot-b"));
+    assert.equal(leadSent.length, 1);
+  });
+
+  it("flushes buffered slot reports when filtered cancelDelegates stops the last active slot", async () => {
+    const repoDir = await initRepo({ "a.txt": "a0\n", "b.txt": "b0\n" });
+    let releaseA!: () => void;
+    let releaseB!: () => void;
+    const gateA = new Promise<void>((r) => {
+      releaseA = r;
+    });
+    const gateB = new Promise<void>((r) => {
+      releaseB = r;
+    });
+    const { engine, paseo, leadSent, waitForSend } = makeHarness(repoDir, async (slot) => {
+      if (slot === "slot-a") await gateA;
+      else await gateB;
+      return { ok: true, text: `Done ${slot}` };
+    });
+
+    await engine.delegate("lead-1", "Task A", paseo, { slot: "slot-a", wait: false });
+    await engine.delegate("lead-1", "Task B", paseo, { slot: "slot-b", wait: false });
+
+    releaseA();
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    assert.equal(leadSent.length, 0);
+
+    await engine.cancelDelegates("lead-1", paseo, "slot-b");
+    await waitForSend();
+    assert.equal(leadSent.length, 1);
+    assert.ok(leadSent[0].includes("Done slot-a"));
+    releaseB();
+  });
+
+  it("returns cancelled status when an in-flight wait: true delegate is cancelled", async () => {
+    const repoDir = await initRepo({ "a.txt": "a0\n" });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const { engine, paseo, waitForWorkerCreated } = makeHarness(repoDir, async () => {
+      await gate;
+      return { ok: true, text: "Unreachable" };
+    });
+
+    const waiting = engine.delegate("lead-1", "Wait task", paseo, { slot: "w1", wait: true });
+    await waitForWorkerCreated();
+    await engine.cancelDelegates("lead-1", paseo, "w1");
+    const reply = await waiting;
+    assert.match(reply, /Cancelled|w1/);
+    release();
+  });
+
+  it("scopes plannerRunStatus and managePlannerRun strictly to runs owned by the planner", async () => {
+    const repoDir = await initRepo({ "a.txt": "a0\n" });
+    const { engine, store, paseo } = makeHarness(repoDir, async () => ({ ok: true, text: "OK" }));
+    const gitDir = await commonDir(repoDir);
+    const makeRun = (id: string, plannerAgentId: string, status: Run["status"]): Run => ({
+      id,
+      workspaceId: "ws-1",
+      repoDir,
+      gitDir,
+      request: `Request ${id}`,
+      planOnly: true,
+      origin: "composer",
+      locale: "en",
+      status,
+      roles: { planner: LEGACY_PROFILES[0], implementer: LEGACY_PROFILES[1], reviewer: LEGACY_PROFILES[1] },
+      plannerAgentId,
+      plan: null,
+      baseRef: "main",
+      integration: null,
+      tasks: [],
+      error: null,
+      notes: [],
+      cleanedAt: null,
+      pullRequestUrl: null,
+      mergedAt: null,
+      planReview: null,
+      finalReview: null,
+      usage: {},
+      createdAt: "2026-12-10T10:00:00.000Z",
+      updatedAt: "2026-12-10T10:00:00.000Z",
+    });
+    await store.save(makeRun("run-mine-1111", "planner-A", "plan_ready"));
+    await store.save(makeRun("run-mine-2222", "planner-A", "plan_ready"));
+    await store.save(makeRun("run-other-2222", "planner-B", "plan_ready"));
+
+    const ownStatus = await engine.plannerRunStatus("planner-A", "ws-1", paseo);
+    assert.ok(ownStatus.includes("run-mine-1111"));
+    assert.ok(!ownStatus.includes("run-other-2222"));
+
+    await assert.rejects(engine.plannerRunStatus("planner-A", "ws-1", paseo, "run-other-2222"), /not found/i);
+    await assert.rejects(engine.plannerRunStatus("planner-A", "ws-1", paseo, "run-m"), /not found/i);
+    await assert.rejects(engine.plannerRunStatus("planner-A", "ws-1", paseo, "run-mine-"), /not found/i);
+
+    const cancelled = await engine.managePlannerRun("planner-A", "ws-1", "cancel", paseo, "run-mine-1111");
+    assert.ok(cancelled.includes("run-mine"));
+    assert.equal(store.get("run-mine-1111").status, "cancelled");
+    assert.equal(store.get("run-mine-2222").status, "plan_ready");
+    assert.equal(store.get("run-other-2222").status, "plan_ready");
   });
 });

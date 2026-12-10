@@ -3,8 +3,10 @@ import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
 import { useState, type ReactNode } from "react";
 import { Modal as NativeModal, Pressable, ScrollView, Switch, Text, View } from "react-native";
 import { DELIVERIES, type Delivery } from "../shared/settings";
+import type { ModelCatalog } from "./catalog";
 import { useText } from "./i18n";
-import { ChoiceChip } from "./kit";
+import { Button, ChoiceChip } from "./kit";
+import { ModelMenu } from "./model-menu";
 import { deliveryLabel } from "./presentation";
 import { RoleControls, SIDE_BY_SIDE_MIN_WIDTH, StepCard, type TeamRow } from "./team-editor";
 
@@ -330,6 +332,91 @@ export function InstructionsField({
           textAlignVertical: "top",
         }}
       />
+    </View>
+  );
+}
+
+/**
+ * Ordered list of fallback models for one role, edited with the searchable ModelMenu and removable chips.
+ */
+export function FallbackEditor({
+  theme,
+  label,
+  hint,
+  compact = false,
+  disabled = false,
+  excludeRef,
+  value,
+  catalog,
+  isDefault = true,
+  onReset,
+  onChange,
+}: {
+  theme: PluginTheme;
+  label: string;
+  hint?: string;
+  compact?: boolean;
+  disabled?: boolean;
+  excludeRef?: string;
+  value: readonly string[];
+  catalog: ModelCatalog;
+  isDefault?: boolean;
+  onReset?: () => void;
+  onChange(next: string[]): void;
+}) {
+  const { t } = useText();
+  const [open, setOpen] = useState(false);
+  const taken = new Set([
+    ...value.map((ref) => catalog.canonicalRef(ref)),
+    ...(excludeRef ? [catalog.canonicalRef(excludeRef)] : []),
+  ]);
+  const options = catalog.options("write").filter((option) => !taken.has(catalog.canonicalRef(option.id)) && !option.disabled);
+  return (
+    <View style={{ gap: 6 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <Text style={{ flex: 1, color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>{label}</Text>
+        <Button
+          theme={theme}
+          tone="secondary"
+          disabled={disabled}
+          label={t(open && !disabled ? "workflow.closeFallback" : "workflow.addFallback")}
+          onPress={() => setOpen((was) => !was)}
+        />
+      </View>
+      {hint ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{hint}</Text> : null}
+      {value.length === 0 ? (
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{t("settings.fallbacksEmpty")}</Text>
+      ) : (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          {value.map((ref, index) => (
+            <ChoiceChip
+              key={`${ref}-${index}`}
+              theme={theme}
+              selected
+              disabled={disabled}
+              label={`${index + 1}. ${catalog.describeRef(ref).label} ×`}
+              onPress={() => onChange(value.filter((_, idx) => idx !== index))}
+            />
+          ))}
+        </View>
+      )}
+      {open && !disabled ? (
+        <ModelMenu
+          options={options}
+          current={null}
+          theme={theme}
+          compact={compact}
+          onSelect={(option) => {
+            setOpen(false);
+            if (!taken.has(catalog.canonicalRef(option.id))) onChange([...value, option.id]);
+          }}
+        />
+      ) : null}
+      {isDefault || !onReset ? null : (
+        <Pressable accessibilityRole="button" disabled={disabled} onPress={onReset} style={{ alignSelf: "flex-start", opacity: disabled ? 0.5 : 1 }}>
+          <Text style={{ color: theme.colors.accent, fontSize: 11, fontWeight: "600" }}>{t("workflow.reset")}</Text>
+        </Pressable>
+      )}
     </View>
   );
 }

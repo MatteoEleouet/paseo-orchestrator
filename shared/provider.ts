@@ -15,6 +15,20 @@ export function isReadOnlyMode(mode: ModeInfo): boolean {
 }
 
 /**
+ * Whether a provider's "plan" mode is a `/plan` prompt macro rather than a real read-only mode.
+ * Paseo's Antigravity provider implements `modeId: "plan"` (no `colorTier: "planning"`) by prepending
+ * `/plan ` to every turn, which conflicts with the orchestrator's `propose_plan` tool.
+ */
+export function isPromptPlanMode(provider: string | null | undefined, mode: ModeInfo): boolean {
+  return provider === "antigravity" && mode.id === "plan" && mode.colorTier !== "planning";
+}
+
+/** Picks a provider's real read-only mode, excluding prompt-injecting `/plan` modes such as Antigravity's. */
+export function pickReadOnlyMode(modes: readonly ModeInfo[], provider?: string | null): string | undefined {
+  return modes.find((mode) => isReadOnlyMode(mode) && !isPromptPlanMode(provider, mode))?.id;
+}
+
+/**
  * A mode that lets the agent act without asking. Providers flag it with the dangerous tier; some, such
  * as Mistral Vibe's "auto-approve", only say it in the name.
  */
@@ -74,12 +88,12 @@ export function askingModeOf(modes: readonly ModeInfo[]): string | undefined {
 }
 
 /**
- * The mode a role runs in when none was picked: read-only for the planner and the reviewer, and for a role
- * that writes, full access, since a run goes on unattended and a mode that stops to ask would stall it. A
- * reviewer whose provider has no read-only mode runs in full access too: its changes are undone before the merge.
+ * The mode a worker role (implementer or task reviewer) runs in when none was picked: full access / auto-approve
+ * with the fewest permission prompts, since runs execute unattended in isolated worktrees and any reviewer edits
+ * are reverted before commit.
  */
-export function defaultModeOf(modes: readonly ModeInfo[], access: Access): string | undefined {
-  return access === "read" ? (pickMode(modes, "read") ?? fullAccessMode(modes)) : fullAccessMode(modes);
+export function defaultModeOf(modes: readonly ModeInfo[], _access: Access): string | undefined {
+  return fullAccessMode(modes);
 }
 
 /** The mode a role keeps when it moves to another model: only full access means the same on every provider. */
@@ -98,4 +112,47 @@ export function findModel<Model extends { id: string; aliases?: readonly string[
   model: string,
 ): Model | undefined {
   return models.find((entry) => entry.id === model || entry.aliases?.includes(model));
+}
+
+/**
+ * Picks a writing mode for an agent or composer: keeps `currentId` when it is not read-only, else restores
+ * `previousId` when it is not read-only, else picks the provider's writing/default mode.
+ */
+export function pickWritingMode(
+  modes: readonly ModeInfo[],
+  currentId: string | null | undefined,
+  previousId: string | null | undefined,
+): string | undefined {
+  const current = currentId ? modes.find((mode) => mode.id === currentId) : undefined;
+  if (current && !isReadOnlyMode(current)) return current.id;
+  const previous = previousId ? modes.find((mode) => mode.id === previousId) : undefined;
+  if (previous && !isReadOnlyMode(previous)) return previous.id;
+  return fullAccessMode(modes) ?? pickMode(modes, "write") ?? currentId ?? undefined;
+}
+
+const QUOTA_OR_RATE_LIMIT_ERROR = new RegExp(
+  [
+    "(?:^|[^a-z0-9])rate[-_ ]?limit(?:s|ed|ing|[-_ ]?(?:error|exceeded|reached))?(?:$|[^a-z0-9])",
+    "(?:^|[^a-z0-9])too[-_ ]?many[-_ ]?requests(?:$|[^a-z0-9])",
+    "(?:^|[^a-z0-9])(?:free[-_ ]?)?usage[-_ ]?limit(?:[-_ ]?(?:error|reached|exceeded))?(?:$|[^a-z0-9])",
+    "freeusagelimiterror",
+    "(?:^|[^a-z0-9])overloaded[-_ ]?error(?:$|[^a-z0-9])",
+    "\\b(?:service|server|model|api)\\s+(?:is\\s+)?overloaded\\b",
+    "(?:^|[^a-z0-9])resource[-_ ]?exhausted(?:$|[^a-z0-9])",
+    "(?:^|[^a-z0-9])insufficient[-_ ]?quota(?:$|[^a-z0-9])",
+    "(?<!\\bdisk[-_ ])\\bquota[-_ ]?(?:exceeded|exhausted|limit|reached|error)(?:$|[^a-z0-9])",
+    "\\b(?:exceeded\\s+(?:your\\s+)?(?:current\\s+)?quota|out\\s+of\\s+quota)\\b",
+    "(?:http|status|code|error|response|returned|got)[^\\n]{0,16}\\b(?:429|529)\\b|^\\s*(?:429|529)\\b",
+    "\\b(?:insufficient|out\\s+of|no)\\s+(?:credits?|balance)\\b",
+    "\\bbilling\\s+(?:limit|error|issue|required|disabled|quota|hard[-_ ]?limit)\\b",
+    "\\b(?:at|over|no)\\s+capacity\\b|\\b(?:server|service|model|api|provider|system)\\s+capacity\\s+(?:limit|exceeded|exhausted)\\b",
+    "\\b(?:quota|credit|budget|token|rate|usage|resource)\\s+exhausted\\b",
+  ].join("|"),
+  "i",
+);
+
+/** Whether a provider error indicates a quota, credit, or rate limit rather than a task/code failure. */
+export function isQuotaOrRateLimitError(message: string | null | undefined): boolean {
+  if (!message) return false;
+  return QUOTA_OR_RATE_LIMIT_ERROR.test(message);
 }

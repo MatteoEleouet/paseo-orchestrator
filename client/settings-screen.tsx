@@ -11,12 +11,13 @@ import {
   workflowOf,
   type Delivery,
   type OrchestratorSettings,
+  type Pattern,
   type Profile,
   type Role,
   type RoleChoice,
 } from "../shared/settings";
 import { useModelCatalog } from "./catalog";
-import { InstructionsField } from "./workflow-editor";
+import { FallbackEditor, InstructionsField } from "./workflow-editor";
 import { useText, type Translate } from "./i18n";
 import { deliveryLabel, workflowSteps } from "./presentation";
 import { ProfileForm } from "./profile-form";
@@ -53,10 +54,14 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
       modes: choice.mode ? { ...modes, [role]: choice.mode } : modes,
     });
   };
-  // A profile a role or a saved workflow uses stays: deleting it would leave them pointing at nothing.
+  // A profile a role, fallback, or saved workflow uses stays: deleting it would leave them pointing at nothing.
   const assigned = new Set([
     ...Object.values(values.roles),
-    ...values.workflows.flatMap((preset) => [preset.planner, preset.implementer, preset.reviewer].flatMap((role) => (role ? [role.profile] : []))),
+    ...Object.values(values.fallbacks).flat(),
+    ...values.workflows.flatMap((preset) => [
+      ...[preset.planner, preset.implementer, preset.reviewer, preset.advisor, preset.sidekick].flatMap((role) => (role ? [role.profile] : [])),
+      ...Object.values(preset.workflow.fallbacks ?? {}).flat(),
+    ]),
   ]);
   const minutes = (count: number) => t("settings.minutes", { count });
 
@@ -69,8 +74,28 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
         <DefaultTeam theme={theme} compact={layout.compact} values={values} onAssign={assign} />
       </SettingsSection>
 
+      <SettingsSection title={t("settings.fallbacks")} info={t("settings.fallbacksInfo")}>
+        <FallbackChains
+          theme={theme}
+          compact={layout.compact}
+          disabled={settings.saving}
+          values={values}
+          onChange={(fallbacks) => save({ ...values, fallbacks })}
+        />
+      </SettingsSection>
+
       <SettingsSection title={t("settings.execution")}>
         <SettingsCard>
+          <SettingsSelect
+            label={t("settings.pattern")}
+            value={values.pattern}
+            options={[
+              { label: t("settings.patternDelegate"), value: "delegate" },
+              { label: t("settings.patternAdvisor"), value: "advisor" },
+              { label: t("settings.patternLead"), value: "lead" },
+            ]}
+            onValueChange={(pattern) => save({ ...values, pattern: pattern as Pattern })}
+          />
           <NumberSelect
             label={t("settings.parallel")}
             value={values.parallel}
@@ -217,6 +242,43 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
         onAdd={(profile) => save({ ...values, profiles: [...values.profiles, profile] })}
       />
     </View>
+  );
+}
+
+/** Ordered fallback chains per role used when the primary model hits a quota or rate limit. */
+function FallbackChains({
+  theme,
+  compact,
+  disabled,
+  values,
+  onChange,
+}: {
+  theme: PluginTheme;
+  compact: boolean;
+  disabled: boolean;
+  values: OrchestratorSettings;
+  onChange(fallbacks: OrchestratorSettings["fallbacks"]): void;
+}) {
+  const { t } = useText();
+  const catalog = useModelCatalog(values.profiles);
+  return (
+    <SettingsCard>
+      <View style={{ gap: 14, padding: 12 }}>
+        {(["implementer", "reviewer", "planner"] as const).map((role) => (
+          <FallbackEditor
+            key={role}
+            theme={theme}
+            compact={compact}
+            disabled={disabled}
+            excludeRef={values.roles[role] || undefined}
+            label={t(`role.${role}`)}
+            value={values.fallbacks[role]}
+            catalog={catalog}
+            onChange={(next) => onChange({ ...values.fallbacks, [role]: next })}
+          />
+        ))}
+      </View>
+    </SettingsCard>
   );
 }
 

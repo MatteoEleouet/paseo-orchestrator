@@ -9,7 +9,7 @@ export type AgentHandle = Awaited<ReturnType<PaseoApi["agents"]["create"]>>;
 export type WorkspaceHandle = Awaited<ReturnType<PaseoApi["workspaces"]["create"]>>;
 type TurnResult = Awaited<ReturnType<AgentHandle["waitForFinish"]>>;
 
-export type TurnOutcome = { ok: true; text: string } | { ok: false; error: Message };
+export type TurnOutcome = { ok: true; text: string } | { ok: false; error: Message; rawError?: string };
 
 const PERMISSION_POLL_MS = 3_000;
 
@@ -22,6 +22,8 @@ export const WORKER_KEY = "orchestrator.worker";
 export const ADVISOR_KEY = "orchestrator.advisor";
 /** Set on a lead of the lead pattern: its sidekick, continued from one brief to the next. */
 export const SIDEKICK_KEY = "orchestrator.sidekick";
+/** Set on a lead of the lead pattern: map of slot name to its sidekick `{ id, choice }` for parallel briefs. */
+export const SIDEKICKS_KEY = "orchestrator.sidekicks";
 /** Set on a lead or an executor whose work is reviewed: its reviewer, continued from one review to the next. */
 export const COMPANION_REVIEWER_KEY = "orchestrator.reviewer";
 /** Set on a reviewed executor: the tree its reviewer last approved, and the fix rounds asked since. */
@@ -100,7 +102,7 @@ export async function finishTurn(
     case "timeout":
       return { ok: false, error: (t) => t.timedOut(Math.round(timeoutMs / 60_000)) };
     case "error":
-      return { ok: false, error: (t) => result.error ?? t.agentFailed() };
+      return { ok: false, rawError: result.error ?? undefined, error: (t) => result.error ?? t.agentFailed() };
   }
 }
 

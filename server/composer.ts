@@ -3,25 +3,33 @@ import { errorMessage } from "../shared/format";
 import { jsonCandidates } from "../shared/json";
 import { parsePlan, PlanSchema } from "../shared/plan";
 import { z } from "zod";
-import { isReadOnlyMode, pickMode } from "../shared/provider";
+import { askingModeOf, isPromptPlanMode, isReadOnlyMode, pickReadOnlyMode, pickWritingMode } from "../shared/provider";
 import { forkConversation, switchPattern } from "../shared/run";
-import { COMPOSER_TEAM_KEY, composerTeamOf, CREATED_PATTERN_KEY, modelRef, PATTERN_KEY, PatternSchema, patternOf, SWITCH_KEY } from "../shared/settings";
-import { ADVISOR_KEY, SIDEKICK_KEY, turnOutput, WORKER_KEY, type PaseoApi } from "./agents";
+import { COMPOSER_TEAM_KEY, composerTeamOf, CREATED_PATTERN_KEY, modelRef, PATTERN_KEY, PatternSchema, patternOf, SWITCH_KEY, type ComposerTeam } from "../shared/settings";
+import { ADVISOR_KEY, COMPANION_REVIEWER_KEY, SIDEKICK_KEY, SIDEKICKS_KEY, turnOutput, WORKER_KEY, type PaseoApi } from "./agents";
 import type { Engine } from "./engine";
 import {
   ASK_ADVISOR_DESCRIPTION,
   ASK_ADVISOR_TOOL,
+  CANCEL_DELEGATE_DESCRIPTION,
+  CANCEL_DELEGATE_TOOL,
   DELEGATE_DESCRIPTION,
   DELEGATE_TOOL,
-  EXECUTOR_INSTRUCTIONS,
-  LEAD_INSTRUCTIONS,
+  executorInstructions,
   jsonCorrectionPrompt,
-  ORCHESTRATOR_INSTRUCTIONS,
+  leadInstructions,
+  MANAGE_RUN_DESCRIPTION,
+  MANAGE_RUN_TOOL,
+  orchestratorInstructions,
   ORCHESTRATOR_REMINDER,
   userInstructions,
   planReceivedMessage,
   PROPOSE_PLAN_DESCRIPTION,
   PROPOSE_PLAN_TOOL,
+  RUN_STATUS_DESCRIPTION,
+  RUN_STATUS_TOOL,
+  WAIT_DELEGATES_DESCRIPTION,
+  WAIT_DELEGATES_TOOL,
 } from "./prompts";
 import { readOnlyModeOf } from "./roles";
 import { inLocale, messageIn, UserError } from "./text";
@@ -37,7 +45,10 @@ function advises(metadata: Readonly<Record<string, unknown>> | null | undefined)
 /** Tools that change files, which a planner is refused whatever its mode. */
 const WRITING_TOOL =
   /^(write|edit|multiedit|multi_edit|notebookedit|notebook_edit|str_replace|str_replace_editor|apply_patch|apply_diff|patch|create_file|write_file|edit_file|delete_file)$/i;
+const SUBAGENT_TOOL = /^(invoke_subagent|define_subagent|create_agent|mcp_paseo_create_agent|spawn_agent|agent|task|swarm)$/i;
 const PLANNER_WRITE_DENIAL = "You are the planner: you do not modify files. Put this change in the plan instead.";
+const PLANNER_SUBAGENT_DENIAL = "You are the planner: do not start subagents yourself. Put the work in propose_plan instead.";
+const LEAD_SUBAGENT_DENIAL = "Do not start native subagents or create_agent directly: use the delegate tool so work runs on the configured sidekick model.";
 
 /** Opens the instructions of a conversation switched to another way of working. */
 const SWITCHED_PREFACE =
@@ -96,11 +107,87 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     name: DELEGATE_TOOL,
     title: "Delegate to the sidekick",
     description: DELEGATE_DESCRIPTION,
-    input: z.object({ brief: z.string().trim().min(1) }),
-    async execute({ brief }, { agent, paseo }) {
+    input: z.object({
+      brief: z.string().trim().min(1),
+      slot: z.string().trim().min(1).max(40).optional(),
+      wait: z.boolean().optional(),
+      files: z.array(z.string().trim().min(1)).max(50).optional(),
+    }),
+    async execute({ brief, slot, wait, files }, { agent, paseo, signal }) {
       const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
       try {
-        return { text: await engine.delegate(agent.id, brief, paseo) };
+        return { text: await engine.delegate(agent.id, brief, paseo, { slot, wait, files, signal }) };
+      } catch (error) {
+        return { text: messageIn(locale, error), isError: true };
+      }
+    },
+  });
+
+  const waitDelegates = defineAgentTool({
+    name: WAIT_DELEGATES_TOOL,
+    title: "Wait for delegated sidekicks",
+    description: WAIT_DELEGATES_DESCRIPTION,
+    input: z.object({
+      slots: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
+    }),
+    async execute({ slots }, { agent, paseo, signal }) {
+      const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
+      try {
+        return { text: await engine.waitDelegates(agent.id, paseo, { slots, signal }) };
+      } catch (error) {
+        return { text: messageIn(locale, error), isError: true };
+      }
+    },
+  });
+
+  const cancelDelegate = defineAgentTool({
+    name: CANCEL_DELEGATE_TOOL,
+    title: "Cancel delegated sidekick",
+    description: CANCEL_DELEGATE_DESCRIPTION,
+    input: z.object({
+      slot: z.string().trim().min(1).max(40).optional(),
+    }),
+    async execute({ slot }, { agent, paseo }) {
+      const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
+      try {
+        return { text: await engine.cancelDelegates(agent.id, paseo, slot) };
+      } catch (error) {
+        return { text: messageIn(locale, error), isError: true };
+      }
+    },
+  });
+
+  const runStatus = defineAgentTool({
+    name: RUN_STATUS_TOOL,
+    title: "Orchestrator run status",
+    description: RUN_STATUS_DESCRIPTION,
+    input: z.object({
+      runId: z.string().trim().min(1).optional(),
+    }),
+    async execute({ runId }, { agent, paseo }) {
+      const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
+      try {
+        if (!agent.workspaceId) throw new UserError((t) => t.plannerWithoutWorkspace());
+        return { text: await engine.plannerRunStatus(agent.id, agent.workspaceId, paseo, runId, locale) };
+      } catch (error) {
+        return { text: messageIn(locale, error), isError: true };
+      }
+    },
+  });
+
+  const manageRun = defineAgentTool({
+    name: MANAGE_RUN_TOOL,
+    title: "Manage orchestrator run",
+    description: MANAGE_RUN_DESCRIPTION,
+    input: z.object({
+      action: z.enum(["cancel", "retry"]),
+      runId: z.string().trim().min(1).optional(),
+    }),
+    async execute({ action, runId }, { agent, paseo }) {
+      const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
+      try {
+        if (!agent.workspaceId) throw new UserError((t) => t.plannerWithoutWorkspace());
+        return { text: await engine.managePlannerRun(agent.id, agent.workspaceId, action, paseo, runId) };
       } catch (error) {
         return { text: messageIn(locale, error), isError: true };
       }
@@ -123,6 +210,32 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     },
   });
 
+  const instructionsForPattern = async (
+    team: ComposerTeam,
+    pattern: ReturnType<typeof patternOf>,
+    ownerConfig: { provider: string; model?: string | null },
+  ): Promise<string> => {
+    if (pattern === "lead") {
+      const [{ sidekick, parallel }, own] = await Promise.all([
+        engine.leadPromptContext(team, ownerConfig).catch(() => ({ sidekick: null, parallel: 3 })),
+        engine.roleInstructions(team, "lead").catch(() => undefined),
+      ]);
+      return leadInstructions(sidekick, parallel) + userInstructions(own);
+    }
+    if (pattern === "advisor") {
+      const [advisor, own] = await Promise.all([
+        engine.advisorLabel(team).catch(() => null),
+        engine.roleInstructions(team, "executor").catch(() => undefined),
+      ]);
+      return executorInstructions(advisor) + userInstructions(own);
+    }
+    const [ctx, planner] = await Promise.all([
+      engine.plannerPromptContext(team).catch(() => undefined),
+      engine.plannerInstructions(team).catch(() => undefined),
+    ]);
+    return orchestratorInstructions(ctx) + userInstructions(planner);
+  };
+
   server.addHook("agent.create.before", async ({ request }, { paseo }) => {
     const team = composerTeamOf(request.metadata);
     if (!team) return request;
@@ -131,35 +244,57 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     const pattern = team.workflow.pattern ?? (await engine.defaultPattern().catch(() => "delegate" as const));
     const metadata = { ...request.metadata, [PATTERN_KEY]: pattern };
     if (pattern === "advisor" || pattern === "lead") {
-      // The executor or the lead works in the mode the user picked; it only learns about its helper. A read-only
-      // mode left by the toggle would keep it from working: it gets its previous mode, or a writing one.
-      const own = await engine.roleInstructions(team, pattern === "lead" ? "lead" : "executor").catch(() => undefined);
-      const instructions = (pattern === "lead" ? LEAD_INSTRUCTIONS : EXECUTOR_INSTRUCTIONS) + userInstructions(own);
+      // The executor or the lead works in a writing mode; a read-only mode (including `previousMode === "plan"`)
+      // gives way to the provider's writing mode so it is never stuck read-only.
+      const instructions = await instructionsForPattern(team, pattern, {
+        provider: request.config.provider,
+        model: (request.config as { model?: string | null }).model ?? null,
+      });
       const systemPrompt = [request.config.systemPrompt, instructions].filter(Boolean).join("\n\n");
       const modes = (await paseo.providers.listModes(request.config.provider).catch(() => ({ modes: [] }))).modes ?? [];
-      const current = modes.find((mode) => mode.id === request.config.modeId);
-      const previous = modes.some((mode) => mode.id === team.previousMode) ? team.previousMode : null;
-      const modeId =
-        current && isReadOnlyMode(current) ? (previous ?? pickMode(modes, "write") ?? request.config.modeId) : request.config.modeId;
+      const modeId = pickWritingMode(modes, request.config.modeId, team.previousMode) ?? request.config.modeId;
       return { ...request, metadata, config: { ...request.config, modeId, systemPrompt } };
     }
-    const modeId = await inLocale(team.locale, () => readOnlyModeOf(paseo, request.config.provider));
-    const planner = userInstructions(await engine.plannerInstructions(team).catch(() => undefined));
-    const systemPrompt = [request.config.systemPrompt, ORCHESTRATOR_INSTRUCTIONS + planner].filter(Boolean).join("\n\n");
+    const modes = (await paseo.providers.listModes(request.config.provider).catch(() => ({ modes: [] }))).modes ?? [];
+    const currentMode = request.config.modeId ? modes.find((entry) => entry.id === request.config.modeId) : undefined;
+    const realReadOnly = pickReadOnlyMode(modes, request.config.provider);
+    let modeId = realReadOnly;
+    if (!modeId) {
+      const safeFallback = askingModeOf(modes) ?? (await inLocale(team.locale, () => readOnlyModeOf(paseo, request.config.provider)));
+      modeId = !currentMode || isPromptPlanMode(request.config.provider, currentMode) || isReadOnlyMode(currentMode)
+        ? safeFallback
+        : (safeFallback ?? request.config.modeId);
+    }
+    const instructions = await instructionsForPattern(team, "delegate", {
+      provider: request.config.provider,
+      model: (request.config as { model?: string | null }).model ?? null,
+    });
+    const systemPrompt = [request.config.systemPrompt, instructions].filter(Boolean).join("\n\n");
     return { ...request, metadata, config: { ...request.config, modeId, systemPrompt } };
   });
 
   // The team picked for the conversation implements the plan. An agent the planner starts on its own, as
   // some providers do through Paseo's tools, would work outside the plan and its review: it is stopped.
-  // A lead or an executor that ends takes its sidekick or advisor with it: nobody would read their work.
-  const stopHelpers = async ({ agent }: { agent: { metadata: Readonly<Record<string, unknown>> } }, { paseo }: { paseo: PaseoApi }) => {
-    for (const key of [SIDEKICK_KEY, ADVISOR_KEY]) {
+  // A lead or an executor that ends takes its sidekick(s), advisor, and companion reviewer with it.
+  const stopHelpers = async ({ agent }: { agent: { id: string; metadata: Readonly<Record<string, unknown>> } }, { paseo }: { paseo: PaseoApi }) => {
+    const ids = new Set<string>();
+    for (const key of [SIDEKICK_KEY, ADVISOR_KEY, COMPANION_REVIEWER_KEY]) {
       const helper = agent.metadata[key] as { id?: unknown } | undefined;
-      if (typeof helper?.id !== "string") continue;
+      if (typeof helper?.id === "string") ids.add(helper.id);
+    }
+    const sidekicks = agent.metadata[SIDEKICKS_KEY] as Record<string, { id?: unknown }> | undefined;
+    if (sidekicks && typeof sidekicks === "object") {
+      for (const entry of Object.values(sidekicks)) {
+        if (typeof entry?.id === "string") ids.add(entry.id);
+      }
+    }
+    if (!engine.hasSidekickState(agent.id) && ids.size === 0) return;
+    if (engine.hasSidekickState(agent.id)) await engine.cancelDelegates(agent.id, paseo).catch(() => undefined);
+    for (const id of ids) {
       await paseo.agents
-        .ref(helper.id)
+        .ref(id)
         .archive()
-        .catch((error: unknown) => console.error(`Orchestrator: stopping helper ${String(helper.id)} failed`, errorMessage(error)));
+        .catch((error: unknown) => console.error(`Orchestrator: stopping helper ${id} failed`, errorMessage(error)));
     }
   };
   server.addHook("agent.archive.after", stopHelpers);
@@ -170,46 +305,58 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     try {
       const parent = paseo.agents.ref(agent.parentAgentId);
       await parent.refresh();
-      // An executor of the advisor pattern works on its own and may start helpers; a planner may not.
+      // Neither a planner nor a lead may spawn unmanaged child agents outside the orchestrator's tools.
       const parentMetadata = parent.current()?.metadata;
-      if (!composerTeamOf(parentMetadata) || advises(parentMetadata)) return;
+      const parentPattern = patternOf(parentMetadata);
+      if (!composerTeamOf(parentMetadata) || (parentPattern !== "delegate" && parentPattern !== "lead")) return;
       await paseo.agents.ref(agent.id).archive();
-      console.warn(`Orchestrator: stopped agent ${agent.id}, started by planner ${agent.parentAgentId} outside the plan`);
+      console.warn(`Orchestrator: stopped agent ${agent.id}, started by ${parentPattern} ${agent.parentAgentId} outside the orchestrator`);
     } catch (error) {
-      console.error(`Orchestrator: checking agent ${agent.id} started by a planner failed`, errorMessage(error));
+      console.error(`Orchestrator: checking agent ${agent.id} started by a parent failed`, errorMessage(error));
     }
   });
 
-  // A planner never writes, whatever mode it ended up in: Paseo asks the plugin before the user, and a request to
-  // change files is refused at once. Commands that only read still reach the user.
+  // A planner never writes, and neither a planner nor a lead spawns unmanaged subagents: Paseo asks the plugin before
+  // the user, and those tool requests are refused at once. Commands that only read still reach the user.
   server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
-    if (!composerTeamOf(agent.metadata) || patternOf(agent.metadata) !== "delegate") return;
+    if (!composerTeamOf(agent.metadata)) return;
+    const pattern = patternOf(agent.metadata);
+    if (pattern !== "delegate" && pattern !== "lead") return;
     // Paseo's own reading of the request first, then the tool's own name, never its title: a read such as
     // `grep createUser` must not read as a write.
     if (request.kind !== "tool") return;
     const detail = (request as { detail?: { type?: unknown } }).detail?.type;
     const name = request.name.split(/[.:/]|__/).at(-1) ?? "";
-    if (detail !== "edit" && detail !== "write" && !WRITING_TOOL.test(name)) return;
+    let denial: string | null = null;
+    if (detail === "sub_agent" || SUBAGENT_TOOL.test(name)) {
+      denial = pattern === "delegate" ? PLANNER_SUBAGENT_DENIAL : LEAD_SUBAGENT_DENIAL;
+    } else if (pattern === "delegate" && (detail === "edit" || detail === "write" || WRITING_TOOL.test(name))) {
+      denial = PLANNER_WRITE_DENIAL;
+    }
+    if (!denial) return;
     await paseo.agents
       .ref(agent.id)
-      .respondToPermission({ requestId: request.id, response: { behavior: "deny", message: PLANNER_WRITE_DENIAL } })
-      .catch((error: unknown) => console.error("Orchestrator: refusing a planner's write failed", errorMessage(error)));
+      .respondToPermission({ requestId: request.id, response: { behavior: "deny", message: denial } })
+      .catch((error: unknown) => console.error("Orchestrator: refusing a disallowed tool failed", errorMessage(error)));
   });
 
   server.addHook("agent.open.before", async ({ request }) => {
     const team = composerTeamOf(request.metadata);
     if (!team) return undefined;
     const pattern = patternOf(request.metadata);
-    const tool = pattern === "advisor" ? askAdvisor : pattern === "lead" ? delegateTask : proposePlan;
+    const tools =
+      pattern === "advisor"
+        ? [askAdvisor]
+        : pattern === "lead"
+          ? [delegateTask, waitDelegates, cancelDelegate]
+          : [proposePlan, runStatus, manageRun];
     // A conversation switched to another way of working: its saved system prompt holds the first one's
     // instructions, so the new ones come with each open and say they replace them.
     const created = PatternSchema.safeParse(request.metadata[CREATED_PATTERN_KEY]).data;
-    if (!created || created === pattern) return { ...request, tools: [...request.tools, tool] };
-    const role = pattern === "advisor" ? "executor" : pattern === "lead" ? "lead" : "planner";
-    const standing = pattern === "advisor" ? EXECUTOR_INSTRUCTIONS : pattern === "lead" ? LEAD_INSTRUCTIONS : ORCHESTRATOR_INSTRUCTIONS;
-    const instructions = standing + userInstructions(await engine.roleInstructions(team, role).catch(() => undefined));
+    if (!created || created === pattern) return { ...request, tools: [...request.tools, ...tools] };
+    const instructions = await instructionsForPattern(team, pattern, { provider: request.provider });
     const appendSystemPrompt = [...(request.appendSystemPrompt ?? []), SWITCHED_PREFACE + instructions];
-    return { ...request, tools: [...request.tools, tool], appendSystemPrompt };
+    return { ...request, tools: [...request.tools, ...tools], appendSystemPrompt };
   });
 
   // A model of another provider for a started conversation: Paseo keeps its provider, so a new conversation opens

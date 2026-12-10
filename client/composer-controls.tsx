@@ -9,7 +9,7 @@ import {
 import { forkConversation, switchPattern } from "../shared/run";
 import { Action, Select, Toggle, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useReducer, useRef, useState } from "react";
+import { useReducer, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { errorMessage } from "../shared/format";
 import {
@@ -18,9 +18,11 @@ import {
   FULL_ACCESS,
   fullAccessMode,
   isDangerousMode,
+  isPromptPlanMode,
   isReadOnlyMode,
   modeForNewModel,
-  pickMode,
+  pickReadOnlyMode,
+  pickWritingMode,
   modeLabel,
 } from "../shared/provider";
 import {
@@ -48,6 +50,7 @@ import {
   UNSET_ROLE,
   type ComposerTeam,
   type Profile,
+  type Role,
   type RoleChoice,
   type RoleInstructions,
   type Workflow,
@@ -71,6 +74,7 @@ import { builtInWorkflowText, deliveryHint, deliveryLabel, workflowSteps } from 
 import { WorkflowPicker } from "./workflow-picker";
 import {
   DeliveryChoice,
+  FallbackEditor,
   InstructionsField,
   OptionRow,
   OptionSwitch,
@@ -109,30 +113,13 @@ export function OrchestrateToggle() {
   const team = composerTeamOf(composer.agent.metadata);
   const provider = composer.agent.provider;
   const readOnlyMode = useReadOnlyModes(provider ? [provider] : []).get(provider ?? "");
+  const appliedModeRef = useRef<string | null>(null);
   const enabled = team !== null;
   // A chef or an executor writes code: only a planner is held to read-only. A draft that picks no way of working
   // takes the settings'.
-  const defaultPattern = settings.status === "ready" ? settings.values.pattern : "lead";
+  const defaultPattern = settings.status === "ready" ? settings.values.pattern : "delegate";
   const pattern = composer.context === "agent" ? patternOf(composer.agent.metadata) : (team?.workflow.pattern ?? defaultPattern);
   const plans = enabled && pattern === "delegate";
-
-  // Another model, or another mode picked by hand, must not leave the planner able to write. Each provider and
-  // mode is tried once: a refusal is said once, not on every render.
-  const tried = useRef("");
-  const latestComposer = useRef(composer);
-  latestComposer.current = composer;
-  const mode = composer.agent.mode;
-  useEffect(() => {
-    if (mode === readOnlyMode) tried.current = "";
-    if (!plans || !readOnlyMode || mode === readOnlyMode) return;
-    const attempt = `${provider}:${mode}`;
-    if (tried.current === attempt) return;
-    tried.current = attempt;
-    void latestComposer.current
-      .setMode(readOnlyMode)
-      .catch((error: unknown) => toast.error(t("team.readOnlyNotApplied", { error: errorMessage(error) })));
-    // Plain values only: the composer and the toast are new objects on every render.
-  }, [plans, readOnlyMode, mode, provider]);
 
   if (composer.context === "agent") return null;
   return (
@@ -144,8 +131,10 @@ export function OrchestrateToggle() {
       onValueChange={async ({ value }) => {
         if (!value) {
           await saveTeam(composer, null, locale);
-          // Only the read-only mode orchestration set is undone; a mode picked since stays.
-          if (!team?.previousMode || !plans || composer.agent.mode !== readOnlyMode) return;
+          const applied = appliedModeRef.current ?? readOnlyMode;
+          appliedModeRef.current = null;
+          // Only a mode orchestration applied is undone; a mode picked manually since stays.
+          if (!team?.previousMode || !plans || !applied || composer.agent.mode !== applied) return;
           await composer
             .setMode(team.previousMode)
             .catch((error: unknown) => toast.error(t("team.modeNotRestored", { error: errorMessage(error) })));
@@ -153,19 +142,27 @@ export function OrchestrateToggle() {
         }
         if (settings.status !== "ready") return;
         if (!provider) throw new Error(t("team.pickPlannerFirst"));
-        // Any provider can plan: without a read-only mode, it plans in a mode that asks before acting. A chef or an
-        // executor keeps the mode it has.
         const modes = (await paseo.providers.listModes(provider)).modes ?? [];
         const planning = settings.values.pattern === "delegate";
-        const mode = planning ? (pickMode(modes, "read") ?? askingModeOf(modes)) : null;
-        if (planning && !mode) throw new Error(t("team.noReadOnlyMode", { provider }));
+        const realReadOnly = planning ? pickReadOnlyMode(modes, provider) : null;
+        const asking = planning ? askingModeOf(modes) : null;
+        if (planning && !realReadOnly && !asking) throw new Error(t("team.noReadOnlyMode", { provider }));
+        const currentMode = modes.find((entry) => entry.id === composer.agent.mode);
+        // Never put a delegate planner into Antigravity `/plan` or dangerous/full-access mode in the user's checkout;
+        // if the provider has no real read-only mode, switch off `/plan` or dangerous modes into `asking`.
+        const nextMode = realReadOnly
+          ? realReadOnly
+          : planning && currentMode && (isPromptPlanMode(provider, currentMode) || isDangerousMode(currentMode))
+            ? asking
+            : null;
+        appliedModeRef.current = nextMode ?? null;
         // Both roles start on the default team, which a repository's team file can set.
         await saveTeam(
           composer,
           { implementer: null, reviewer: null, advisor: null, sidekick: null, workflow: {}, preset: null, previousMode: composer.agent.mode, locale },
           locale,
         );
-        if (mode) await composer.setMode(mode);
+        if (nextMode) await composer.setMode(nextMode);
       }}
     />
   );
@@ -260,13 +257,12 @@ function ComposerWorkflowEditor({
   // A running conversation keeps the pattern it was created with; a draft takes the one picked here.
   const running = composer.context === "agent";
   const pattern = running ? patternOf(composer.agent.metadata) : { ...defaults, ...team.workflow }.pattern;
-  const advising = pattern !== "delegate";
   // The advisor pattern's executor writes code, so any provider can be it; a planner needs a read-only mode.
   // A model of another provider for a started conversation: a new conversation with it, once asked.
   const [forkTo, setForkTo] = useState<OtherProviderModel | null>(null);
   const [forking, setForking] = useState(false);
   const forkRpc = useRpc(forkConversation);
-  const planner = usePlannerRow(composer, profiles, catalog, t, advising ? "write" : "read", setForkTo);
+  const planner = usePlannerRow(composer, paseo, profiles, catalog, t, pattern, setForkTo);
   const confirmFork = async (target: OtherProviderModel) => {
     if (forking) return;
     setForking(true);
@@ -320,9 +316,43 @@ function ComposerWorkflowEditor({
   });
   const implementer = useTeamRow("implementer", team, change, profiles, catalog, t);
   const reviewer = useTeamRow("reviewer", team, change, profiles, catalog, t);
+  const ownerRef = composer.agent.provider && composer.agent.model ? modelRef(composer.agent.provider, composer.agent.model) : null;
+  const resolvesToOwner = (choice: RoleChoice | null | undefined, fallbackRef: string) => {
+    const ref = choice?.profile || fallbackRef;
+    if (!ref) return true;
+    const resolved = resolveProfile(profiles, ref);
+    return Boolean(ownerRef && resolved && modelRef(resolved.provider, resolved.model) === ownerRef);
+  };
+  const defaultImplRef = settings.status === "ready" ? settings.values.roles.implementer : UNSET_ROLE;
+  const defaultRevRef = settings.status === "ready" ? settings.values.roles.reviewer : UNSET_ROLE;
+  const sidekickSameAsLead = resolvesToOwner(team.sidekick, defaultImplRef);
+  const implementerSameAsPlanner = resolvesToOwner(team.implementer, defaultImplRef);
+  const reviewerSameAsPlanner = resolvesToOwner(team.reviewer, defaultRevRef);
+  const quotaWarning = (message: string) => (
+    <View
+      style={{
+        padding: 10,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: theme.colors.statusWarning,
+        backgroundColor: theme.colors.surface0,
+      }}
+    >
+      <Text style={{ color: theme.colors.statusWarning, fontSize: 12, fontWeight: "600" }}>{message}</Text>
+    </View>
+  );
 
-  // As the server reads it: the conversation's options on the defaults, instructions merged role by role.
-  const workflow = { ...defaults, ...team.workflow, instructions: { ...defaults.instructions, ...team.workflow.instructions } };
+  // As the server reads it: the conversation's options on the defaults, instructions & fallbacks merged role by role.
+  const workflow = {
+    ...defaults,
+    ...team.workflow,
+    instructions: { ...defaults.instructions, ...team.workflow.instructions },
+    fallbacks: {
+      planner: team.workflow.fallbacks?.planner ?? defaults.fallbacks.planner,
+      implementer: team.workflow.fallbacks?.implementer ?? defaults.fallbacks.implementer,
+      reviewer: team.workflow.fallbacks?.reviewer ?? defaults.fallbacks.reviewer,
+    },
+  };
   const apply = (edit: (current: ComposerTeam) => ComposerTeam) =>
     void change(edit).catch((error: unknown) => toast.error(errorMessage(error)));
   const set = <Key extends keyof Workflow>(key: Key, value: Workflow[Key]) =>
@@ -345,6 +375,41 @@ function ComposerWorkflowEditor({
           ...current,
           // Only this role: an emptied field follows the settings again.
           workflow: { ...current.workflow, instructions: { ...current.workflow.instructions, [role]: text.trim() || undefined } },
+        }))
+      }
+    />
+  );
+  const primaryRefForFallback = (role: Role): string | undefined => {
+    if (role === "implementer") {
+      if (pattern === "lead") return (team.sidekick?.profile || defaultImplRef || ownerRef || undefined);
+      return team.implementer?.profile || defaultImplRef || ownerRef || undefined;
+    }
+    if (role === "reviewer") return team.reviewer?.profile || defaultRevRef || ownerRef || undefined;
+    return team.advisor?.profile || undefined;
+  };
+  const fallbacksField = (role: Role) => (
+    <FallbackEditor
+      theme={theme}
+      label={t("workflow.fallbacks")}
+      hint={t("workflow.fallbacksHint")}
+      excludeRef={primaryRefForFallback(role)}
+      value={workflow.fallbacks[role]}
+      catalog={catalog}
+      isDefault={team.workflow.fallbacks?.[role] === undefined}
+      onReset={() =>
+        apply((current) => {
+          const { [role]: _dropped, ...rest } = current.workflow.fallbacks ?? {};
+          if (Object.keys(rest).length === 0) {
+            const { fallbacks: _none, ...wf } = current.workflow;
+            return { ...current, workflow: wf };
+          }
+          return { ...current, workflow: { ...current.workflow, fallbacks: rest } };
+        })
+      }
+      onChange={(next) =>
+        apply((current) => ({
+          ...current,
+          workflow: { ...current.workflow, fallbacks: { ...current.workflow.fallbacks, [role]: next } },
         }))
       }
     />
@@ -395,7 +460,8 @@ function ComposerWorkflowEditor({
       await change((current) => applyPreset(current, preset));
       // A chef or an executor writes: a planner's read-only mode gives way to the mode it had, or a writing one.
       // A planner's read-only mode is set by the toggle once the conversation plans.
-      if (target !== "delegate") await writingMode(paseo, composer, latest.current.previousMode);
+      if (target === "delegate") await planningMode(paseo, composer);
+      else await writingMode(paseo, composer, latest.current.previousMode);
     } catch (error) {
       toast.error(errorMessage(error));
     } finally {
@@ -430,8 +496,9 @@ function ComposerWorkflowEditor({
           if (thinking && click === clicks.current) await composer.setThinking(thinking);
         }
         // The mode, from the provider now picked: a chef or an executor writes; a planner's is set by the toggle.
-        if (click === clicks.current && target !== "delegate") {
-          await writingMode(paseo, composer, latest.current.previousMode, picked?.provider);
+        if (click === clicks.current) {
+          if (target === "delegate") await planningMode(paseo, composer, picked?.provider);
+          else await writingMode(paseo, composer, latest.current.previousMode, picked?.provider);
         }
       })
       .catch((error: unknown) => toast.error(errorMessage(error)));
@@ -492,6 +559,7 @@ function ComposerWorkflowEditor({
       row: implementer,
       options: (
         <>
+          {implementerSameAsPlanner ? quotaWarning(t("workflow.sameModelWarning")) : null}
           <OptionRow {...option("parallel")} label={t("workflow.parallel")}>
             <Stepper
               theme={theme}
@@ -505,6 +573,7 @@ function ComposerWorkflowEditor({
           <OptionRow {...option("escalate")} label={t("workflow.escalate")} hint={t("workflow.escalateHint")}>
             <OptionSwitch theme={theme} value={workflow.escalate} onChange={(value) => set("escalate", value)} />
           </OptionRow>
+          {fallbacksField("implementer")}
           {instructionsField("implementer")}
         </>
       ),
@@ -522,6 +591,11 @@ function ComposerWorkflowEditor({
       off: workflow.review ? undefined : { note: t("workflow.reviewOffHint") },
       options: (
         <>
+          {workflow.review && workflow.reviewBy === "planner"
+            ? quotaWarning(t("workflow.plannerReviewQuotaWarning"))
+            : workflow.review && reviewerSameAsPlanner
+              ? quotaWarning(t("workflow.sameModelWarning"))
+              : null}
           <OptionRow
             {...option("reviewBy")}
             label={t("workflow.whoReviews")}
@@ -555,6 +629,7 @@ function ComposerWorkflowEditor({
               <OptionSwitch theme={theme} value={workflow.freshReviewer} onChange={(value) => set("freshReviewer", value)} />
             </OptionRow>
           )}
+          {workflow.reviewBy === "reviewer" ? fallbacksField("reviewer") : null}
           {instructionsField("reviewer")}
         </>
       ),
@@ -608,6 +683,7 @@ function ComposerWorkflowEditor({
             onChange={(value) => set("fixRounds", value)}
           />
         </OptionRow>
+        {fallbacksField("reviewer")}
         {instructionsField("reviewer")}
       </>
     ),
@@ -650,7 +726,19 @@ function ComposerWorkflowEditor({
       },
       options: (
         <>
+          {sidekickSameAsLead ? quotaWarning(t("workflow.sameSidekickWarning")) : null}
+          <OptionRow {...option("parallel")} label={t("workflow.parallel")}>
+            <Stepper
+              theme={theme}
+              label={t("workflow.parallel")}
+              value={workflow.parallel}
+              min={1}
+              max={MAX_PARALLEL}
+              onChange={(value) => set("parallel", value)}
+            />
+          </OptionRow>
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.sidekickNote")}</Text>
+          {fallbacksField("implementer")}
           {instructionsField("sidekick")}
         </>
       ),
@@ -691,6 +779,7 @@ function ComposerWorkflowEditor({
       options: (
         <>
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.advisorNote")}</Text>
+          {fallbacksField("planner")}
           {instructionsField("advisor")}
         </>
       ),
@@ -751,12 +840,35 @@ async function writingMode(
   provider = composer.agent.provider,
 ): Promise<void> {
   if (!provider) return;
+  const providerChanged = provider !== composer.agent.provider;
   const modes = (await paseo.providers.listModes(provider)).modes ?? [];
-  const now = modes.find((mode) => mode.id === composer.agent.mode);
-  if (now && !isReadOnlyMode(now)) return;
-  const kept = previous && modes.some((mode) => mode.id === previous) ? previous : null;
-  const mode = kept ?? pickMode(modes, "write") ?? defaultModeOf(modes, "write");
-  if (mode && mode !== composer.agent.mode) await composer.setMode(mode);
+  const mode = pickWritingMode(modes, providerChanged ? null : composer.agent.mode, providerChanged ? null : previous);
+  if (mode && (providerChanged || mode !== composer.agent.mode)) await composer.setMode(mode);
+}
+
+/**
+ * A planner's mode when using `delegate`: real read-only when available, else asking mode (never Antigravity `/plan`
+ * macro or writing/dangerous modes in the user's checkout).
+ */
+async function planningMode(
+  paseo: ReturnType<typeof usePaseo>,
+  composer: PluginComposer,
+  provider = composer.agent.provider,
+): Promise<void> {
+  if (!provider) return;
+  const providerChanged = provider !== composer.agent.provider;
+  const modes = (await paseo.providers.listModes(provider)).modes ?? [];
+  const readOnly = pickReadOnlyMode(modes, provider);
+  if (readOnly) {
+    if (providerChanged || readOnly !== composer.agent.mode) await composer.setMode(readOnly);
+    return;
+  }
+  const currentMode = !providerChanged ? modes.find((entry) => entry.id === composer.agent.mode) : undefined;
+  const asking = askingModeOf(modes);
+  if (!asking) return;
+  if (providerChanged || !currentMode || isPromptPlanMode(provider, currentMode) || !isReadOnlyMode(currentMode)) {
+    if (providerChanged || asking !== composer.agent.mode) await composer.setMode(asking);
+  }
 }
 
 /** The planner a workflow can set: a draft's; a running agent keeps its model, so none. */
@@ -775,10 +887,11 @@ interface OtherProviderModel {
 /** The planner is the composer's own model: its row drives the composer's pickers. */
 function usePlannerRow(
   composer: PluginComposer,
+  paseo: ReturnType<typeof usePaseo>,
   profiles: Profile[],
   catalog: ModelCatalog,
   t: Translate,
-  access: "read" | "write" = "read",
+  pattern: "delegate" | "advisor" | "lead",
   onOtherProvider?: (model: OtherProviderModel) => void,
 ): TeamRow {
   const { provider, model, thinking } = composer.agent;
@@ -805,9 +918,14 @@ function usePlannerRow(
         onOtherProvider?.({ provider: picked.provider, model: picked.model, thinking: picked.thinking ?? null, label: option.label });
         return;
       }
-      if (picked.provider !== provider) await composer.setProvider(picked.provider);
+      const providerChanged = picked.provider !== provider;
+      if (providerChanged) await composer.setProvider(picked.provider);
       await composer.setModel(picked.model);
       if (picked.thinking) await composer.setThinking(picked.thinking);
+      if (providerChanged) {
+        if (pattern === "delegate") await planningMode(paseo, composer, picked.provider);
+        else await writingMode(paseo, composer, null, picked.provider);
+      }
     },
     levels,
     level: thinking,

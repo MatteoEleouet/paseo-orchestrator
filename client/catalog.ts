@@ -1,6 +1,6 @@
 import { usePaseo } from "@getpaseo/plugin/client";
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { findModel, pickMode, type Access, type ModeInfo } from "../shared/provider";
+import { findModel, pickReadOnlyMode, type Access, type ModeInfo } from "../shared/provider";
 import { modelRef, parseModelRef, resolveProfile, type Profile } from "../shared/settings";
 import { useText } from "./i18n";
 
@@ -112,7 +112,7 @@ export function useReadOnlyModes(providers: readonly string[]): Map<string, stri
   const results = useQueries({
     queries: providers.map((provider) => ({
       ...hostQueries.modes(paseo, provider),
-      select: (modes: ModeInfo[]) => pickMode(modes, "read") ?? null,
+      select: (modes: ModeInfo[]) => pickReadOnlyMode(modes, provider) ?? null,
     })),
   });
   return new Map(
@@ -136,6 +136,8 @@ export interface ModelCatalog {
   describe(profile: Profile): ModelOption;
   /** How a role's stored choice reads, including one that matches nothing on this host any more. */
   describeRef(ref: string): ModelOption;
+  /** Underlying `provider/model` ref for deduplicating profiles against bare host models. */
+  canonicalRef(ref: string): string;
 }
 
 export function useModelCatalog(profiles: readonly Profile[]): ModelCatalog {
@@ -202,6 +204,10 @@ export function useModelCatalog(profiles: readonly Profile[]): ModelCatalog {
     describeRef: (ref) => {
       const profile = resolveProfile(profiles, ref);
       return profile ? describe(profile) : { id: ref, label: ref, detail: t("editor.unresolved") };
+    },
+    canonicalRef: (ref) => {
+      const profile = resolveProfile(profiles, ref);
+      return profile ? modelRef(profile.provider, profile.model) : ref;
     },
   };
 }
