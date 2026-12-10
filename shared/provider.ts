@@ -156,3 +156,9 @@ export function isQuotaOrRateLimitError(message: string | null | undefined): boo
   if (!message) return false;
   return QUOTA_OR_RATE_LIMIT_ERROR.test(message);
 }
+
+/** Whether a model reference or display label denotes a free endpoint (e.g. OpenRouter `:free` or OpenCode `-free`). */
+export function isFreeModelRef(id: string, label?: string): boolean {
+  if (/(?:[:/-]free\b|\(free\)|\bfree\b)/i.test(id)) return true;
+  return label ? /\(free\)|\bfree\b/i.test(label) : false;
+}

@@ -195,6 +195,7 @@ describe("Engine agentic back-and-forth", () => {
   function makeHarness(
     repoDir: string,
     behavior: (slot: string | undefined, seq: number) => Promise<{ ok: boolean; text: string }>,
+    opts?: { companionReview?: boolean },
   ) {
     const store = new RunStore();
     const settings = {
@@ -214,10 +215,12 @@ describe("Engine agentic back-and-forth", () => {
     const onLeadSend: Array<() => void> = [];
     const onWorkerCreated: Array<() => void> = [];
     const archivedIds: string[] = [];
+    const archivedWorkspaceIds: string[] = [];
+    const createdRoles: string[] = [];
     let leadMetadata: Record<string, unknown> = {
       "orchestrator.team": {
         locale: "en",
-        workflow: { pattern: "lead", parallel: 3, companionReview: false },
+        workflow: { pattern: "lead", parallel: 3, companionReview: opts?.companionReview ?? false },
       },
     };
     const leadState = {
@@ -294,6 +297,10 @@ describe("Engine agentic back-and-forth", () => {
         listModes: async () => ({ modes: [{ id: "auto-approve", label: "Auto Approve" }] }),
       },
       workspaces: {
+        archive: async (wsId: string) => {
+          archivedWorkspaceIds.push(wsId);
+          return { error: null };
+        },
         ref: (wsId: string) => ({
           id: wsId,
           refresh: async () => ({ id: wsId, workspaceDirectory: repoDir }),
@@ -301,6 +308,8 @@ describe("Engine agentic back-and-forth", () => {
             create: async (req: { labels?: Record<string, string> }) => {
               workerCounter += 1;
               const id = `worker-${workerCounter}`;
+              const roleLabel = req.labels?.["orchestrator.role"];
+              if (roleLabel) createdRoles.push(roleLabel);
               const slot = req.labels?.["orchestrator.slot"];
               const turnPromise = behavior(slot, workerCounter).then((res) => ({
                 status: "idle" as const,
@@ -325,6 +334,8 @@ describe("Engine agentic back-and-forth", () => {
       paseo,
       leadSent,
       archivedIds,
+      archivedWorkspaceIds,
+      createdRoles,
       waitForWorkerCreated: () =>
         workerCounter > 0
           ? Promise.resolve()
@@ -573,5 +584,94 @@ describe("Engine agentic back-and-forth", () => {
     assert.equal(store.get("run-mine-1111").status, "cancelled");
     assert.equal(store.get("run-mine-2222").status, "plan_ready");
     assert.equal(store.get("run-other-2222").status, "plan_ready");
+  });
+
+  it("waitDelegates({ block: false }) snapshots active and buffered slots without draining or blocking", async () => {
+    const repoDir = await initRepo({ "a.txt": "a0\n", "b.txt": "b0\n" });
+    let releaseA!: () => void;
+    let releaseB!: () => void;
+    const gateA = new Promise<void>((r) => {
+      releaseA = r;
+    });
+    const gateB = new Promise<void>((r) => {
+      releaseB = r;
+    });
+    const { engine, paseo, leadSent } = makeHarness(repoDir, async (slot) => {
+      if (slot === "slot-a") await gateA;
+      else await gateB;
+      return { ok: true, text: `Done ${slot}` };
+    });
+
+    await engine.delegate("lead-1", "Task A", paseo, { slot: "slot-a", wait: false });
+    await engine.delegate("lead-1", "Task B", paseo, { slot: "slot-b", wait: false });
+    releaseA();
+
+    let snap = "";
+    for (let i = 0; i < 30; i += 1) {
+      snap = await engine.waitDelegates("lead-1", paseo, { block: false });
+      if (snap.includes("Buffered [slot-a]: finished report waiting")) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.ok(snap.includes("Active [slot-b]"));
+    assert.ok(snap.includes("Buffered [slot-a]: finished report waiting"));
+    assert.equal(leadSent.length, 0);
+
+    releaseB();
+    const drained = await engine.waitDelegates("lead-1", paseo);
+    assert.ok(drained.includes("Done slot-a") && drained.includes("Done slot-b"));
+  });
+
+  it("skips companionReview when a sidekick stops with BLOCKED:", async () => {
+    const repoDir = await initRepo({ "a.txt": "a0\n" });
+    const { engine, paseo, createdRoles } = makeHarness(
+      repoDir,
+      async () => {
+        await writeFile(join(repoDir, "a.txt"), "partial\n");
+        return { ok: true, text: "BLOCKED: Need API contract decision" };
+      },
+      { companionReview: true },
+    );
+
+    const report = await engine.delegate("lead-1", "Implement API", paseo, { slot: "api", wait: true });
+    assert.ok(report.includes("is BLOCKED and needs your decision:"));
+    assert.deepEqual(createdRoles, ["sidekick"]);
+  });
+
+  it("managePlannerRun(action='cleanup') archives uncleaned terminal run workspaces owned by planner", async () => {
+    const repoDir = await initRepo({ "a.txt": "a0\n" });
+    const { engine, store, paseo, archivedWorkspaceIds } = makeHarness(repoDir, async () => ({ ok: true, text: "OK" }));
+    const gitDir = await commonDir(repoDir);
+    await store.save({
+      id: "run-done-9999",
+      workspaceId: "ws-1",
+      repoDir,
+      gitDir,
+      request: "Done run",
+      planOnly: false,
+      origin: "composer",
+      locale: "en",
+      status: "done",
+      roles: { planner: LEGACY_PROFILES[0], implementer: LEGACY_PROFILES[1], reviewer: LEGACY_PROFILES[1] },
+      plannerAgentId: "planner-A",
+      plan: null,
+      baseRef: "main",
+      integration: { workspaceId: "ws-int-99", branch: "orchestrator/done", directory: repoDir },
+      tasks: [],
+      error: null,
+      notes: [],
+      cleanedAt: null,
+      pullRequestUrl: null,
+      mergedAt: null,
+      planReview: null,
+      finalReview: null,
+      usage: {},
+      createdAt: "2026-12-10T10:00:00.000Z",
+      updatedAt: "2026-12-10T10:05:00.000Z",
+    });
+
+    const msg = await engine.managePlannerRun("planner-A", "ws-1", "cleanup", paseo);
+    assert.ok(msg.includes("Cleaned up 1"));
+    assert.deepEqual(archivedWorkspaceIds, ["ws-int-99"]);
+    assert.ok(store.get("run-done-9999").cleanedAt !== null);
   });
 });

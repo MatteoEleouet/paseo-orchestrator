@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parsePlan, taskAcceptance } from "../shared/plan";
-import { canRetry, canShip, RunSchema, type RunStatus, type TaskState, type TaskStatus } from "../shared/run";
+import { canRetry, canShip, RunSchema, toRunCard, type RunStatus, type TaskState, type TaskStatus } from "../shared/run";
 import {
   askingModeOf,
   defaultModeOf,
   FULL_ACCESS,
   fullAccessMode,
   isDangerousMode,
+  isFreeModelRef,
   isPromptPlanMode,
   isQuotaOrRateLimitError,
   modeForNewModel,
@@ -47,8 +48,10 @@ import {
   executorInstructions,
   formatRunStatus,
   implementerPrompt,
+  isBlockedSidekickReport,
   leadInstructions,
   orchestratorInstructions,
+  planReceivedMessage,
   plannerReviewPrompt,
   planReviewPrompt,
   planRevisionPrompt,
@@ -1279,5 +1282,69 @@ describe("quota preservation and fallbacks", () => {
         defaults,
       ),
     );
+  });
+
+  it("identifies free model ids/labels, BLOCKED reports, held-plan messages, and enriched RunCard summaries", () => {
+    assert.equal(isFreeModelRef("opencode/openrouter/meta/muse-ember-1.1:free", "Muse Ember 1.1 (free)"), true);
+    assert.equal(isFreeModelRef("opencode/opencode/hy4-flash-free", "Hy4 flash Free"), true);
+    assert.equal(isFreeModelRef("mistral-vibe/deepseek-v4-1-flash-1017", "DeepSeek V4.1"), false);
+    assert.equal(isFreeModelRef("antigravity/gemini-4-neon", "Gemini 4 Neon"), false);
+
+    assert.equal(isBlockedSidekickReport("  BLOCKED: Need schema choice"), true);
+    assert.equal(isBlockedSidekickReport("Done cleanly"), false);
+    const blocked = sidekickReport("BLOCKED: Pick REST vs RPC", false, { slot: "api", model: "DeepSeek", blocked: true });
+    assert.ok(blocked.includes("Your sidekick [api] (DeepSeek) is BLOCKED and needs your decision:"));
+    assert.ok(blocked.includes("Decide how to proceed"));
+
+    const held = planReceivedMessage(3, false, "0925821f");
+    assert.ok(held.includes('manage_run(action="cancel", runId="0925821f")'));
+
+    const parsedRun = RunSchema.parse({
+      id: "12345678-aaaa-bbbb-cccc-000000000002",
+      workspaceId: "ws-1",
+      repoDir: "/repo",
+      gitDir: "/repo/.git",
+      request: "Check card",
+      planOnly: false,
+      origin: "composer",
+      locale: "en",
+      status: "failed",
+      roles: {
+        planner: { id: "neon", label: "Neon", provider: "antigravity", model: "gemini-4-neon" },
+        implementer: { id: "ds", label: "DeepSeek", provider: "mistral-vibe", model: "deepseek" },
+        reviewer: { id: "ds", label: "DeepSeek", provider: "mistral-vibe", model: "deepseek" },
+      },
+      plannerAgentId: "planner-1",
+      plan: null,
+      baseRef: "main",
+      integration: null,
+      tasks: [
+        {
+          id: "t1",
+          title: "Task one",
+          files: ["a.ts"],
+          dependsOn: [],
+          status: "failed",
+          round: 0,
+          waitingPermission: false,
+          workspaceId: null,
+          branch: null,
+          implementerAgentId: null,
+          reviewerAgentIds: [],
+          verdict: null,
+          error: "Test suite exited 1",
+          attempt: 1,
+          previousAttempt: null,
+        },
+      ],
+      error: "1 task failed",
+      notes: [],
+      usage: { planner: { promptTokens: 1_000, cachedTokens: 600, outputTokens: 100 } },
+      createdAt: "2026-12-10T10:00:00.000Z",
+      updatedAt: "2026-12-10T10:01:00.000Z",
+    });
+    const card = toRunCard(parsedRun);
+    assert.equal(card.tasks[0].error, "Test suite exited 1");
+    assert.equal(card.usage?.planner?.cachedTokens, 600);
   });
 });

@@ -5,7 +5,8 @@ import { useEffect, useMemo } from "react";
 import { Text, View } from "react-native";
 import { errorMessage } from "../shared/format";
 import { approveRun, cancelRun, isActive, syncComposerTeam, type RunCard } from "../shared/run";
-import { COMPOSER_TEAM_KEY } from "../shared/settings";
+import { COMPOSER_TEAM_KEY, ROLES } from "../shared/settings";
+import { cachedShare, compactCount } from "../shared/usage";
 import { useText } from "./i18n";
 import { FollowUpActions } from "./follow-up-actions";
 import { Button, RoleChips, StatusDot } from "./kit";
@@ -72,15 +73,34 @@ export function RunCardView({ agentId, item, theme, layout }: PluginTimelineItem
       <RoleChips theme={theme} roles={card.roles} workflow={card.workflow} />
       {card.goal ? <Text style={styles.muted}>{card.goal}</Text> : null}
       {card.tasks.map((task) => (
-        <View key={task.id} style={styles.task}>
-          <StatusDot color={statusColor(theme, task.status, task.waitingPermission)} />
-          <Text style={styles.taskTitle} numberOfLines={1}>
-            {task.title}
-          </Text>
-          <Text style={styles.muted}>{taskStatusLabel(t, task)}</Text>
+        <View key={task.id} style={{ gap: 2 }}>
+          <View style={styles.task}>
+            <StatusDot color={statusColor(theme, task.status, task.waitingPermission)} />
+            <Text style={styles.taskTitle} numberOfLines={1}>
+              {task.title}
+            </Text>
+            <Text style={styles.muted}>{taskStatusLabel(t, task)}</Text>
+          </View>
+          {task.error && (task.status === "failed" || task.status === "blocked") ? (
+            <Text style={[styles.error, { paddingLeft: 16, fontSize: 12 }]} numberOfLines={2}>
+              {task.error}
+            </Text>
+          ) : null}
         </View>
       ))}
       {card.integrationBranch ? <Text style={styles.muted}>{t("run.branch", { branch: card.integrationBranch })}</Text> : null}
+      {card.usage
+        ? ROLES.map((role) => {
+            const usage = card.usage?.[role];
+            const share = usage ? cachedShare(usage) : null;
+            if (!usage || share === null) return null;
+            return (
+              <Text key={role} style={styles.muted}>
+                {t("run.cacheUsage", { role: t(`role.${role}`), tokens: compactCount(usage.promptTokens), share })}
+              </Text>
+            );
+          })
+        : null}
       {card.error ? <Text style={styles.error}>{card.error}</Text> : null}
       {card.checks?.plan ? (
         <Text style={styles.muted}>{t("workflow.checkLine", { check: t("workflow.checkPlan"), state: t(`check.${card.checks.plan}`) })}</Text>
