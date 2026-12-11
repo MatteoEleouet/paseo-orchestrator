@@ -51,6 +51,8 @@ export function useRoleRow(role: Role, { profiles, catalog, choice, onChange, co
     access,
     options: [...(role === "planner" && !composerPlanner ? [] : [unsetOption(role, t)]), ...catalog.options(MENU_ACCESS[role])],
     menuNote: catalog.note(MENU_ACCESS[role]),
+    menuLoading: catalog.loading,
+    menuError: catalog.error,
     current: !choice
       ? null
       : choice.profile !== UNSET_ROLE

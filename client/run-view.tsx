@@ -5,8 +5,6 @@ import { useMutation } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { errorMessage } from "../shared/format";
-import { ROLES } from "../shared/settings";
-import { cachedShare, compactCount, runTotalTokens } from "../shared/usage";
 import {
   approveRun,
   cancelRun,
@@ -25,10 +23,13 @@ import {
 import { AgentPill, type Navigation } from "./agent-pill";
 import { FollowUpActions } from "./follow-up-actions";
 import { useText, type Translate } from "./i18n";
-import { Button, RoleChips, StatusDot } from "./kit";
-import { statusColor, taskStatusLabel } from "./presentation";
+import { Button, RoleChips, RunNotes, StatusDot, UsageSummary } from "./kit";
+import { localCount, statusColor, taskStatusLabel } from "./presentation";
 
 type Action = "approve" | "cancel" | "cleanup" | "pause" | "resume";
+
+/** The steering instructions a run holds at most, as its schema caps them. */
+const MAX_STEERING = 20;
 
 export function RunView({
   run,
@@ -96,10 +97,9 @@ export function RunView({
   const active = isActive(run.status);
   const finished = TERMINAL_RUN_STATUSES.includes(run.status);
   const leftovers = run.integration !== null || run.tasks.some((task) => task.workspaceId !== null);
-  const usedTokens = runTotalTokens(run.usage);
-  const budgetLimit = run.workflow?.maxRunTokens ?? 0;
   const card = toRunCard(run);
-  const canSteer = (run.status === "planning" || run.status === "plan_ready" || run.status === "running" || canRetry(card)) && run.steering.length < 20;
+  const steerable = run.status === "planning" || run.status === "plan_ready" || run.status === "running" || canRetry(card);
+  const steeringFull = run.steering.length >= MAX_STEERING;
 
   return (
     <View style={styles.card}>
@@ -125,11 +125,7 @@ export function RunView({
           <AgentPill agentId={run.plannerAgentId} label={t("role.planner")} theme={theme} navigation={navigation} />
         </View>
       ) : null}
-      {run.notes.map((note, index) => (
-        <Text key={`${index}-${note}`} style={styles.muted}>
-          {note}
-        </Text>
-      ))}
+      <RunNotes theme={theme} notes={run.notes} />
       {run.plan ? <Markdown>{planMarkdown(t, run)}</Markdown> : null}
       {run.tasks.map((task) => (
         <TaskRow key={task.id} task={task} theme={theme} navigation={navigation} />
@@ -139,32 +135,7 @@ export function RunView({
           {t("run.integrationBranch", { branch: run.integration.branch })}
         </Text>
       ) : null}
-      {ROLES.map((role) => {
-        const usage = run.usage[role];
-        const share = usage ? cachedShare(usage) : null;
-        if (!usage || share === null) return null;
-        return (
-          <Text key={role} style={styles.muted}>
-            {t("run.cacheUsage", { role: t(`role.${role}`), tokens: compactCount(usage.promptTokens), share })}
-          </Text>
-        );
-      })}
-      {budgetLimit > 0 ? (
-        <Text
-          style={
-            usedTokens >= budgetLimit
-              ? styles.danger
-              : usedTokens >= budgetLimit * 0.8
-                ? { color: theme.colors.statusWarning, fontSize: 13 }
-                : styles.muted
-          }
-        >
-          {t(usedTokens >= budgetLimit ? "run.budgetExceeded" : "run.budgetUsage", {
-            used: compactCount(usedTokens),
-            limit: compactCount(budgetLimit),
-          })}
-        </Text>
-      ) : null}
+      <UsageSummary theme={theme} usage={run.usage} budget={run.workflow?.maxRunTokens ?? 0} />
       {run.planReview ? (
         <Text style={styles.muted}>{t("workflow.checkLine", { check: t("workflow.checkPlan"), state: t(`check.${run.planReview.status}`) })}</Text>
       ) : null}
@@ -189,7 +160,8 @@ export function RunView({
       ) : null}
       {run.error ? <Text style={styles.danger}>{run.error}</Text> : null}
       <FollowUpActions card={card} theme={theme} />
-      {canSteer ? (
+      {steerable && steeringFull ? <Text style={styles.muted}>{t("run.steeringFull")}</Text> : null}
+      {steerable && !steeringFull ? (
         <View style={{ gap: 6 }}>
           <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>{t("run.steerLabel")}</Text>
           <View style={styles.row}>
@@ -274,7 +246,7 @@ export function RunView({
 }
 
 function TaskRow({ task, theme, navigation }: { task: TaskState; theme: PluginTheme; navigation: Navigation }) {
-  const { t } = useText();
+  const { t, locale } = useText();
   const findings = task.verdict?.verdict === "CHANGES_REQUESTED" ? task.verdict.findings : [];
   return (
     <View style={{ gap: 4 }}>
@@ -283,7 +255,7 @@ function TaskRow({ task, theme, navigation }: { task: TaskState; theme: PluginTh
         <Text style={{ color: theme.colors.foreground, flexShrink: 1 }}>{task.title}</Text>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13, marginLeft: "auto" }}>
           {taskStatusLabel(t, task)}
-          {task.tokens > 0 ? ` · ${t("run.taskTokens", { tokens: compactCount(task.tokens) })}` : ""}
+          {task.tokens > 0 ? ` · ${t("run.taskTokens", { tokens: localCount(task.tokens, locale) })}` : ""}
         </Text>
       </View>
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, marginLeft: 16 }}>{task.files.join(", ")}</Text>

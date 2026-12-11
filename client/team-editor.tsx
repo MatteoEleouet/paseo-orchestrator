@@ -21,6 +21,9 @@ export interface TeamRow {
   options: ModelOption[];
   /** A line under the menu, such as why some providers are missing from it. */
   menuNote?: string;
+  /** The host is still listing its models, or could not: the menu says so. */
+  menuLoading?: boolean;
+  menuError?: string | null;
   /** The role's model now; it may sit outside `options`, such as a model picked elsewhere. */
   current: ModelOption | null;
   /** Absent when the model is fixed here. */
@@ -148,7 +151,7 @@ export function StepCard({
           <Text style={{ color: theme.colors.foreground, fontWeight: "700", fontSize: 15 }}>
             {number === undefined ? title : `${number}. ${title}`}
           </Text>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }} numberOfLines={1}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }} numberOfLines={3}>
             {hint}
           </Text>
         </View>
@@ -194,6 +197,8 @@ export function RoleControls({
         options={row.options}
         current={row.current}
         note={row.menuNote}
+        loading={row.menuLoading}
+        error={row.menuError}
         theme={theme}
         compact={compact}
         onSelect={(option) => {

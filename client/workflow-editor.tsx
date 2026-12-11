@@ -112,6 +112,12 @@ export interface WorkflowStep {
   badge?: string;
   row?: TeamRow;
   options: ReactNode;
+  /** The options most runs leave alone, folded under "Advanced options" until asked for. */
+  advanced?: ReactNode;
+  /** One of the advanced options differs from the default: the fold says so. */
+  advancedChanged?: boolean;
+  /** A card of the whole run rather than one of its steps: it takes no number. */
+  unnumbered?: boolean;
   /** The switch that turns the step on or off, shown beside its title. */
   toggle?: ReactNode;
   /** A step turned off: its settings stay, greyed out and inert, under a line that says so. */
@@ -120,15 +126,25 @@ export interface WorkflowStep {
 
 /** The steps in their order, each a card; a wide room puts the role on the left and the options on the right. */
 export function WorkflowEditor({ steps, theme }: { steps: WorkflowStep[]; theme: PluginTheme }) {
+  const { t } = useText();
   const [width, setWidth] = useState(0);
   // One model menu open at a time.
   const [openMenu, setOpenMenu] = useState<string | null>(null);
+  // The steps whose advanced options are unfolded.
+  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
   const twoColumns = width >= TWO_COLUMNS_MIN_WIDTH;
   // The left column takes about three fifths of the card, minus its padding.
   const roleWidth = twoColumns ? width * 0.58 - 32 : width - 32;
+  const toggleFold = (key: string) =>
+    setUnfolded((was) => {
+      const next = new Set(was);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  let number = 0;
   return (
     <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)} style={{ gap: 12 }}>
-      {steps.map((step, index) => (
+      {steps.map((step) => (
         <StepCard
           key={step.key}
           theme={theme}
@@ -137,7 +153,7 @@ export function WorkflowEditor({ steps, theme }: { steps: WorkflowStep[]; theme:
           title={step.title}
           hint={step.hint}
           badge={step.off ? undefined : step.badge}
-          number={index + 1}
+          number={step.unnumbered ? undefined : ++number}
           trailing={step.toggle}
         >
           {step.off ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{step.off.note}</Text> : null}
@@ -158,7 +174,26 @@ export function WorkflowEditor({ steps, theme }: { steps: WorkflowStep[]; theme:
                 />
               </View>
             ) : null}
-            <View style={{ flex: twoColumns ? 1 : undefined, minWidth: 0, gap: 14 }}>{step.options}</View>
+            <View style={{ flex: twoColumns ? 1 : undefined, minWidth: 0, gap: 14 }}>
+              {step.options}
+              {step.advanced ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: unfolded.has(step.key) }}
+                  onPress={() => toggleFold(step.key)}
+                  hitSlop={6}
+                  style={{ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start" }}
+                >
+                  <Icon name={unfolded.has(step.key) ? "ChevronUp" : "ChevronDown"} size={14} color={theme.colors.accent} />
+                  <Text style={{ color: theme.colors.accent, fontSize: 13, fontWeight: "600" }}>
+                    {unfolded.has(step.key)
+                      ? t("workflow.hideAdvanced")
+                      : t(step.advancedChanged ? "workflow.advancedChanged" : "workflow.advanced")}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {step.advanced && unfolded.has(step.key) ? step.advanced : null}
+            </View>
           </View>
         </StepCard>
       ))}
@@ -166,13 +201,17 @@ export function WorkflowEditor({ steps, theme }: { steps: WorkflowStep[]; theme:
   );
 }
 
-/** A labelled option, with what it does under its label and whether it still follows the default. */
+/**
+ * A labelled option, with what it does under its label and whether it still follows the default. A switch or a
+ * stepper sits beside the label; a group of chips, `stacked`, goes under it, where it has the whole width.
+ */
 export function OptionRow({
   theme,
   label,
   hint,
   isDefault,
   onReset,
+  stacked = false,
   children,
 }: {
   theme: PluginTheme;
@@ -180,6 +219,7 @@ export function OptionRow({
   hint?: string;
   isDefault: boolean;
   onReset(): void;
+  stacked?: boolean;
   children: ReactNode;
 }) {
   const { t } = useText();
@@ -187,8 +227,9 @@ export function OptionRow({
     <View style={{ gap: 6 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
         <Text style={{ flex: 1, color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>{label}</Text>
-        {children}
+        {stacked ? null : children}
       </View>
+      {stacked ? children : null}
       {hint ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{hint}</Text> : null}
       {/* Quiet while it follows the settings; once changed, a link brings the settings' value back. */}
       {isDefault ? null : (
@@ -200,9 +241,21 @@ export function OptionRow({
   );
 }
 
-export function OptionSwitch({ theme, value, onChange }: { theme: PluginTheme; value: boolean; onChange(value: boolean): void }) {
+/** A switch, named for screen readers after the option it turns on or off. */
+export function OptionSwitch({
+  theme,
+  label,
+  value,
+  onChange,
+}: {
+  theme: PluginTheme;
+  label: string;
+  value: boolean;
+  onChange(value: boolean): void;
+}) {
   return (
     <Switch
+      accessibilityLabel={label}
       value={value}
       onValueChange={onChange}
       trackColor={{ false: theme.colors.border, true: theme.colors.accent }}
@@ -530,6 +583,8 @@ export function FallbackEditor({
         <ModelMenu
           options={options}
           current={null}
+          loading={catalog.loading}
+          error={catalog.error}
           theme={theme}
           compact={compact}
           onSelect={(option) => {
