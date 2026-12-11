@@ -213,10 +213,20 @@ async function gitSetup(dir: string): Promise<string> {
  * edit, stage or even commit, and none of that may reach the merge unreviewed. What cannot be undone
  * safely fails the task instead: a reviewer that left the branch, or changed git's configuration or hooks.
  */
-export async function restoreReviewedState(dir: string, state: ReviewedState): Promise<void> {
+export async function restoreReviewedState(
+  dir: string,
+  state: ReviewedState,
+  actor: "reviewer" | "verification" = "reviewer",
+): Promise<void> {
   const branch = await git(dir, ["rev-parse", "--abbrev-ref", "HEAD"]);
-  if (branch !== state.branch) throw new UserError((t) => t.reviewerLeftBranch(state.branch, branch));
-  if ((await gitSetup(dir)) !== state.setup) throw new UserError((t) => t.reviewerChangedGitSetup());
+  if (branch !== state.branch) {
+    throw new UserError((t) =>
+      actor === "verification" ? t.verificationLeftBranch(state.branch, branch) : t.reviewerLeftBranch(state.branch, branch),
+    );
+  }
+  if ((await gitSetup(dir)) !== state.setup) {
+    throw new UserError((t) => (actor === "verification" ? t.verificationChangedGitSetup() : t.reviewerChangedGitSetup()));
+  }
   await git(dir, ["reset", "--soft", state.head]);
   await git(dir, ["read-tree", state.tree]);
   await git(dir, ["checkout-index", "--all", "--force"]);
@@ -298,6 +308,42 @@ export async function mergeBranch(dir: string, branch: string, message: string):
  * cleanly), or, when markers cannot show a conflict, the task to `redo` on the new base.
  */
 export type Replay = { redo: false; conflicts: string[] } | { redo: true; files: string[] };
+
+/** Discards any uncommitted or untracked leftovers in `dir` before retrying from its last commit. */
+export async function discardUncommitted(dir: string): Promise<void> {
+  await git(dir, ["reset", "--hard", "HEAD"], WRITE_TIMEOUT_MS);
+  await git(dir, ["clean", "-fd", "--quiet"], WRITE_TIMEOUT_MS);
+}
+
+/**
+ * Extracts every uncommitted/staged change made in `fromDir` since `fromBase` as a binary-safe patch and applies it
+ * into `toDir` only if `git apply --check` succeeds cleanly. Never mutates `toDir` on conflict.
+ */
+export async function applyWorktreeChanges(
+  fromDir: string,
+  fromBase: string,
+  toDir: string,
+): Promise<{ applied: boolean; stat: string; diff: string; error?: string }> {
+  const [baseTree, after] = await Promise.all([treeOf(fromDir, fromBase), workingTree(fromDir)]);
+  if (after === baseTree) return { applied: true, stat: "", diff: "" };
+  const [{ stat, diff }, folder] = await Promise.all([
+    treeChanges(fromDir, baseTree, after),
+    mkdtemp(join(tmpdir(), "orchestrator-apply-")),
+  ]);
+  const patch = join(folder, "changes.patch");
+  try {
+    await git(fromDir, ["diff", "--binary", ...PLAIN_DIFF, `--output=${patch}`, baseTree, after], WRITE_TIMEOUT_MS);
+    try {
+      await git(toDir, ["apply", "--check", patch], WRITE_TIMEOUT_MS);
+    } catch (error) {
+      return { applied: false, stat, diff, error: gitReason(error) };
+    }
+    await git(toDir, ["apply", patch], WRITE_TIMEOUT_MS);
+    return { applied: true, stat, diff };
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+}
 
 /**
  * Replays a task's committed work on top of `onto`, which other tasks moved since the task branched off.

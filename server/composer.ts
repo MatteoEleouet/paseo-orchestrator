@@ -113,11 +113,12 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
       slot: z.string().trim().min(1).max(40).optional(),
       wait: z.boolean().optional(),
       files: z.array(z.string().trim().min(1)).max(50).optional(),
+      worktree: z.boolean().optional(),
     }),
-    async execute({ brief, slot, wait, files }, { agent, paseo, signal }) {
+    async execute({ brief, slot, wait, files, worktree }, { agent, paseo, signal }) {
       const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
       try {
-        return { text: await engine.delegate(agent.id, brief, paseo, { slot, wait, files, signal }) };
+        return { text: await engine.delegate(agent.id, brief, paseo, { slot, wait, files, worktree, signal }) };
       } catch (error) {
         return { text: messageIn(locale, error), isError: true };
       }

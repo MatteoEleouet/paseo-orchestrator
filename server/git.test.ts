@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import {
+  applyWorktreeChanges,
   filesWithConflictMarkers,
   freshestBase,
   keepLeftovers,
@@ -493,5 +494,40 @@ describe("freshestBase", () => {
     assert.ok(result.fetchError);
     // Git's own reason, not Node's "Command failed: git fetch …" line.
     assert.ok(!result.fetchError.startsWith("Command failed"), result.fetchError);
+  });
+});
+
+describe("applyWorktreeChanges", () => {
+  it("applies tracked and untracked changes cleanly into another checkout and refuses conflicts without mutating it", async () => {
+    const mainDir = await mkdtemp(join(tmpdir(), "orchestrator-apply-main-"));
+    const wtRoot = await mkdtemp(join(tmpdir(), "orchestrator-apply-wt-"));
+    roots.push(mainDir, wtRoot);
+    git(mainDir, "init", "--quiet", "--initial-branch=main");
+    git(mainDir, "config", "user.name", "Test");
+    git(mainDir, "config", "user.email", "test@example.com");
+    git(mainDir, "config", "core.autocrlf", "false");
+    await writeFile(join(mainDir, "shared.txt"), "line 1\n");
+    git(mainDir, "add", "-A");
+    git(mainDir, "commit", "--quiet", "-m", "init");
+
+    const wtDir = join(wtRoot, "side");
+    git(mainDir, "worktree", "add", "--quiet", "-b", "side-branch", wtDir, "main");
+    const wtBase = git(wtDir, "rev-parse", "HEAD");
+    await writeFile(join(wtDir, "shared.txt"), "line 1\nfrom sidekick\n");
+    await writeFile(join(wtDir, "added.txt"), "brand new\n");
+
+    const clean = await applyWorktreeChanges(wtDir, wtBase, mainDir);
+    assert.equal(clean.applied, true);
+    assert.match(clean.stat, /shared\.txt/);
+    assert.match(clean.stat, /added\.txt/);
+    assert.equal(await readFile(join(mainDir, "shared.txt"), "utf8"), "line 1\nfrom sidekick\n");
+    assert.equal(await readFile(join(mainDir, "added.txt"), "utf8"), "brand new\n");
+
+    // Divergent edit on mainDir must conflict without overwriting mainDir.
+    await writeFile(join(mainDir, "shared.txt"), "main conflicting edit\n");
+    const conflict = await applyWorktreeChanges(wtDir, wtBase, mainDir);
+    assert.equal(conflict.applied, false);
+    assert.ok(conflict.error);
+    assert.equal(await readFile(join(mainDir, "shared.txt"), "utf8"), "main conflicting edit\n");
   });
 });

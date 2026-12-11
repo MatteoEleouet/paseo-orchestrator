@@ -61,9 +61,11 @@ import {
 } from "./agents";
 import { githubRepoOf, openGitHubPullRequest, requireGitHubCli } from "./forge";
 import {
+  applyWorktreeChanges,
   commitReviewed,
   commonDir,
   currentBranch,
+  discardUncommitted,
   filesWithConflictMarkers,
   freshestBase,
   hasTrackedChanges,
@@ -95,6 +97,7 @@ import {
   companionReviewNote,
   companionReviewPrompt,
   consolidateSidekickReports,
+  integrationVerifyFixPrompt,
   REVIEW_SHAPE_REMINDER,
   advisorQuestion,
   escalationPrompt,
@@ -106,6 +109,9 @@ import {
   sidekickPrompt,
   sidekickReport,
   type SidekickChanges,
+  type VerifyEvidence,
+  verifyFailedVerdict,
+  verifyFixPrompt,
   conflictMarkersVerdict,
   conflictPrompt,
   finalFixPrompt,
@@ -124,6 +130,7 @@ import {
   reviewerPrompt,
   reviewFollowUpPrompt,
 } from "./prompts";
+import { runVerifyCommand, type VerifyResult } from "./verify";
 import { KeyedQueue } from "./queue";
 import {
   composerRoles,
@@ -144,7 +151,18 @@ type TurnStart = Parameters<typeof finishTurn>[1];
 interface Limits
   extends Pick<
     Workflow,
-    "parallel" | "fixRounds" | "freshReviewer" | "delivery" | "review" | "reviewBy" | "planReview" | "finalReview" | "escalate"
+    | "parallel"
+    | "fixRounds"
+    | "freshReviewer"
+    | "delivery"
+    | "review"
+    | "reviewBy"
+    | "planReview"
+    | "finalReview"
+    | "escalate"
+    | "backgroundWorkers"
+    | "runVerifyCommand"
+    | "integrationVerifyCommand"
   > {
   planMs: number;
   implementMs: number;
@@ -185,13 +203,18 @@ interface ActiveSidekickTask {
   id: string;
   leadId: string;
   slot: string;
+  /** Physical pool key (`pool-1`..`pool-N`) for checkout reuse, or unique `wt-*` key for isolated worktree tasks. */
+  poolKey: string;
   modelLabel: string;
   agent: AgentHandle | null;
+  worktreeWorkspaceId: string | null;
+  worktreeBranch: string | null;
   lead: AgentHandle;
   startedAt: number;
   abortController: AbortController;
   done: Promise<string>;
   resolveDone(report: string): void;
+  turnSettled: Promise<void>;
   consumedByWait: boolean;
   cancelled: boolean;
   report: string | null;
@@ -230,6 +253,10 @@ export class Engine {
   private readonly companionReviews = new KeyedQueue();
   /** In-flight delegated sidekick turns, keyed by lead agent id then task id. */
   private readonly activeSidekickTasks = new Map<string, Map<string, ActiveSidekickTask>>();
+  /** Last logical slot -> poolKey affinity per lead so follow-ups keep prompt cache without growing open chats. */
+  private readonly slotAffinity = new Map<string, Map<string, string>>();
+  /** Serializes applying isolated sidekick worktree patches into each lead's checkout. */
+  private readonly leadMerges = new KeyedQueue();
   /** Finished async sidekick reports waiting for the rest of the wave (or `wait_delegates`). */
   private readonly bufferedSidekickReports = new Map<string, Array<{ taskId: string; slot: string; report: string }>>();
   /** One task review at a time in a planner's conversation, for a workflow where the planner reviews. */
@@ -482,6 +509,7 @@ export class Engine {
               return this.nextFallback(paseo, settings, "planner", tried, "planner", advisorFallbacks);
             });
 
+      const workflow = workflowOf(settings, team.workflow);
       while (currentAdvisor) {
         if (signal.aborted) throw new UserError((t) => t.runCancelled());
         const timeoutMs = remainingMs();
@@ -489,8 +517,9 @@ export class Engine {
         const advisor = await paseo.workspaces.ref(snapshot.workspaceId).agents.create({
           config: agentConfig(currentAdvisor, "planner"),
           title: SERVER_TEXT[team.locale].advisorTitle(),
-          prompt: advisorPrompt(question, workflowOf(settings, team.workflow).instructions.advisor),
+          prompt: advisorPrompt(question, workflow.instructions.advisor),
           parent: executorId,
+          background: workflow.backgroundWorkers,
           labels: { "orchestrator.role": "advisor" },
           metadata: { [WORKER_KEY]: "advisor" },
         });
@@ -527,7 +556,14 @@ export class Engine {
   reviewCompanion(
     paseo: PaseoApi,
     ownerId: string,
-    { what, asked, from, to, files }: { what: string; asked: string; from: string; to: string; files?: readonly string[] },
+    {
+      what,
+      asked,
+      from,
+      to,
+      files,
+      target,
+    }: { what: string; asked: string; from: string; to: string; files?: readonly string[]; target?: { workspaceId: string; cwd: string } },
   ): Promise<Verdict | null> {
     return this.companionReviews.run(ownerId, async () => {
       const owner = paseo.agents.ref(ownerId);
@@ -535,7 +571,9 @@ export class Engine {
       const snapshot = owner.current();
       const team = composerTeamOf(snapshot?.metadata);
       if (!team || !snapshot?.workspaceId) throw new UserError((t) => t.executorWithoutWorkspace());
-      const changes = await treeChanges(snapshot.cwd, from, to, files);
+      const reviewCwd = target?.cwd ?? snapshot.cwd;
+      const reviewWorkspaceId = target?.workspaceId ?? snapshot.workspaceId;
+      const changes = await treeChanges(reviewCwd, from, to, files);
       if (changes.diff === "") return null;
       const settings = await this.readSettings();
       const workflow = workflowOf(settings, team.workflow);
@@ -568,39 +606,41 @@ export class Engine {
         throw new UserError((t) => t.stepFailed(t.reviewerTitle(), verdict.error));
       };
       const choice = JSON.stringify([picked.profile, picked.thinking]);
-      const known = AdvisorRefSchema.safeParse(snapshot.metadata?.[COMPANION_REVIEWER_KEY]).data;
       const profile = resolveProfile(settings.profiles, picked.profile);
       if (!profile) throw new UserError((t) => t.notAProfileOrModel(t.reviewerTitle(), picked.profile));
+      const thinking = picked.thinking ?? profile.thinking;
+      const reviewerProfile = { ...profile, ...(thinking ? { thinking } : {}) };
       const tried = new Set<string>([modelRef(profile.provider, profile.model)]);
 
       let quotaFailedOnKnown = false;
       let lastError: Message = (t) => t.agentFailed();
 
-      if (known) {
-        const reviewer = paseo.agents.ref(known.id);
-        const current = await reviewer.refresh().then(() => reviewer.current(), () => null);
-        const alive = current !== null && !current.archivedAt;
-        if (alive && known.choice === choice) {
-          if (current.provider && current.model) tried.add(modelRef(current.provider, current.model));
-          const prompt = companionReviewFollowUp(what, asked, changes.stat, changes.diff);
-          try {
-            return await parsed(reviewer, (ms) =>
-              reviewer.run(prompt, { timeoutMs: ms, sourceAgentId: ownerId, activeTurnBehavior: "queue" }),
-            );
-          } catch (error) {
-            if (!(error instanceof QuotaError)) throw error;
-            quotaFailedOnKnown = true;
-            lastError = error.describe;
+      if (!target) {
+        const known = AdvisorRefSchema.safeParse(snapshot.metadata?.[COMPANION_REVIEWER_KEY]).data;
+        if (known) {
+          const reviewer = paseo.agents.ref(known.id);
+          const current = await reviewer.refresh().then(() => reviewer.current(), () => null);
+          const alive = current !== null && !current.archivedAt;
+          if (alive && known.choice === choice) {
+            if (current.provider && current.model) tried.add(modelRef(current.provider, current.model));
+            const prompt = companionReviewFollowUp(what, asked, changes.stat, changes.diff);
+            try {
+              return await parsed(reviewer, (ms) =>
+                reviewer.run(prompt, { timeoutMs: ms, sourceAgentId: ownerId, activeTurnBehavior: "queue" }),
+              );
+            } catch (error) {
+              if (!(error instanceof QuotaError)) throw error;
+              quotaFailedOnKnown = true;
+              lastError = error.describe;
+              await archiveAgent(reviewer);
+            }
+          } else if (alive) {
             await archiveAgent(reviewer);
           }
-        } else if (alive) {
-          await archiveAgent(reviewer);
         }
       }
 
-      const thinking = picked.thinking ?? profile.thinking;
-      const reviewerProfile = { ...profile, ...(thinking ? { thinking } : {}) };
-      // Read-only, as a planner: it reads the user's own checkout, where nothing would undo a change.
+      // Read-only, as a planner: it reads the user's own checkout (or ephemeral worktree).
       let currentReviewer: Profile | null = quotaFailedOnKnown
         ? await this.nextFallback(paseo, settings, "reviewer", tried, "planner", workflow.fallbacks.reviewer)
         : await prepareRoles(
@@ -616,22 +656,27 @@ export class Engine {
             });
 
       while (currentReviewer) {
-        const reviewer = await paseo.workspaces.ref(snapshot.workspaceId).agents.create({
+        const reviewer = await paseo.workspaces.ref(reviewWorkspaceId).agents.create({
           config: agentConfig(currentReviewer, "planner"),
           title: SERVER_TEXT[team.locale].reviewerTitle(),
           prompt: companionReviewPrompt(what, asked, changes.stat, changes.diff, workflow.instructions.reviewer),
           parent: ownerId,
+          background: workflow.backgroundWorkers,
           labels: { "orchestrator.role": "reviewer" },
           metadata: { [WORKER_KEY]: "reviewer" },
         });
-        try {
-          await owner.setMetadata({ [COMPANION_REVIEWER_KEY]: { id: reviewer.id, choice } });
-        } catch (error) {
-          await archiveAgent(reviewer);
-          throw error;
+        if (!target) {
+          try {
+            await owner.setMetadata({ [COMPANION_REVIEWER_KEY]: { id: reviewer.id, choice } });
+          } catch (error) {
+            await archiveAgent(reviewer);
+            throw error;
+          }
         }
         try {
-          return await parsed(reviewer, (ms) => reviewer.waitForFinish(ms));
+          const outcome = await parsed(reviewer, (ms) => reviewer.waitForFinish(ms));
+          if (target) await archiveAgent(reviewer);
+          return outcome;
         } catch (error) {
           await archiveAgent(reviewer);
           if (!(error instanceof QuotaError)) throw error;
@@ -644,15 +689,15 @@ export class Engine {
   }
 
   /**
-   * The lead pattern: hands a brief to a sidekick slot (up to `workflow.parallel` slots in parallel) in the lead's
-   * workspace. With `wait: true`, returns the report + inline diff directly in this turn; otherwise batches
-   * parallel async results into a single wake-up (or `wait_delegates`).
+   * The lead pattern: hands a brief to a bounded pool of reusable sidekick workers in the lead's workspace
+   * (or to an isolated temporary git worktree when `worktree: true`). With `wait: true`, returns the report +
+   * inline diff directly in this turn; otherwise batches parallel async results into a single wake-up (or `wait_delegates`).
    */
   async delegate(
     leadId: string,
     brief: string,
     paseo: PaseoApi,
-    opts?: { slot?: string; wait?: boolean; files?: string[]; signal?: AbortSignal },
+    opts?: { slot?: string; wait?: boolean; files?: string[]; worktree?: boolean; signal?: AbortSignal },
   ): Promise<string> {
     const { task, immediateReply, cancelledText, stillRunningText } = await this.sidekicks.run(leadId, async () => {
       const lead = paseo.agents.ref(leadId);
@@ -671,38 +716,105 @@ export class Engine {
       const workflow = workflowOf(settings, team.workflow);
       const maxSlots = Math.max(1, workflow.parallel);
       const requested = normalizeSlot(opts?.slot);
+      const isWorktree = Boolean(opts?.worktree);
       const reviewing = workflow.companionReview;
       const checkout = snapshot.cwd;
       const text = SERVER_TEXT[team.locale];
       const scopedFiles = opts?.files?.map((f) => f.trim()).filter(Boolean);
       const files = scopedFiles && scopedFiles.length > 0 ? scopedFiles : undefined;
+      const background = workflow.backgroundWorkers;
 
-      const storedMap = SidekicksMapSchema.safeParse(snapshot.metadata?.[SIDEKICKS_KEY]).data ?? {};
-      const legacy = AdvisorRefSchema.safeParse(snapshot.metadata?.[SIDEKICK_KEY]).data;
-      const initialMap: Record<string, { id: string; choice: string }> = {
-        ...storedMap,
-        ...(legacy && !storedMap.default ? { default: legacy } : {}),
-      };
-      const knownSlots = new Set<string>();
+      const sourceBranch = isWorktree ? await currentBranch(checkout) : null;
+
+      let poolKey: string;
+      let queued = false;
       const modelLabels = new Map<string, string>();
-      for (const [slotName, entry] of Object.entries(initialMap)) {
-        const existing = paseo.agents.ref(entry.id);
-        const current = await existing.refresh().then(() => existing.current(), () => null);
-        if (current && !current.archivedAt) {
-          knownSlots.add(slotName);
-          if (current.model) modelLabels.set(slotName, current.model);
-        }
-      }
-      for (const entry of this.activeSidekickTasks.get(leadId)?.values() ?? []) {
-        if (!entry.cancelled) knownSlots.add(entry.slot);
-      }
 
-      let targetSlot = requested;
-      let queued = this.isSlotBusy(leadId, targetSlot);
-      if (!knownSlots.has(targetSlot) && knownSlots.size >= maxSlots) {
-        const idleSlot = [...knownSlots].find((name) => !this.isSlotBusy(leadId, name));
-        targetSlot = idleSlot ?? [...knownSlots][0];
-        queued = this.isSlotBusy(leadId, targetSlot);
+      if (isWorktree) {
+        poolKey = `wt-${randomUUID().slice(0, 8)}`;
+        queued = this.isWorktreeSlotBusy(leadId, requested);
+      } else {
+        const storedMap = SidekicksMapSchema.safeParse(snapshot.metadata?.[SIDEKICKS_KEY]).data ?? {};
+        const legacy = AdvisorRefSchema.safeParse(snapshot.metadata?.[SIDEKICK_KEY]).data;
+        const rawMap: Record<string, { id: string; choice: string }> = {
+          ...storedMap,
+          ...(legacy && !storedMap.default ? { default: legacy } : {}),
+        };
+        const poolKeys = Array.from({ length: maxSlots }, (_, idx) => `pool-${idx + 1}`);
+        const validPoolSet = new Set(poolKeys);
+        const livePool: Record<string, { id: string; choice: string }> = {};
+        const legacyEntries: Array<[string, { id: string; choice: string }]> = [];
+        const excessToArchive: AgentHandle[] = [];
+        let needsPersist = Boolean(legacy);
+
+        for (const [key, entry] of Object.entries(rawMap)) {
+          const ref = paseo.agents.ref(entry.id);
+          const current = await ref.refresh().then(() => ref.current(), () => null);
+          if (!current || current.archivedAt) {
+            needsPersist = true;
+            continue;
+          }
+          if (current.model) modelLabels.set(key, current.model);
+          if (validPoolSet.has(key)) {
+            livePool[key] = entry;
+          } else {
+            needsPersist = true;
+            legacyEntries.push([key, entry]);
+          }
+        }
+
+        let affinity = this.slotAffinity.get(leadId);
+        if (!affinity) {
+          affinity = new Map();
+          this.slotAffinity.set(leadId, affinity);
+        }
+        // Preserve `default` and other legacy keys by mapping them into free `pool-*` slots without spawning extra chats.
+        const sortedLegacy = legacyEntries.sort(([a], [b]) => (a === "default" ? -1 : b === "default" ? 1 : a.localeCompare(b)));
+        for (const [oldKey, entry] of sortedLegacy) {
+          const freeKey = poolKeys.find((pk) => !(pk in livePool) && !this.isPoolKeyBusy(leadId, pk));
+          if (freeKey) {
+            livePool[freeKey] = entry;
+            if (modelLabels.has(oldKey)) modelLabels.set(freeKey, modelLabels.get(oldKey)!);
+            if (!affinity.has(oldKey)) affinity.set(oldKey, freeKey);
+          } else if (!this.isPoolKeyBusy(leadId, oldKey)) {
+            excessToArchive.push(paseo.agents.ref(entry.id));
+          }
+        }
+        if (excessToArchive.length > 0) await Promise.all(excessToArchive.map(archiveAgent));
+        if (needsPersist) {
+          await saveSidekickPool(lead, livePool);
+        }
+
+        const activePoolForSlot = [...(this.activeSidekickTasks.get(leadId)?.values() ?? [])].find(
+          (entry) => !entry.cancelled && !entry.worktreeWorkspaceId && entry.slot === requested && validPoolSet.has(entry.poolKey),
+        );
+        if (activePoolForSlot) {
+          poolKey = activePoolForSlot.poolKey;
+          queued = true;
+        } else {
+          const claimedPools = new Set(affinity.values());
+          const affinityPool = affinity.get(requested);
+          if (affinityPool && validPoolSet.has(affinityPool) && !this.isPoolKeyBusy(leadId, affinityPool)) {
+            poolKey = affinityPool;
+          } else {
+            const idleUnclaimed = poolKeys.find(
+              (pk) => pk in livePool && !claimedPools.has(pk) && !this.isPoolKeyBusy(leadId, pk),
+            );
+            const idleLive = idleUnclaimed ?? poolKeys.find((pk) => pk in livePool && !this.isPoolKeyBusy(leadId, pk));
+            const freeUnused = poolKeys.find((pk) => !(pk in livePool) && !this.isPoolKeyBusy(leadId, pk));
+            if (idleLive) {
+              poolKey = idleLive;
+            } else if (freeUnused) {
+              poolKey = freeUnused;
+            } else {
+              poolKey = poolKeys.reduce((best, pk) =>
+                this.poolLoad(leadId, pk) < this.poolLoad(leadId, best) ? pk : best,
+              );
+              queued = true;
+            }
+          }
+        }
+        affinity.set(requested, poolKey);
       }
 
       const profile = resolveProfile(settings.profiles, picked.profile);
@@ -712,100 +824,104 @@ export class Engine {
       const chosen = { ...profile, ...(thinking ? { thinking } : {}), ...(mode ? { writeMode: mode } : {}) };
       const prepared = await prepareRoles(paseo, { planner: chosen, implementer: chosen, reviewer: chosen }, ["implementer"]);
       const activeProfile = prepared.implementer;
-      const initialLabel = modelLabels.get(targetSlot) ?? activeProfile.label;
+      const initialLabel = modelLabels.get(poolKey) ?? activeProfile.label;
 
       const abortController = new AbortController();
       let resolveDone!: (report: string) => void;
       const done = new Promise<string>((resolve) => {
         resolveDone = resolve;
       });
+      let resolveTurnSettled!: () => void;
+      const turnSettled = new Promise<void>((resolve) => {
+        resolveTurnSettled = resolve;
+      });
       const slotTask: ActiveSidekickTask = {
         id: randomUUID(),
         leadId,
-        slot: targetSlot,
+        slot: requested,
+        poolKey,
         modelLabel: initialLabel,
         agent: null,
+        worktreeWorkspaceId: null,
+        worktreeBranch: null,
         lead,
         startedAt: Date.now(),
         abortController,
         done,
         resolveDone,
+        turnSettled,
         consumedByWait: Boolean(opts?.wait),
         cancelled: false,
         report: null,
       };
       this.registerSidekickTask(slotTask);
 
-      // One brief at a time per slot; worker creation/reuse happens inside `sidekickTurns` so queued briefs never touch an archived handle.
-      const slotQueueKey = `${leadId}:${targetSlot}`;
+      // Pool tasks serialize per pool worker; isolated worktree tasks serialize per logical slot.
+      const slotQueueKey = isWorktree ? `wt:${leadId}:${requested}` : `${leadId}:${poolKey}`;
       const options: TurnOptions = {
         timeoutMs: minutes(settings.timeoutMinutes.implement),
         signal: abortController.signal,
         access: "write",
         onPermission: IGNORE_PERMISSION,
       };
+      const poolIndex = Number(poolKey.replace(/^pool-/, "")) || 1;
+      const poolTitle = isWorktree
+        ? text.sidekickWorktreeTitle(requested)
+        : maxSlots === 1
+          ? text.sidekickTitle()
+          : text.sidekickPoolTitle(poolIndex);
+
       void this.sidekickTurns.run(slotQueueKey, async () => {
         let worker: AgentHandle | null = null;
+        let wtWorkspace: WorkspaceHandle | null = null;
+        let wtDir: string | null = null;
+        let wtBase: string | null = null;
+        let wtBranch: string | null = null;
+        let worktreeHandled = false;
         try {
           if (slotTask.cancelled) return;
 
+          let workWorkspaceId = workspaceId;
+          let workDir = checkout;
           let before: string | null = null;
           let start!: TurnStart;
           let activeLabel = activeProfile.label;
           let currentProvider = activeProfile.provider;
           let currentModel = activeProfile.model;
 
-          const resolved = await this.sidekicks.run(leadId, async () => {
-            if (slotTask.cancelled) return null;
-            await lead.refresh().catch(() => null);
-            const curMeta = lead.current()?.metadata;
-            const curStored = SidekicksMapSchema.safeParse(curMeta?.[SIDEKICKS_KEY]).data ?? {};
-            const curLegacy = AdvisorRefSchema.safeParse(curMeta?.[SIDEKICK_KEY]).data;
-            const slotMap: Record<string, { id: string; choice: string }> = {
-              ...curStored,
-              ...(curLegacy && !curStored.default ? { default: curLegacy } : {}),
-            };
-            const existingEntry = slotMap[targetSlot];
-            if (existingEntry) {
-              const existing = paseo.agents.ref(existingEntry.id);
-              const current = await existing.refresh().then(() => existing.current(), () => null);
-              if (current && !current.archivedAt && existingEntry.choice === choice) {
-                return { existing, current };
-              }
-              if (current && !current.archivedAt) await archiveAgent(existing);
-              delete slotMap[targetSlot];
-              await lead
-                .setMetadata({
-                  [SIDEKICKS_KEY]: slotMap,
-                  ...(targetSlot === "default" ? { [SIDEKICK_KEY]: null } : {}),
-                })
-                .catch(() => undefined);
-            }
-            return { slotMap };
-          });
-
-          if (!resolved || slotTask.cancelled) return;
-
-          if ("existing" in resolved && resolved.existing) {
-            const existing = resolved.existing;
-            worker = existing;
-            slotTask.agent = existing;
-            if (resolved.current.model) activeLabel = resolved.current.model;
-            if (resolved.current.provider && resolved.current.model) {
-              currentProvider = resolved.current.provider;
-              currentModel = resolved.current.model;
-            }
-            slotTask.modelLabel = activeLabel;
-            before = await workingTree(checkout).catch(() => null);
-            start = (ms) => existing.run(sidekickBrief(brief), { timeoutMs: ms, sourceAgentId: leadId, activeTurnBehavior: "queue" });
-          } else {
-            before = await workingTree(checkout).catch(() => null);
-            const created = await paseo.workspaces.ref(workspaceId).agents.create({
+          if (isWorktree) {
+            const shortId = randomUUID().slice(0, 8);
+            wtBranch = `orchestrator/sidekick-${shortId}`;
+            const worktreeSlug = `orchestrator-sk-${shortId}`;
+            wtWorkspace = await paseo.workspaces.create({
+              source: {
+                kind: "worktree",
+                cwd: checkout,
+                action: "branch-off",
+                refName: sourceBranch!,
+                branchName: wtBranch,
+                worktreeSlug,
+              },
+              title: text.sidekickWorktreeTitle(requested),
+              background,
+            });
+            slotTask.worktreeWorkspaceId = wtWorkspace.id;
+            slotTask.worktreeBranch = wtBranch;
+            if (slotTask.cancelled) return;
+            wtDir = await directoryOf(wtWorkspace);
+            wtBranch = await currentBranch(wtDir);
+            slotTask.worktreeBranch = wtBranch;
+            wtBase = await headOf(wtDir);
+            workWorkspaceId = wtWorkspace.id;
+            workDir = wtDir;
+            before = await treeOf(wtDir, wtBase);
+            const created = await paseo.workspaces.ref(workWorkspaceId).agents.create({
               config: agentConfig(activeProfile, "implementer"),
-              title: targetSlot === "default" ? text.sidekickTitle() : text.sidekickSlotTitle(targetSlot),
+              title: poolTitle,
               prompt: sidekickPrompt(brief, workflow.instructions.sidekick),
               parent: leadId,
-              labels: { "orchestrator.role": "sidekick", "orchestrator.slot": targetSlot },
+              background,
+              labels: { "orchestrator.role": "sidekick", "orchestrator.slot": requested, "orchestrator.worktree": "true" },
               metadata: { [WORKER_KEY]: "sidekick" },
             });
             if (slotTask.cancelled) {
@@ -814,31 +930,83 @@ export class Engine {
             }
             worker = created;
             slotTask.agent = created;
-            await this.sidekicks.run(leadId, async () => {
+            start = (ms) => created.waitForFinish(ms);
+          } else {
+            const resolved = await this.sidekicks.run(leadId, async () => {
+              if (slotTask.cancelled) return null;
+              await lead.refresh().catch(() => null);
+              const curMeta = lead.current()?.metadata;
+              const curStored = SidekicksMapSchema.safeParse(curMeta?.[SIDEKICKS_KEY]).data ?? {};
+              const existingEntry = curStored[poolKey];
+              if (existingEntry) {
+                const existing = paseo.agents.ref(existingEntry.id);
+                const current = await existing.refresh().then(() => existing.current(), () => null);
+                if (current && !current.archivedAt && existingEntry.choice === choice) {
+                  return { existing, current };
+                }
+                if (current && !current.archivedAt) await archiveAgent(existing);
+                const slotMap = { ...curStored };
+                delete slotMap[poolKey];
+                await saveSidekickPool(lead, slotMap);
+                return { slotMap };
+              }
+              return { slotMap: curStored };
+            });
+
+            if (!resolved || slotTask.cancelled) return;
+
+            if ("existing" in resolved && resolved.existing) {
+              const existing = resolved.existing;
+              worker = existing;
+              slotTask.agent = existing;
+              if (resolved.current.model) activeLabel = resolved.current.model;
+              if (resolved.current.provider && resolved.current.model) {
+                currentProvider = resolved.current.provider;
+                currentModel = resolved.current.model;
+              }
+              slotTask.modelLabel = activeLabel;
+              before = await workingTree(workDir).catch(() => null);
+              start = (ms) => existing.run(sidekickBrief(brief), { timeoutMs: ms, sourceAgentId: leadId, activeTurnBehavior: "queue" });
+            } else {
+              before = await workingTree(workDir).catch(() => null);
+              const created = await paseo.workspaces.ref(workWorkspaceId).agents.create({
+                config: agentConfig(activeProfile, "implementer"),
+                title: poolTitle,
+                prompt: sidekickPrompt(brief, workflow.instructions.sidekick),
+                parent: leadId,
+                background,
+                labels: { "orchestrator.role": "sidekick", "orchestrator.slot": requested, "orchestrator.pool": poolKey },
+                metadata: { [WORKER_KEY]: "sidekick" },
+              });
               if (slotTask.cancelled) {
                 await archiveAgent(created);
-                slotTask.agent = null;
                 return;
               }
-              await lead.refresh().catch(() => null);
-              const latestStored = SidekicksMapSchema.safeParse(lead.current()?.metadata?.[SIDEKICKS_KEY]).data ?? {};
-              const latestMap: Record<string, { id: string; choice: string }> = {
-                ...latestStored,
-                [targetSlot]: { id: created.id, choice },
-              };
-              try {
-                await lead.setMetadata({
-                  [SIDEKICKS_KEY]: latestMap,
-                  ...(targetSlot === "default" ? { [SIDEKICK_KEY]: latestMap.default } : {}),
-                });
-              } catch (error) {
-                await archiveAgent(created);
-                slotTask.agent = null;
-                throw error;
-              }
-            });
-            if (slotTask.cancelled) return;
-            start = (ms) => created.waitForFinish(ms);
+              worker = created;
+              slotTask.agent = created;
+              await this.sidekicks.run(leadId, async () => {
+                if (slotTask.cancelled) {
+                  await archiveAgent(created);
+                  slotTask.agent = null;
+                  return;
+                }
+                await lead.refresh().catch(() => null);
+                const latestStored = SidekicksMapSchema.safeParse(lead.current()?.metadata?.[SIDEKICKS_KEY]).data ?? {};
+                const latestMap: Record<string, { id: string; choice: string }> = {
+                  ...latestStored,
+                  [poolKey]: { id: created.id, choice },
+                };
+                try {
+                  await saveSidekickPoolOrThrow(lead, latestMap);
+                } catch (error) {
+                  await archiveAgent(created);
+                  slotTask.agent = null;
+                  throw error;
+                }
+              });
+              if (slotTask.cancelled) return;
+              start = (ms) => created.waitForFinish(ms);
+            }
           }
 
           const turn = (target: AgentHandle, begin: TurnStart) =>
@@ -860,13 +1028,18 @@ export class Engine {
             let fallback = await this.nextFallback(paseo, settings, "implementer", tried, "implementer", workflow.fallbacks.implementer);
             while (fallback && !slotTask.cancelled) {
               const replacement = await paseo.workspaces
-                .ref(workspaceId)
+                .ref(workWorkspaceId)
                 .agents.create({
                   config: agentConfig(fallback, "implementer"),
-                  title: targetSlot === "default" ? text.sidekickTitle() : text.sidekickSlotTitle(targetSlot),
+                  title: poolTitle,
                   prompt: sidekickPrompt(quotaContinuationPrompt(brief), workflow.instructions.sidekick),
                   parent: leadId,
-                  labels: { "orchestrator.role": "sidekick", "orchestrator.slot": targetSlot },
+                  background,
+                  labels: {
+                    "orchestrator.role": "sidekick",
+                    "orchestrator.slot": requested,
+                    ...(isWorktree ? { "orchestrator.worktree": "true" } : { "orchestrator.pool": poolKey }),
+                  },
                   metadata: { [WORKER_KEY]: "sidekick" },
                 })
                 .catch(() => null);
@@ -883,20 +1056,19 @@ export class Engine {
               reportLabel = fallback.label;
               slotTask.modelLabel = fallback.label;
               fallbackNote = text.sidekickFallbackNote(firstFailedLabel, fallback.label);
-              // Persist the fallback handle under the original `choice` so subsequent briefs reuse its cache.
-              const latestChoice = choice;
-              await this.sidekicks
-                .run(leadId, async () => {
-                  if (slotTask.cancelled) return;
-                  await lead.refresh().catch(() => null);
-                  const latestMap = SidekicksMapSchema.safeParse(lead.current()?.metadata?.[SIDEKICKS_KEY]).data ?? {};
-                  latestMap[targetSlot] = { id: replacement.id, choice: latestChoice };
-                  await lead.setMetadata({
-                    [SIDEKICKS_KEY]: latestMap,
-                    ...(targetSlot === "default" ? { [SIDEKICK_KEY]: latestMap.default } : {}),
-                  });
-                })
-                .catch(() => undefined);
+              if (!isWorktree) {
+                // Persist the fallback handle under the original `choice` so subsequent briefs reuse its cache.
+                const latestChoice = choice;
+                await this.sidekicks
+                  .run(leadId, async () => {
+                    if (slotTask.cancelled) return;
+                    await lead.refresh().catch(() => null);
+                    const latestMap = SidekicksMapSchema.safeParse(lead.current()?.metadata?.[SIDEKICKS_KEY]).data ?? {};
+                    latestMap[poolKey] = { id: replacement.id, choice: latestChoice };
+                    await saveSidekickPoolOrThrow(lead, latestMap);
+                  })
+                  .catch(() => undefined);
+              }
               if (slotTask.cancelled) {
                 await archiveAgent(replacement);
                 break;
@@ -931,30 +1103,81 @@ export class Engine {
               (begin) => turn(activeWorker, begin),
               text,
               files,
+              wtWorkspace && wtDir ? { workspaceId: wtWorkspace.id, cwd: wtDir } : undefined,
             );
           }
 
           if (slotTask.cancelled) return;
 
-          const after = before ? await workingTree(checkout).catch(() => null) : null;
           let changes: SidekickChanges | undefined;
-          if (before && after) {
-            if (before === after) {
-              changes = "none";
-            } else {
-              const diffRes = await treeChanges(checkout, before, after, files).catch(() => null);
-              if (diffRes && (diffRes.stat.trim() !== "" || diffRes.diff.trim() !== "")) {
-                changes = { stat: diffRes.stat, diff: diffRes.diff, ...(files ? { scopedPaths: files } : {}) };
-              } else if (diffRes) {
+          let worktreeNote: string | undefined;
+
+          if (isWorktree && wtDir && wtBase && wtBranch) {
+            if (outcome.ok && !blocked) {
+              const applied = await this.leadMerges.run(leadId, async () => {
+                if (slotTask.cancelled) return null;
+                return applyWorktreeChanges(wtDir!, wtBase!, checkout);
+              });
+              if (!applied || slotTask.cancelled) return;
+              if (applied.stat === "" && applied.diff === "") {
+                worktreeHandled = true;
                 changes = "none";
+              } else {
+                if (applied.applied) {
+                  worktreeHandled = true;
+                  worktreeNote = text.sidekickWorktreeApplied();
+                } else {
+                  await keepLeftovers(wtDir, wtBranch, `chore(orchestrator): sidekick ${requested}`).catch(() => undefined);
+                  worktreeHandled = true;
+                  worktreeNote = text.sidekickWorktreeConflict(wtBranch);
+                }
+                const scopedRes = files ? await treeChanges(wtDir, wtBase, await workingTree(wtDir), files).catch(() => null) : null;
+                const scopedEmpty = !scopedRes || (scopedRes.stat.trim() === "" && scopedRes.diff.trim() === "");
+                const useApplied = !files || scopedEmpty;
+                const finalStat = useApplied ? applied.stat : scopedRes!.stat;
+                const finalDiff = useApplied ? applied.diff : scopedRes!.diff;
+                if (finalStat.trim() !== "" || finalDiff.trim() !== "") {
+                  changes = { stat: finalStat, diff: finalDiff, ...(files && !scopedEmpty ? { scopedPaths: files } : {}) };
+                } else {
+                  changes = "none";
+                }
+              }
+            } else {
+              const wtAfter = await workingTree(wtDir).catch(() => wtBase);
+              if (wtAfter && wtAfter !== wtBase) {
+                const diffRes = await treeChanges(wtDir, wtBase, wtAfter, files).catch(() => null);
+                if (diffRes && (diffRes.stat.trim() !== "" || diffRes.diff.trim() !== "")) {
+                  changes = { stat: diffRes.stat, diff: diffRes.diff, ...(files ? { scopedPaths: files } : {}) };
+                }
+                await keepLeftovers(wtDir, wtBranch, `chore(orchestrator): partial sidekick ${requested}`).catch(() => undefined);
+                worktreeHandled = true;
+                worktreeNote = text.sidekickWorktreeSaved(wtBranch);
+              } else {
+                worktreeHandled = true;
+                changes = "none";
+              }
+            }
+          } else {
+            const after = before ? await workingTree(workDir).catch(() => null) : null;
+            if (before && after) {
+              if (before === after) {
+                changes = "none";
+              } else {
+                const diffRes = await treeChanges(workDir, before, after, files).catch(() => null);
+                if (diffRes && (diffRes.stat.trim() !== "" || diffRes.diff.trim() !== "")) {
+                  changes = { stat: diffRes.stat, diff: diffRes.diff, ...(files ? { scopedPaths: files } : {}) };
+                } else if (diffRes) {
+                  changes = "none";
+                }
               }
             }
           }
 
           let report = sidekickReport(outcome.ok ? outcome.text : outcome.error(text), !outcome.ok, {
-            slot: targetSlot,
+            slot: requested,
             model: reportLabel,
             fallbackNote,
+            worktreeNote,
             changes,
             blocked,
           });
@@ -963,21 +1186,36 @@ export class Engine {
         } catch (error) {
           if (!slotTask.cancelled && slotTask.report === null) {
             slotTask.report = sidekickReport(messageIn(team.locale, error), true, {
-              slot: targetSlot,
+              slot: requested,
               model: slotTask.modelLabel,
             });
           }
         } finally {
+          if (isWorktree) {
+            if (worker) await archiveAgent(worker);
+            slotTask.agent = null;
+            if (wtWorkspace) {
+              if (!worktreeHandled && wtDir && wtBranch && wtBase && !slotTask.cancelled) {
+                const after = await workingTree(wtDir).catch(() => wtBase);
+                if (after && after !== wtBase) {
+                  await keepLeftovers(wtDir, wtBranch, `chore(orchestrator): leftover sidekick ${requested}`).catch(() => undefined);
+                }
+              }
+              await archiveWorkspace(paseo, wtWorkspace.id);
+              slotTask.worktreeWorkspaceId = null;
+            }
+          }
           await this.finishSidekickTask(slotTask, lead);
           resolveDone(slotTask.report ?? "");
+          resolveTurnSettled();
         }
       });
 
       return {
         task: slotTask,
-        immediateReply: text.delegatedTo(initialLabel, targetSlot === "default" ? null : targetSlot, queued),
-        cancelledText: text.delegatesCancelled([targetSlot]),
-        stillRunningText: text.delegateStillRunning([targetSlot]),
+        immediateReply: text.delegatedTo(initialLabel, requested === "default" ? null : requested, queued),
+        cancelledText: text.delegatesCancelled([requested]),
+        stillRunningText: text.delegateStillRunning([requested]),
       };
     });
 
@@ -1014,15 +1252,24 @@ export class Engine {
     if (opts?.block === false) {
       const bufferedMatching = buffered.filter((entry) => !wanted || wanted.has(entry.slot));
       const storedMap = SidekicksMapSchema.safeParse(snapshot?.metadata?.[SIDEKICKS_KEY]).data ?? {};
-      const activeSlotNames = new Set(active.map((task) => task.slot));
-      const cachedIdle = Object.keys(storedMap).filter((slot) => (!wanted || wanted.has(slot)) && !activeSlotNames.has(slot));
+      const activePoolKeys = new Set(active.map((task) => task.poolKey));
+      const allActivePoolKeys = new Set(
+        [...(this.activeSidekickTasks.get(leadId)?.values() ?? [])].filter((task) => !task.cancelled).map((task) => task.poolKey),
+      );
+      const affinity = this.slotAffinity.get(leadId);
+      const cachedIdle = Object.keys(storedMap).filter((poolKey) => {
+        if (allActivePoolKeys.has(poolKey) || activePoolKeys.has(poolKey)) return false;
+        if (!wanted) return true;
+        if (wanted.has(poolKey)) return true;
+        return [...(affinity?.entries() ?? [])].some(([slot, bound]) => bound === poolKey && wanted.has(slot));
+      });
       if (active.length === 0 && bufferedMatching.length === 0 && cachedIdle.length === 0) return text.noActiveDelegates();
       const lines = [
         ...active.map(
           (task) => `- Active [${task.slot}] (${task.modelLabel}): running ${Math.max(0, Math.round((Date.now() - task.startedAt) / 1000))}s`,
         ),
         ...bufferedMatching.map((entry) => `- Buffered [${entry.slot}]: finished report waiting`),
-        ...cachedIdle.map((slot) => `- Cached [${slot}]: idle`),
+        ...cachedIdle.map((poolKey) => `- Cached [${poolKey}]: idle`),
       ];
       return `Sidekick slot status:\n${lines.join("\n")}`;
     }
@@ -1077,7 +1324,9 @@ export class Engine {
       const taskMap = this.activeSidekickTasks.get(leadId);
       const matchingTasks = [...(taskMap?.values() ?? [])].filter((task) => !wanted || task.slot === wanted);
       const toArchive = new Set<AgentHandle>();
+      const worktreesToArchive = new Set<string>();
       const cancelledSlots: string[] = [];
+      const cancelledPoolKeys = new Set<string>();
 
       for (const task of matchingTasks) {
         task.cancelled = true;
@@ -1085,9 +1334,27 @@ export class Engine {
         taskMap?.delete(task.id);
         task.resolveDone("");
         if (task.agent) toArchive.add(task.agent);
+        if (task.worktreeWorkspaceId) worktreesToArchive.add(task.worktreeWorkspaceId);
+        if (!task.worktreeWorkspaceId) cancelledPoolKeys.add(task.poolKey);
         cancelledSlots.push(task.slot);
       }
       if (taskMap && taskMap.size === 0) this.activeSidekickTasks.delete(leadId);
+
+      // Archive active agent handles immediately; wait for aborted worktree turns to finish git operations and archive their workspace.
+      await Promise.all([...toArchive].map(archiveAgent));
+      toArchive.clear();
+      const activeWorktreeTasks = matchingTasks.filter((t) => t.worktreeWorkspaceId);
+      if (activeWorktreeTasks.length > 0) {
+        await Promise.all(activeWorktreeTasks.map((t) => waitWithinBudget(t.turnSettled, 5_000)));
+        for (const t of activeWorktreeTasks) {
+          // Turn `finally` clears `t.worktreeWorkspaceId` after archiving it; drop already-archived ids.
+          if (!t.worktreeWorkspaceId) {
+            for (const id of [...worktreesToArchive]) {
+              if (!activeWorktreeTasks.some((other) => other.worktreeWorkspaceId === id)) worktreesToArchive.delete(id);
+            }
+          }
+        }
+      }
 
       const buffered = this.bufferedSidekickReports.get(leadId);
       if (buffered) {
@@ -1096,26 +1363,38 @@ export class Engine {
         else this.bufferedSidekickReports.delete(leadId);
       }
 
+      const affinity = this.slotAffinity.get(leadId);
       const storedMap = SidekicksMapSchema.safeParse(snapshot?.metadata?.[SIDEKICKS_KEY]).data ?? {};
       const nextMap: Record<string, { id: string; choice: string }> = { ...storedMap };
       let metadataChanged = false;
-      for (const [slotName, entry] of Object.entries(storedMap)) {
-        if (wanted ? slotName === wanted : cancelledSlots.includes(slotName)) {
+      for (const [poolKey, entry] of Object.entries(storedMap)) {
+        const matchesWanted =
+          wanted === null ||
+          ((cancelledPoolKeys.has(poolKey) || poolKey === wanted || affinity?.get(wanted) === poolKey) &&
+            !this.isPoolKeyBusy(leadId, poolKey));
+        if (matchesWanted) {
           toArchive.add(paseo.agents.ref(entry.id));
-          delete nextMap[slotName];
+          delete nextMap[poolKey];
           metadataChanged = true;
-          cancelledSlots.push(slotName);
+          if (!wanted || wanted === poolKey || affinity?.get(wanted) === poolKey) {
+            if (wanted) cancelledSlots.push(wanted);
+          }
+          if (affinity) {
+            for (const [slotName, bound] of [...affinity.entries()]) {
+              if (bound === poolKey) affinity.delete(slotName);
+            }
+          }
         }
       }
+      if (wanted === null) this.slotAffinity.delete(leadId);
+      else affinity?.delete(wanted);
 
-      await Promise.all([...toArchive].map(archiveAgent));
+      await Promise.all([
+        ...[...toArchive].map(archiveAgent),
+        ...[...worktreesToArchive].map((id) => archiveWorkspace(paseo, id)),
+      ]);
       if (metadataChanged) {
-        await lead
-          .setMetadata({
-            [SIDEKICKS_KEY]: nextMap,
-            ...(nextMap.default ? { [SIDEKICK_KEY]: nextMap.default } : { [SIDEKICK_KEY]: null }),
-          })
-          .catch(() => undefined);
+        await saveSidekickPool(lead, nextMap);
       }
 
       await this.flushBufferedSidekickReports(leadId, lead);
@@ -1127,8 +1406,22 @@ export class Engine {
     return (this.activeSidekickTasks.get(agentId)?.size ?? 0) > 0 || (this.bufferedSidekickReports.get(agentId)?.length ?? 0) > 0;
   }
 
-  private isSlotBusy(leadId: string, slot: string): boolean {
-    return [...(this.activeSidekickTasks.get(leadId)?.values() ?? [])].some((task) => !task.cancelled && task.slot === slot);
+  private isWorktreeSlotBusy(leadId: string, slot: string): boolean {
+    return [...(this.activeSidekickTasks.get(leadId)?.values() ?? [])].some(
+      (task) => !task.cancelled && Boolean(task.worktreeWorkspaceId) && task.slot === slot,
+    );
+  }
+
+  private isPoolKeyBusy(leadId: string, poolKey: string): boolean {
+    return [...(this.activeSidekickTasks.get(leadId)?.values() ?? [])].some((task) => !task.cancelled && task.poolKey === poolKey);
+  }
+
+  private poolLoad(leadId: string, poolKey: string): number {
+    let count = 0;
+    for (const task of this.activeSidekickTasks.get(leadId)?.values() ?? []) {
+      if (!task.cancelled && task.poolKey === poolKey) count += 1;
+    }
+    return count;
   }
 
   private registerSidekickTask(task: ActiveSidekickTask): void {
@@ -1189,8 +1482,9 @@ export class Engine {
     turn: (begin: TurnStart) => Promise<TurnOutcome>,
     text: (typeof SERVER_TEXT)[keyof typeof SERVER_TEXT],
     files?: readonly string[],
+    target?: { workspaceId: string; cwd: string },
   ): Promise<string> {
-    const checkout = (await worker.refresh().then(() => worker.current()?.cwd, () => undefined)) ?? "";
+    const checkout = target?.cwd ?? ((await worker.refresh().then(() => worker.current()?.cwd, () => undefined)) ?? "");
     try {
       for (let round = 0; ; round += 1) {
         const after = await workingTree(checkout);
@@ -1200,6 +1494,7 @@ export class Engine {
           from: before,
           to: after,
           files,
+          target,
         });
         if (!verdict) return "";
         const blocking = verdict.findings.filter((finding) => finding.severity === "blocking");
@@ -1443,12 +1738,18 @@ export class Engine {
     }
     run.error = null;
     run.cleanedAt = null;
-    // A final review that stopped runs again from the start; the tasks it judged stay merged.
+    // A final review or post-merge verification that did not pass runs again; the tasks it judged stay merged.
     if (run.finalReview && run.finalReview.status !== "passed" && run.finalReview.status !== "fixed") run.finalReview = null;
+    if (run.integrationVerify && run.integrationVerify.status !== "passed" && run.integrationVerify.status !== "fixed") {
+      run.integrationVerify = null;
+    }
     const retried = retryTasks(run.tasks);
     this.launch(run, paseo, async () => {
       await this.save(run, paseo);
       await Promise.all(retried.map((task) => this.archiveTaskWorkspace(run, task, paseo)));
+      if (run.integration && existsSync(run.integration.directory)) {
+        await discardUncommitted(run.integration.directory).catch(() => undefined);
+      }
       const { settings } = await effectiveSettings(await this.readSettings(), run.repoDir);
       await this.execute(run, paseo, limitsOf(settings, run.workflow));
     });
@@ -1763,23 +2064,36 @@ export class Engine {
       );
     } else {
       const unfinished = run.tasks.filter((task) => task.status !== "done").length;
-      if (unfinished === 0 && limits.finalReview) await this.reviewWhole(run, paseo, limits);
-      run.status = unfinished === 0 ? "done" : "failed";
+      let integrationOk = true;
+      if (unfinished === 0 && limits.integrationVerifyCommand.trim() !== "") {
+        integrationOk = await this.verifyIntegration(run, paseo, limits);
+      }
+      if (unfinished === 0 && integrationOk && limits.finalReview) await this.reviewWhole(run, paseo, limits);
+      run.status = unfinished === 0 && integrationOk ? "done" : "failed";
       // The commit everything was reviewed up to: delivery ships exactly this, never what was added after.
-      if (unfinished === 0 && run.integration) {
+      if (unfinished === 0 && integrationOk && run.integration) {
         run.integration.reviewedTip = await headOf(run.integration.directory).catch(() => undefined);
       }
-      run.error = unfinished === 0 ? null : textOf(run).tasksUnfinished(unfinished);
+      run.error =
+        unfinished > 0
+          ? textOf(run).tasksUnfinished(unfinished)
+          : !integrationOk
+            ? textOf(run).integrationVerifyFailed(limits.integrationVerifyCommand.trim())
+            : null;
       // Whether a pull request can be offered: a repository with no remote has nowhere to push.
-      if (unfinished === 0) run.remote = await remoteFor(run.repoDir, run.baseRef).catch(() => undefined);
+      if (unfinished === 0 && integrationOk) run.remote = await remoteFor(run.repoDir, run.baseRef).catch(() => undefined);
     }
     await this.save(run, paseo);
-    // A change the final review did not clear (findings left, or no review at all) waits for the user on the card.
-    // A review the user asked for and that could not run holds delivery, the plan's as much as the final one.
-    // A commit hook's rewrite nobody reviewed holds it too, unless the final review read the whole change since.
+    // A change the final review or post-merge verification did not clear waits for the user on the card.
+    const integrationCleared =
+      run.integrationVerify === null ||
+      run.integrationVerify.status === "passed" ||
+      run.integrationVerify.status === "fixed";
     const finalCleared = run.finalReview?.status === "passed" || run.finalReview?.status === "fixed";
     const cleared =
-      run.planReview?.status !== "failed" && (finalCleared || (run.finalReview === null && !run.hookRewrote));
+      run.planReview?.status !== "failed" &&
+      integrationCleared &&
+      (finalCleared || (run.finalReview === null && !run.hookRewrote));
     if (run.status === "done" && cleared) await this.deliver(run, paseo, limits.delivery);
   }
 
@@ -1824,6 +2138,14 @@ export class Engine {
       this.checkpoint(run);
       run.notes.push(textOf(run).notePlanReviewFailed(messageIn(run.locale, error)));
     } finally {
+      if (!limits.finalReview) {
+        const active = this.active.get(run.id);
+        if (active?.critic) {
+          await archiveAgent(active.critic);
+          this.active.get(run.id)?.workers.delete(active.critic);
+          active.critic = null;
+        }
+      }
       await this.save(run, paseo);
     }
   }
@@ -1880,6 +2202,8 @@ export class Engine {
     const integration = run.integration;
     // Set once the fixer starts: whatever it commits after this is undone unless its fix is reviewed and kept.
     let before: string | null = null;
+    let critic: AgentHandle | null = null;
+    let fixer: AgentHandle | null = null;
     try {
       if (!integration?.base) throw new UserError((t) => t.finalReviewNoBase());
       const { stat, diff } = await treeChanges(integration.directory, integration.base, "HEAD");
@@ -1889,7 +2213,7 @@ export class Engine {
       const workspace = paseo.workspaces.ref(integration.workspaceId);
       const answer = { timeoutMs: limits.reviewMs, onPermission: IGNORE_PERMISSION };
       const active = this.activeOf(run);
-      let critic = active.critic;
+      critic = active.critic;
       let verdict: Verdict;
       if (critic) {
         const reviewer = critic;
@@ -1916,12 +2240,12 @@ export class Engine {
       // Everything after this commit is the fixer's, commits it makes on its own included.
       before = await headOf(integration.directory);
       const start = before;
-      const fixer = await this.createWorker(run, workspace, "implementer", {
+      fixer = await this.createWorker(run, workspace, "implementer", {
         title: textOf(run).finalFixTitle(),
         prompt: finalFixPrompt(plan, verdict),
       });
       const options = { timeoutMs: limits.implementMs, access: ROLE_ACCESS.implementer, onPermission: IGNORE_PERMISSION };
-      const summary = await this.turn(run, fixer, "implementer", (ms) => fixer.waitForFinish(ms), options, (t) => t.finalFix());
+      const summary = await this.turn(run, fixer, "implementer", (ms) => fixer!.waitForFinish(ms), options, (t) => t.finalFix());
       const fixed = await stagedChanges(integration.directory, start);
       const reviewer = critic;
       const followUp = reviewFollowUpPrompt("fix", summary, { ...fixed, whole: false });
@@ -1948,7 +2272,99 @@ export class Engine {
       this.checkpoint(run);
       run.notes.push(textOf(run).noteFinalReviewFailed(messageIn(run.locale, error)));
     } finally {
+      if (fixer) {
+        await archiveAgent(fixer);
+        this.active.get(run.id)?.workers.delete(fixer);
+      }
+      if (critic) {
+        await archiveAgent(critic);
+        this.active.get(run.id)?.workers.delete(critic);
+        const active = this.active.get(run.id);
+        if (active?.critic === critic) active.critic = null;
+      }
       await this.save(run, paseo);
+    }
+  }
+
+  /**
+   * Runs `limits.integrationVerifyCommand` on the integration branch once every task merged. If it fails,
+   * grants one bounded fixer turn on the integration branch and re-verifies before allowing delivery.
+   */
+  private async verifyIntegration(run: Run, paseo: PaseoApi, limits: Limits): Promise<boolean> {
+    const plan = requirePlan(run);
+    const integration = run.integration;
+    const cmd = limits.integrationVerifyCommand.trim();
+    if (!integration || !cmd) return true;
+    run.integrationVerify = { status: "running", findings: [] };
+    await this.save(run, paseo);
+    let before: string | null = null;
+    let fixer: AgentHandle | null = null;
+    try {
+      const cleanState = await reviewedState(integration.directory);
+      const first = await runVerifyCommand(integration.directory, cmd, {
+        timeoutMs: limits.reviewMs,
+        signal: this.signalOf(run),
+      });
+      await restoreReviewedState(integration.directory, cleanState, "verification");
+      this.checkpoint(run);
+      if (first.ok) {
+        run.integrationVerify = { status: "passed", findings: [] };
+        await this.save(run, paseo);
+        return true;
+      }
+
+      const initialVerdict = verifyFailedVerdict(first);
+      run.integrationVerify = { status: "running", findings: initialVerdict.findings };
+      await this.save(run, paseo);
+
+      before = await headOf(integration.directory);
+      const workspace = paseo.workspaces.ref(integration.workspaceId);
+      fixer = await this.createWorker(run, workspace, "implementer", {
+        title: textOf(run).integrationVerifyFixTitle(),
+        prompt: integrationVerifyFixPrompt(plan, first),
+      });
+      const options = { timeoutMs: limits.implementMs, access: ROLE_ACCESS.implementer, onPermission: IGNORE_PERMISSION };
+      await this.turn(run, fixer, "implementer", (ms) => fixer!.waitForFinish(ms), options, (t) => t.finalFix());
+      const fixed = await stagedChanges(integration.directory, before);
+      if (fixed.diff === "") {
+        run.integrationVerify = { status: "remaining", findings: initialVerdict.findings };
+        run.notes.push(textOf(run).noteIntegrationVerifyFailed(first.command));
+        await this.save(run, paseo);
+        return false;
+      }
+      const fixedState = await reviewedState(integration.directory);
+      const second = await runVerifyCommand(integration.directory, cmd, {
+        timeoutMs: limits.reviewMs,
+        signal: this.signalOf(run),
+      });
+      await restoreReviewedState(integration.directory, fixedState, "verification");
+      this.checkpoint(run);
+      if (second.ok) {
+        await requireBranch(integration.directory, integration.branch);
+        await commitReviewed(integration.directory, "chore(orchestrator): integration verification fixes");
+        before = null;
+        run.integrationVerify = { status: "fixed", findings: initialVerdict.findings };
+        await this.save(run, paseo);
+        return true;
+      }
+      await uncommitSince(integration.directory, integration.branch, before);
+      before = null;
+      run.integrationVerify = { status: "remaining", findings: verifyFailedVerdict(second).findings };
+      run.notes.push(textOf(run).noteIntegrationVerifyFailed(second.command));
+      await this.save(run, paseo);
+      return false;
+    } catch (error) {
+      if (before && integration) await uncommitSince(integration.directory, integration.branch, before).catch(() => undefined);
+      this.checkpoint(run);
+      run.integrationVerify = { status: "failed", findings: run.integrationVerify?.findings ?? [] };
+      run.notes.push(textOf(run).noteIntegrationVerifyFailed(messageIn(run.locale, error)));
+      await this.save(run, paseo);
+      return false;
+    } finally {
+      if (fixer) {
+        await archiveAgent(fixer);
+        this.active.get(run.id)?.workers.delete(fixer);
+      }
     }
   }
 
@@ -1991,6 +2407,7 @@ export class Engine {
         ? { kind: "worktree", cwd: run.repoDir, action: "checkout", refName: wanted, worktreeSlug }
         : { kind: "worktree", cwd: run.repoDir, action: "branch-off", refName: start, branchName: wanted, worktreeSlug },
       title: textOf(run).integrationTitle(shorten(run.request, 40)),
+      background: run.workflow?.backgroundWorkers ?? true,
     });
     const directory = await directoryOf(integration);
     // A worktree made again for a retried run keeps where the branch started, not where it is now.
@@ -2016,6 +2433,7 @@ export class Engine {
         worktreeSlug: worktreeSlugOf(run, part),
       },
       title: textOf(run).taskTitle(shorten(task.title, 50)),
+      background: limits.backgroundWorkers,
     });
     task.workspaceId = workspace.id;
     await this.save(run, paseo);
@@ -2067,6 +2485,13 @@ export class Engine {
     };
     const initialPrompt = implementerPrompt(plan, planTask, task.previousAttempt, run.workflow?.instructions.implementer);
     let implementer = await startImplementer(initialPrompt, textOf(run).implementationTitle(task.id));
+    const thread: ReviewThread = {
+      reviewer: null,
+      since: null,
+      verdict: null,
+      tried: new Set([modelRef(run.roles.reviewer.provider, run.roles.reviewer.model)]),
+      profile: run.roles.reviewer,
+    };
     const runImplementerTurn = async (startTurn: TurnStart, fallbackPrompt: string, step: Message): Promise<string> => {
       for (;;) {
         let outcome: TurnOutcome;
@@ -2105,122 +2530,179 @@ export class Engine {
       }
     };
 
-    // What the implementer last said: when it changed nothing, the task fails with its reason.
-    let said = await runImplementerTurn((ms) => implementer.waitForFinish(ms), initialPrompt, (t) => t.implementation());
+    try {
+      // What the implementer last said: when it changed nothing, the task fails with its reason.
+      let said = await runImplementerTurn((ms) => implementer.waitForFinish(ms), initialPrompt, (t) => t.implementation());
 
-    const thread: ReviewThread = {
-      reviewer: null,
-      since: null,
-      verdict: null,
-      tried: new Set([modelRef(run.roles.reviewer.provider, run.roles.reviewer.model)]),
-      profile: run.roles.reviewer,
-    };
-    // Once per attempt, a task its implementer could not get through review goes to the planner's model.
-    let escalated = false;
-    // A review can end without a reviewer (markers left, nothing changed): summaries add up until one reads them.
-    const changed = (summary: string) => {
-      thread.since = { summary: [thread.since?.summary, summary].filter(Boolean).join("\n") };
-    };
-    for (let replays = 0; ; replays += 1) {
-      for (;;) {
-        this.checkpoint(run);
-        task.status = "reviewing";
-        await this.save(run, paseo);
-        // The review must judge the branch that merges.
-        await requireBranch(directory, branch);
-        const verdict = await this.review(run, task, planTask, workspace, directory, limits, { base, replayed }, thread, paseo);
-        task.verdict = verdict;
-        if (!isBlocking(verdict)) break;
-        if (task.round >= limits.fixRounds && limits.escalate && !escalated) {
-          // As Devin Fusion's lead takes work back: the stronger model goes on from the work in this worktree.
-          escalated = true;
-          // The planner's model is checked first: if it cannot take over, the implementer still holds the task.
-          const takeover = await this.escalationProfile(run, paseo);
-          await archiveAgent(implementer);
-          this.activeOf(run).workers.delete(implementer);
-          implementer = await this.createWorker(
-            run,
-            workspace,
-            "implementer",
-            {
-              title: textOf(run).escalationTitle(task.id),
-              prompt: escalationPrompt(plan, planTask, verdict, said, run.workflow?.instructions.implementer),
-            },
-            takeover,
-          );
-          task.implementerAgentId = implementer.id;
+      // Once per attempt, a task its implementer could not get through review goes to the planner's model.
+      let escalated = false;
+      // A review can end without a reviewer (markers left, nothing changed): summaries add up until one reads them.
+      const changed = (summary: string) => {
+        thread.since = { summary: [thread.since?.summary, summary].filter(Boolean).join("\n") };
+      };
+      for (let replays = 0; ; replays += 1) {
+        for (;;) {
+          this.checkpoint(run);
+          // The verification and review must judge the branch that merges.
+          await requireBranch(directory, branch);
+          const staged = await stagedChanges(directory, base);
+          let verdict: Verdict;
+          let failedVerify: VerifyResult | null = null;
+          if (staged.diff === "") {
+            verdict = NO_CHANGES_VERDICT;
+          } else {
+            const marked = filesWithConflictMarkers(staged.diff).filter((file) => replayed.includes(file));
+            if (marked.length > 0) {
+              verdict = conflictMarkersVerdict(marked);
+            } else {
+              let verifyEvidence: VerifyEvidence | null = null;
+              if (limits.runVerifyCommand && planTask.verify.trim() !== "") {
+                const shownBeforeVerify = await reviewedState(directory);
+                thread.shownTree = shownBeforeVerify.tree;
+                task.status = "verifying";
+                await this.save(run, paseo);
+                const verifyResult = await runVerifyCommand(directory, planTask.verify, {
+                  timeoutMs: limits.reviewMs,
+                  signal: this.signalOf(run),
+                });
+                await restoreReviewedState(directory, shownBeforeVerify, "verification");
+                this.checkpoint(run);
+                if (!verifyResult.ok) {
+                  verdict = verifyFailedVerdict(verifyResult);
+                  failedVerify = verifyResult;
+                } else {
+                  verifyEvidence = {
+                    command: verifyResult.command,
+                    durationMs: verifyResult.durationMs,
+                    output: verifyResult.output,
+                  };
+                }
+              }
+              if (!failedVerify) {
+                if (!limits.review) {
+                  verdict = { verdict: "OK", findings: [] };
+                } else {
+                  task.status = "reviewing";
+                  await this.save(run, paseo);
+                  verdict = await this.review(
+                    run,
+                    task,
+                    planTask,
+                    workspace,
+                    directory,
+                    limits,
+                    { base, replayed },
+                    thread,
+                    paseo,
+                    staged,
+                    verifyEvidence,
+                  );
+                }
+              }
+            }
+          }
+          task.verdict = verdict!;
+          if (!isBlocking(verdict!)) break;
+          if (task.round >= limits.fixRounds && limits.escalate && !escalated) {
+            // As Devin Fusion's lead takes work back: the stronger model goes on from the work in this worktree.
+            escalated = true;
+            // The planner's model is checked first: if it cannot take over, the implementer still holds the task.
+            const takeover = await this.escalationProfile(run, paseo);
+            await archiveAgent(implementer);
+            this.activeOf(run).workers.delete(implementer);
+            implementer = await this.createWorker(
+              run,
+              workspace,
+              "implementer",
+              {
+                title: textOf(run).escalationTitle(task.id),
+                prompt: escalationPrompt(plan, planTask, verdict!, said, run.workflow?.instructions.implementer),
+              },
+              takeover,
+            );
+            task.implementerAgentId = implementer.id;
+            task.status = "fixing";
+            run.notes.push(textOf(run).noteEscalated(task.title));
+            await this.save(run, paseo);
+            const escalation = implementer;
+            said = await this.turn(run, escalation, "implementer", (ms) => escalation.waitForFinish(ms), turn, (t) => t.escalation());
+            changed(said);
+            continue;
+          }
+          if (task.round >= limits.fixRounds) {
+            // An implementer that changed nothing has said why, as its rules ask: that is the task's failure.
+            const reason = said.trim().slice(0, 1_000);
+            if (verdict! === NO_CHANGES_VERDICT && reason) throw new UserError((t) => t.implementerStopped(reason));
+            if (failedVerify) throw new UserError((t) => t.verificationFailed(failedVerify!.command, failedVerify!.output.slice(0, 500)));
+            throw new UserError((t) => t.findingsRemain());
+          }
+          task.round += 1;
           task.status = "fixing";
-          run.notes.push(textOf(run).noteEscalated(task.title));
           await this.save(run, paseo);
-          const escalation = implementer;
-          said = await this.turn(run, escalation, "implementer", (ms) => escalation.waitForFinish(ms), turn, (t) => t.escalation());
+          const fix = failedVerify ? verifyFixPrompt(failedVerify) : fixPrompt(verdict!);
+          said = await runImplementerTurn(
+            (ms) => implementer.run(fix, { timeoutMs: ms }),
+            implementerPrompt(plan, planTask, { error: null, findings: verdict!.findings }, run.workflow?.instructions.implementer),
+            (t) => t.fix(),
+          );
           changed(said);
-          continue;
         }
-        if (task.round >= limits.fixRounds) {
-          // An implementer that changed nothing has said why, as its rules ask: that is the task's failure.
-          const reason = said.trim().slice(0, 1_000);
-          if (verdict === NO_CHANGES_VERDICT && reason) throw new UserError((t) => t.implementerStopped(reason));
-          throw new UserError((t) => t.findingsRemain());
-        }
-        task.round += 1;
-        task.status = "fixing";
-        await this.save(run, paseo);
-        const fix = fixPrompt(verdict);
-        said = await runImplementerTurn(
-          (ms) => implementer.run(fix, { timeoutMs: ms }),
-          implementerPrompt(plan, planTask, { error: null, findings: verdict.findings }, run.workflow?.instructions.implementer),
-          (t) => t.fix(),
-        );
-        changed(said);
-      }
 
-      this.checkpoint(run);
-      task.status = "merging";
-      await this.save(run, paseo);
-      await requireBranch(directory, branch);
-      await commitReviewed(directory, `chore(orchestrator): ${task.title}`);
-      // A commit hook that rewrote files (a formatter, an end-of-file fixer) is the repository's own: its changes go
-      // in, and the run says which files it touched, since nobody reviewed them.
-      const committed = await treeOf(directory);
-      if (thread.shownTree && committed !== thread.shownTree) {
-        const touched = await treeChanges(directory, thread.shownTree, committed).catch(() => null);
-        const files = touched?.stat.split(/\r?\n/).slice(0, -1).map((line) => line.split("|")[0].trim()) ?? [];
-        run.notes.push(textOf(run).noteHookChanged(task.title, files.join(", ")));
-        run.hookRewrote = true;
+        this.checkpoint(run);
+        task.status = "merging";
+        await this.save(run, paseo);
+        await requireBranch(directory, branch);
+        await commitReviewed(directory, `chore(orchestrator): ${task.title}`);
+        // A commit hook that rewrote files (a formatter, an end-of-file fixer) is the repository's own: its changes go
+        // in, and the run says which files it touched, since nobody reviewed them.
+        const committed = await treeOf(directory);
+        if (thread.shownTree && committed !== thread.shownTree) {
+          const touched = await treeChanges(directory, thread.shownTree, committed).catch(() => null);
+          const files = touched?.stat.split(/\r?\n/).slice(0, -1).map((line) => line.split("|")[0].trim()) ?? [];
+          run.notes.push(textOf(run).noteHookChanged(task.title, files.join(", ")));
+          run.hookRewrote = true;
+        }
+        const conflicts = await this.serial.run(run.id, () =>
+          mergeBranch(integration.directory, branch, `Merge ${branch} (orchestrator: ${task.title})`),
+        );
+        if (conflicts.length === 0) break;
+        if (replays >= MAX_REPLAYS) throw new UserError((t) => t.mergeConflict(integration.branch, conflicts));
+        // Another task merged first and changed the same lines: the implementer reconciles, then a fresh review.
+        task.status = "resolving";
+        await this.save(run, paseo);
+        const replay = await replayOnto(directory, integration.branch);
+        base = await headOf(directory);
+        // The replayed task is new work to review: it gets its own fix rounds.
+        task.round = 0;
+        replayed = replay.redo ? [] : replay.conflicts;
+        const prompt = replay.redo
+          ? redoPrompt(integration.branch, replay.files)
+          : replay.conflicts.length > 0
+            ? conflictPrompt(integration.branch, replay.conflicts)
+            : null;
+        changed(
+          prompt
+            ? await runImplementerTurn(
+                (ms) => implementer.run(prompt, { timeoutMs: ms }),
+                `${initialPrompt}\n\n${prompt}`,
+                (t) => t.conflictResolution(),
+              )
+            : "",
+        );
       }
-      const conflicts = await this.serial.run(run.id, () =>
-        mergeBranch(integration.directory, branch, `Merge ${branch} (orchestrator: ${task.title})`),
-      );
-      if (conflicts.length === 0) break;
-      if (replays >= MAX_REPLAYS) throw new UserError((t) => t.mergeConflict(integration.branch, conflicts));
-      // Another task merged first and changed the same lines: the implementer reconciles, then a fresh review.
-      task.status = "resolving";
+      task.status = "done";
       await this.save(run, paseo);
-      const replay = await replayOnto(directory, integration.branch);
-      base = await headOf(directory);
-      // The replayed task is new work to review: it gets its own fix rounds.
-      task.round = 0;
-      replayed = replay.redo ? [] : replay.conflicts;
-      const prompt = replay.redo
-        ? redoPrompt(integration.branch, replay.files)
-        : replay.conflicts.length > 0
-          ? conflictPrompt(integration.branch, replay.conflicts)
-          : null;
-      changed(
-        prompt
-          ? await runImplementerTurn(
-              (ms) => implementer.run(prompt, { timeoutMs: ms }),
-              `${initialPrompt}\n\n${prompt}`,
-              (t) => t.conflictResolution(),
-            )
-          : "",
-      );
+      // Archiving takes a few seconds; the next task should not wait for it to get this slot.
+      void this.archiveTaskWorkspace(run, task, paseo);
+    } finally {
+      await archiveAgent(implementer);
+      this.active.get(run.id)?.workers.delete(implementer);
+      if (thread.reviewer) {
+        await archiveAgent(thread.reviewer.agent);
+        this.active.get(run.id)?.workers.delete(thread.reviewer.agent);
+        thread.reviewer = null;
+      }
     }
-    task.status = "done";
-    await this.save(run, paseo);
-    // Archiving takes a few seconds; the next task should not wait for it to get this slot.
-    void this.archiveTaskWorkspace(run, task, paseo);
   }
 
   /** Waits until an agent has no turn in progress, or gives up after `timeoutMs`; a cancelled run stops waiting. */
@@ -2269,8 +2751,10 @@ export class Engine {
     scope: { base: string; replayed: string[] },
     thread: ReviewThread,
     paseo: PaseoApi,
+    preStaged?: { stat: string; diff: string },
+    verifyEvidence?: VerifyEvidence | null,
   ): Promise<Verdict> {
-    const { stat, diff } = await stagedChanges(directory, scope.base);
+    const { stat, diff } = preStaged ?? (await stagedChanges(directory, scope.base));
     if (diff === "") return NO_CHANGES_VERDICT;
     // Elsewhere, a line that looks like a marker may be the task's content, such as docs about git.
     const marked = filesWithConflictMarkers(diff).filter((file) => scope.replayed.includes(file));
@@ -2285,13 +2769,14 @@ export class Engine {
     const answer = { timeoutMs: limits.reviewMs, onPermission: IGNORE_PERMISSION };
     const { since } = thread;
     let verdict: Verdict;
+    let freshAgentToArchive: AgentHandle | null = null;
     const plannerId = run.plannerAgentId;
     if (limits.reviewBy === "planner" && plannerId) {
       // The planner reviews, as Devin Fusion's lead: the plan and the code it read are in its cache, and it knows
       // what it meant. One review at a time in its conversation, sent as the implementer's message so it waits
       // for the planner's current turn instead of cutting it off.
       const asked = thread.verdict && isBlocking(thread.verdict) ? thread.verdict.findings : [];
-      const prompt = plannerReviewPrompt(requirePlan(run), planTask, stat, diff, asked, since?.summary ?? "");
+      const prompt = plannerReviewPrompt(requirePlan(run), planTask, stat, diff, asked, since?.summary ?? "", verifyEvidence);
       const send = { sourceAgentId: task.implementerAgentId ?? undefined, activeTurnBehavior: "queue" as const };
       verdict = await this.plannerReviews.run(plannerId, async () => {
         // A review still queued when the run was cancelled is not posted into the planner's conversation.
@@ -2312,7 +2797,7 @@ export class Engine {
             const replayed = currentReviewer.base !== scope.base;
             const delta = replayed ? null : await treeChanges(directory, currentReviewer.tree, shown.tree).catch(() => null);
             const changes = delta && delta.diff.length < diff.length ? { ...delta, whole: false } : { stat, diff, whole: true };
-            const prompt = reviewFollowUpPrompt(replayed ? "replay" : "fix", since.summary, changes);
+            const prompt = reviewFollowUpPrompt(replayed ? "replay" : "fix", since.summary, changes, verifyEvidence);
             verdict = await this.askJson(
               run,
               currentReviewer.agent,
@@ -2334,7 +2819,15 @@ export class Engine {
               "reviewer",
               {
                 title: textOf(run).reviewTitle(task.id, task.reviewerAgentIds.length + 1),
-                prompt: reviewerPrompt(requirePlan(run), planTask, stat, diff, earlier, run.workflow?.instructions.reviewer),
+                prompt: reviewerPrompt(
+                  requirePlan(run),
+                  planTask,
+                  stat,
+                  diff,
+                  earlier,
+                  run.workflow?.instructions.reviewer,
+                  verifyEvidence,
+                ),
               },
               thread.profile,
             );
@@ -2351,12 +2844,23 @@ export class Engine {
               {},
               thread.profile.provider,
             );
-            thread.reviewer = limits.freshReviewer ? null : { agent, tree: shown.tree, base: scope.base };
+            if (limits.freshReviewer) {
+              thread.reviewer = null;
+              freshAgentToArchive = agent;
+            } else {
+              thread.reviewer = { agent, tree: shown.tree, base: scope.base };
+            }
           }
           break;
         } catch (error) {
           const msg = messageIn("en", error);
-          if (!isQuotaOrRateLimitError(msg)) throw error;
+          if (!isQuotaOrRateLimitError(msg)) {
+            if (createdReviewer) {
+              await archiveAgent(createdReviewer);
+              this.active.get(run.id)?.workers.delete(createdReviewer);
+            }
+            throw error;
+          }
           const failedReviewer = createdReviewer ?? currentReviewer?.agent ?? null;
           if (failedReviewer) {
             await archiveAgent(failedReviewer);
@@ -2382,7 +2886,14 @@ export class Engine {
     thread.since = null;
     thread.verdict = verdict;
     // A reviewer given a mode that runs commands may have changed the worktree; only what it judged is kept.
-    await restoreReviewedState(directory, shown);
+    try {
+      await restoreReviewedState(directory, shown);
+    } finally {
+      if (freshAgentToArchive) {
+        await archiveAgent(freshAgentToArchive);
+        this.active.get(run.id)?.workers.delete(freshAgentToArchive);
+      }
+    }
     return verdict;
   }
 
@@ -2396,6 +2907,7 @@ export class Engine {
     const agent = await workspace.agents.create({
       config: agentConfig(profile, role),
       parent: run.plannerAgentId ?? undefined,
+      background: run.workflow?.backgroundWorkers ?? true,
       labels: labels(run, role),
       metadata: { [WORKER_KEY]: run.id },
       ...options,
@@ -2540,8 +3052,17 @@ export class Engine {
   }
 }
 
+function saveSidekickPool(lead: AgentHandle, pool: Record<string, { id: string; choice: string }>): Promise<void> {
+  return saveSidekickPoolOrThrow(lead, pool).catch(() => undefined);
+}
+
+function saveSidekickPoolOrThrow(lead: AgentHandle, pool: Record<string, { id: string; choice: string }>): Promise<void> {
+  return lead.setMetadata({ [SIDEKICKS_KEY]: pool, [SIDEKICK_KEY]: null });
+}
+
 /** Stops an agent. One that could not be archived keeps working, so the failure is logged. */
 function archiveAgent(agent: AgentHandle): Promise<void> {
+  if (agent.current()?.archivedAt) return Promise.resolve();
   return agent.archive().then(
     () => undefined,
     (error: unknown) => console.error(`Orchestrator: archiving agent ${agent.id} failed`, errorMessage(error)),
@@ -2596,6 +3117,7 @@ async function newRun(
     mergedAt: null,
     planReview: null,
     finalReview: null,
+    integrationVerify: null,
     usage: {},
     createdAt: now,
     updatedAt: now,
@@ -2733,6 +3255,9 @@ function limitsOf(settings: OrchestratorSettings, workflow: Workflow = workflowO
     finalReview: workflow.finalReview,
     escalate: workflow.escalate,
     reviewBy: workflow.reviewBy,
+    backgroundWorkers: workflow.backgroundWorkers,
+    runVerifyCommand: workflow.runVerifyCommand,
+    integrationVerifyCommand: workflow.integrationVerifyCommand,
     planMs: minutes(settings.timeoutMinutes.plan),
     implementMs: minutes(settings.timeoutMinutes.implement),
     reviewMs: minutes(settings.timeoutMinutes.review),

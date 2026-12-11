@@ -105,6 +105,9 @@ export function RunCardView({ agentId, item, theme, layout }: PluginTimelineItem
       {card.checks?.plan ? (
         <Text style={styles.muted}>{t("workflow.checkLine", { check: t("workflow.checkPlan"), state: t(`check.${card.checks.plan}`) })}</Text>
       ) : null}
+      {card.checks?.integration ? (
+        <Text style={styles.muted}>{t("workflow.checkLine", { check: t("workflow.checkIntegration"), state: t(`check.${card.checks.integration}`) })}</Text>
+      ) : null}
       {card.checks?.final ? (
         <Text style={styles.muted}>{t("workflow.checkLine", { check: t("workflow.checkFinal"), state: t(`check.${card.checks.final}`) })}</Text>
       ) : null}

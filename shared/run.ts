@@ -31,6 +31,7 @@ export type RunStatus = z.infer<typeof RunStatusSchema>;
 export const TaskStatusSchema = z.enum([
   "pending",
   "implementing",
+  "verifying",
   "reviewing",
   "fixing",
   /** Other tasks merged first and changed the same lines: the implementer reconciles its work with theirs. */
@@ -85,6 +86,9 @@ const StoredWorkflowSchema = WorkflowSchema.extend({
   planReview: z.boolean().default(false),
   finalReview: z.boolean().default(false),
   companionReview: z.boolean().default(false),
+  backgroundWorkers: z.boolean().default(true),
+  runVerifyCommand: z.boolean().default(false),
+  integrationVerifyCommand: z.string().max(1_000).default(""),
 });
 
 export const RunSchema = z.object({
@@ -128,6 +132,8 @@ export const RunSchema = z.object({
   hookRewrote: z.boolean().optional(),
   /** The whole change's review once every task merged, when the workflow asks for it. */
   finalReview: CheckSchema.nullable().default(null),
+  /** Post-merge deterministic verification command result on the integration branch, when configured. */
+  integrationVerify: CheckSchema.nullable().default(null),
   tasks: z.array(TaskStateSchema),
   error: z.string().nullable(),
   notes: z.array(z.string()),
@@ -169,11 +175,14 @@ export function stopUnfinishedTasks(run: Run): void {
  */
 export function canRetry(run: Pick<RunCard, "status" | "tasks" | "integrationBranch" | "checks">): boolean {
   if (run.tasks.length === 0) return false;
-  // Every task merged, but the final review stopped before it cleared the change: it can run again.
+  // Every task merged, but the integration verification or final review stopped before it cleared the change: it can run again.
   if (run.tasks.every((task) => task.status === "done")) {
     const final = run.checks?.final;
+    const integration = run.checks?.integration;
     const stopped = run.status === "failed" || run.status === "cancelled" || run.status === "interrupted";
-    return stopped && run.integrationBranch !== null && final !== undefined && final !== "passed" && final !== "fixed";
+    const finalBlocked = final !== undefined && final !== "passed" && final !== "fixed";
+    const integrationBlocked = integration !== undefined && integration !== "passed" && integration !== "fixed";
+    return stopped && run.integrationBranch !== null && (finalBlocked || integrationBlocked);
   }
   // A cancelled run whose agents are still stopping has tasks in progress: it is not stopped yet.
   if (run.tasks.some((task) => IN_PROGRESS.includes(task.status))) return false;
@@ -186,7 +195,7 @@ export function canShip(run: Pick<RunCard, "status" | "integrationBranch">): boo
   return run.status === "done" && run.integrationBranch !== null;
 }
 
-const IN_PROGRESS: readonly TaskStatus[] = ["implementing", "reviewing", "fixing", "resolving", "merging"];
+const IN_PROGRESS: readonly TaskStatus[] = ["implementing", "verifying", "reviewing", "fixing", "resolving", "merging"];
 
 /** A run waits on the user when a task waits on a permission or the plan waits for approval. */
 export function needsAttention(run: Run): boolean {
@@ -348,8 +357,14 @@ export const RunCardSchema = z.object({
   error: z.string().nullable(),
   /** What the run tells its user, such as a plan held back or a delivery that failed; absent on older cards. */
   notes: z.array(z.string()).optional(),
-  /** Where the plan's review and the final review stand; absent when the workflow has none. */
-  checks: z.object({ plan: CheckSchema.shape.status.optional(), final: CheckSchema.shape.status.optional() }).optional(),
+  /** Where the plan's review, post-merge integration verification, and the final review stand; absent when none ran. */
+  checks: z
+    .object({
+      plan: CheckSchema.shape.status.optional(),
+      integration: CheckSchema.shape.status.optional(),
+      final: CheckSchema.shape.status.optional(),
+    })
+    .optional(),
   /** Per-role token and cache counters when known. */
   usage: RunUsageSchema.optional(),
 });
@@ -386,7 +401,7 @@ export function toRunCard(run: Run): RunCard {
     remote: run.remote,
     error: run.error?.slice(0, 2_000) ?? null,
     notes: run.notes.slice(-5).map((note) => note.slice(0, 500)),
-    checks: { plan: run.planReview?.status, final: run.finalReview?.status },
+    checks: { plan: run.planReview?.status, integration: run.integrationVerify?.status, final: run.finalReview?.status },
     usage: Object.keys(run.usage).length > 0 ? run.usage : undefined,
   };
 }

@@ -165,6 +165,12 @@ export const WorkflowSchema = z.object({
    * changed files, is read by a reviewer before the chef or the user goes on. More tokens.
    */
   companionReview: z.boolean(),
+  /** Spawn worker agents and ephemeral task worktrees in background mode so they do not clutter tabs/lists. */
+  backgroundWorkers: z.boolean(),
+  /** Execute each task's `task.verify` command deterministically in its worktree before LLM review. */
+  runVerifyCommand: z.boolean(),
+  /** Optional command run on the integration branch after all tasks merge (e.g. typecheck or test suite). */
+  integrationVerifyCommand: z.string().max(1_000),
   instructions: RoleInstructionsSchema,
   fallbacks: RoleFallbacksSchema,
 });
@@ -189,6 +195,9 @@ export function workflowOf(settings: OrchestratorSettings, overrides: WorkflowOv
     finalReview,
     escalate,
     companionReview,
+    backgroundWorkers,
+    runVerifyCommand,
+    integrationVerifyCommand,
     instructions,
     fallbacks,
   } = settings;
@@ -206,6 +215,9 @@ export function workflowOf(settings: OrchestratorSettings, overrides: WorkflowOv
     escalate,
     reviewBy,
     companionReview,
+    backgroundWorkers,
+    runVerifyCommand,
+    integrationVerifyCommand,
     ...overrides,
     instructions: { ...instructions, ...overrides.instructions },
     fallbacks: {
@@ -525,6 +537,12 @@ export const orchestratorSettings = defineSettings({
     finalReview: z.boolean().default(false),
     escalate: z.boolean().default(false),
     companionReview: z.boolean().default(false),
+    /** Hide spawned worker agents and task worktrees from tabs/lists by default while keeping them openable by ID. */
+    backgroundWorkers: z.boolean().default(true),
+    /** Opt-in deterministic execution of `task.verify` in each task worktree before LLM review. */
+    runVerifyCommand: z.boolean().default(false),
+    /** Opt-in post-merge command executed on the integration branch before final review or delivery. */
+    integrationVerifyCommand: z.string().max(1_000).default(""),
     /** Dedicated reviewer by default, so task reviews do not burn the planner's strong model. */
     reviewBy: z.enum(["reviewer", "planner"]).default("reviewer"),
     /**
@@ -561,8 +579,9 @@ export const RepoConfigSchema = z.object({
   escalate: z.boolean().optional(),
   reviewBy: z.enum(["reviewer", "planner"]).optional(),
   companionReview: z.boolean().optional(),
-  // No `autoStart` nor `delivery`: whether a plan waits for approval and whether a run pushes or merges are the
-  // user's own choice, which a repository someone cloned must not turn on.
+  // No `autoStart`, `delivery`, `backgroundWorkers`, `runVerifyCommand`, or `integrationVerifyCommand`: approval gates,
+  // delivery targets, worker visibility, and arbitrary shell verification commands are strictly the user's own host
+  // choices so an untrusted repository someone cloned cannot enable unreviewed shell execution or alter UX.
   timeoutMinutes: TimeoutsSchema.partial().optional(),
 });
 export type RepoConfig = z.infer<typeof RepoConfigSchema>;
@@ -601,6 +620,9 @@ export function withRepoConfig(host: OrchestratorSettings, repo: RepoConfig): Or
     planReview: repo.planReview === true || host.planReview,
     finalReview: repo.finalReview === true || host.finalReview,
     companionReview: repo.companionReview === true || host.companionReview,
+    backgroundWorkers: host.backgroundWorkers,
+    runVerifyCommand: host.runVerifyCommand,
+    integrationVerifyCommand: host.integrationVerifyCommand,
     escalate: repo.escalate ?? host.escalate,
     reviewBy: repo.reviewBy ?? host.reviewBy,
     pattern: host.pattern,

@@ -59,10 +59,14 @@ const en = {
   mergeFailed: (branch: string, reason: string) => `Merging ${branch} failed: ${reason}`,
   reviewerChangedGitSetup: () =>
     "The reviewer changed the repository's git configuration or hooks; the task is stopped so nothing unreviewed is committed.",
+  verificationChangedGitSetup: () =>
+    "The verification command changed the repository's git configuration or hooks; the task is stopped so nothing unreviewed is committed.",
   implementerLeftBranch: (expected: string, actual: string) =>
     `The implementer switched the worktree from ${expected} to ${actual}; the task is stopped so nothing unreviewed is merged.`,
   reviewerLeftBranch: (expected: string, actual: string) =>
     `The reviewer switched the worktree from ${expected} to ${actual}; the task is stopped so nothing unreviewed is merged.`,
+  verificationLeftBranch: (expected: string, actual: string) =>
+    `The verification command switched the worktree from ${expected} to ${actual}; the task is stopped so nothing unreviewed is merged.`,
   runStillActive: () => "This run is still in progress.",
   nothingToRetry: () => "This run has no unfinished task to retry.",
   conflictResolution: () => "Conflict resolution",
@@ -111,7 +115,14 @@ const en = {
   switchNotFound: () => "The conversation to switch was not found: open it again and retry.",
   advisorBusy: () => "Your advisor is still answering an earlier question: ask again in a moment, or carry on.",
   sidekickTitle: () => "Sidekick",
+  sidekickPoolTitle: (index: number) => `Sidekick · #${index}`,
+  sidekickWorktreeTitle: (slot: string) => `Sidekick worktree · ${slot}`,
   sidekickSlotTitle: (slot: string) => `Sidekick · ${slot}`,
+  sidekickWorktreeApplied: () => "Isolated worktree changes were applied cleanly to this checkout.",
+  sidekickWorktreeConflict: (branch: string) =>
+    `Isolated worktree changes conflicted with this checkout; they were preserved on branch "${branch}".`,
+  sidekickWorktreeSaved: (branch: string) =>
+    `Partial isolated worktree changes were preserved on branch "${branch}" (checkout untouched).`,
   noSidekick: () => "No sidekick is set for this conversation: pick one in the Workflow dialog, or do the task yourself.",
   delegated: () => "Handed over: your sidekick is working on it. Its report will arrive as a message; carry on meanwhile, without editing the files you gave it.",
   delegatedTo: (model: string, slot: string | null, queued: boolean) => {
@@ -150,6 +161,10 @@ const en = {
   noteFinalRemaining: () =>
     "The final review still has blocking findings after one fix round: its fixes are left uncommitted in the integration worktree, and nothing was delivered. Decide from this card.",
   noteFinalReviewFailed: (reason: string) => `The final review did not complete (${reason}).`,
+  integrationVerifyFixTitle: () => "Integration verification fixes",
+  integrationVerifyFailed: (command: string) => `Post-merge integration verification failed (${command}).`,
+  noteIntegrationVerifyFailed: (reason: string) => `Post-merge integration verification failed (${reason}).`,
+  verificationFailed: (command: string, reason: string) => `Verification "${command}" failed: ${reason}`,
 };
 
 export type ServerText = typeof en;
@@ -205,10 +220,14 @@ const fr: ServerText = {
   mergeFailed: (branch, reason) => `La fusion de ${branch} a échoué : ${reason}`,
   reviewerChangedGitSetup: () =>
     "Le relecteur a modifié la configuration ou les hooks git du dépôt ; la tâche s'arrête pour que rien de non relu ne soit commité.",
+  verificationChangedGitSetup: () =>
+    "La commande de vérification a modifié la configuration ou les hooks git du dépôt ; la tâche s'arrête pour que rien de non relu ne soit commité.",
   implementerLeftBranch: (expected, actual) =>
     `L'implémenteur a fait passer le worktree de ${expected} à ${actual} ; la tâche s'arrête pour que rien de non relu ne soit fusionné.`,
   reviewerLeftBranch: (expected, actual) =>
     `Le relecteur a fait passer le worktree de ${expected} à ${actual} ; la tâche s'arrête pour que rien de non relu ne soit fusionné.`,
+  verificationLeftBranch: (expected, actual) =>
+    `La commande de vérification a fait passer le worktree de ${expected} à ${actual} ; la tâche s'arrête pour que rien de non relu ne soit fusionné.`,
   runStillActive: () => "Cette exécution est encore en cours.",
   nothingToRetry: () => "Cette exécution n'a pas de tâche inachevée à relancer.",
   conflictResolution: () => "Résolution des conflits",
@@ -257,7 +276,14 @@ const fr: ServerText = {
   switchNotFound: () => "Conversation introuvable pour changer de façon de travailler : rouvre-la et réessaie.",
   advisorBusy: () => "Ton conseiller répond encore à une question précédente : redemande dans un instant, ou continue.",
   sidekickTitle: () => "Second",
+  sidekickPoolTitle: (index: number) => `Second · #${index}`,
+  sidekickWorktreeTitle: (slot: string) => `Worktree second · ${slot}`,
   sidekickSlotTitle: (slot: string) => `Second · ${slot}`,
+  sidekickWorktreeApplied: () => "Les changements du worktree isolé ont été appliqués proprement sur ce checkout.",
+  sidekickWorktreeConflict: (branch: string) =>
+    `Les changements du worktree isolé entrent en conflit avec ce checkout ; ils ont été conservés sur la branche « ${branch} ».`,
+  sidekickWorktreeSaved: (branch: string) =>
+    `Des changements partiels du worktree isolé ont été conservés sur la branche « ${branch} » (checkout intact).`,
   noSidekick: () => "Aucun second n'est choisi pour cette conversation : choisis-en un dans le dialogue Workflow, ou fais la tâche toi-même.",
   delegated: () => "Confié : ton second y travaille. Son rapport arrivera en message ; continue en attendant, sans toucher aux fichiers que tu lui as confiés.",
   delegatedTo: (model: string, slot: string | null, queued: boolean) => {
@@ -296,6 +322,10 @@ const fr: ServerText = {
   noteFinalRemaining: () =>
     "La relecture finale a encore des remarques bloquantes après un tour de correction : ses corrections restent non commitées dans la worktree d'intégration, et rien n'a été livré. Décide depuis cette carte.",
   noteFinalReviewFailed: (reason) => `La relecture finale n'a pas abouti (${reason}).`,
+  integrationVerifyFixTitle: () => "Corrections vérification d'intégration",
+  integrationVerifyFailed: (command) => `La vérification d'intégration post-fusion a échoué (${command}).`,
+  noteIntegrationVerifyFailed: (reason) => `La vérification d'intégration post-fusion a échoué (${reason}).`,
+  verificationFailed: (command, reason) => `La vérification « ${command} » a échoué : ${reason}`,
 };
 
 export const SERVER_TEXT: Record<Locale, ServerText> = { en, fr };

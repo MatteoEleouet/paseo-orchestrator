@@ -3,7 +3,7 @@ import { isBlocking, type Finding } from "../shared/verdict";
 
 const UNREACHABLE = new Set<TaskState["status"]>(["failed", "blocked", "cancelled"]);
 
-const IN_PROGRESS = new Set<TaskState["status"]>(["implementing", "reviewing", "fixing", "resolving", "merging"]);
+const IN_PROGRESS = new Set<TaskState["status"]>(["implementing", "verifying", "reviewing", "fixing", "resolving", "merging"]);
 
 /**
  * Pending tasks whose dependencies have all merged, in plan order, leaving out any that shares a file with a

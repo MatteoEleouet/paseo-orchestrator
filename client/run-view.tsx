@@ -125,6 +125,15 @@ export function RunView({
           </Text>
         );
       })}
+      {run.planReview ? (
+        <Text style={styles.muted}>{t("workflow.checkLine", { check: t("workflow.checkPlan"), state: t(`check.${run.planReview.status}`) })}</Text>
+      ) : null}
+      {run.integrationVerify ? (
+        <Text style={styles.muted}>{t("workflow.checkLine", { check: t("workflow.checkIntegration"), state: t(`check.${run.integrationVerify.status}`) })}</Text>
+      ) : null}
+      {run.finalReview ? (
+        <Text style={styles.muted}>{t("workflow.checkLine", { check: t("workflow.checkFinal"), state: t(`check.${run.finalReview.status}`) })}</Text>
+      ) : null}
       {run.error ? <Text style={styles.danger}>{run.error}</Text> : null}
       <FollowUpActions card={toRunCard(run)} theme={theme} />
       <View style={styles.wrap}>

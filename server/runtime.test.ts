@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
@@ -125,7 +126,7 @@ describe("RunStore history", () => {
     cleanedAt: null,
     pullRequestUrl: null,
     mergedAt: null,
-    usage: {}, planReview: null, finalReview: null,
+    usage: {}, planReview: null, integrationVerify: null, finalReview: null,
     createdAt: `2026-01-0${id.length}T00:00:00.000Z`,
     updatedAt: "2026-01-01T00:00:00.000Z",
   });
@@ -175,7 +176,7 @@ describe("RunStore history", () => {
 
 describe("Engine agentic back-and-forth", () => {
   const dirs: string[] = [];
-  after(() => Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true }))));
+  after(() => Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))));
 
   const gitExec = (cwd: string, ...args: string[]) =>
     execFileSync("git", args, { cwd, stdio: "pipe", encoding: "utf8" }).trim();
@@ -186,6 +187,7 @@ describe("Engine agentic back-and-forth", () => {
     gitExec(dir, "init", "--initial-branch=main");
     gitExec(dir, "config", "user.name", "Test");
     gitExec(dir, "config", "user.email", "test@example.com");
+    gitExec(dir, "config", "core.autocrlf", "false");
     for (const [name, content] of Object.entries(initialFiles)) await writeFile(join(dir, name), content);
     gitExec(dir, "add", "-A");
     gitExec(dir, "commit", "-m", "initial");
@@ -194,14 +196,23 @@ describe("Engine agentic back-and-forth", () => {
 
   function makeHarness(
     repoDir: string,
-    behavior: (slot: string | undefined, seq: number) => Promise<{ ok: boolean; text: string }>,
-    opts?: { companionReview?: boolean },
+    behavior: (slot: string | undefined, seq: number, meta?: { cwd: string; prompt?: string }) => Promise<{ ok: boolean; text: string }>,
+    opts?: {
+      companionReview?: boolean;
+      parallel?: number;
+      backgroundWorkers?: boolean;
+      runVerifyCommand?: boolean;
+      integrationVerifyCommand?: string;
+    },
   ) {
     const store = new RunStore();
     const settings = {
       read: async () => ({
         status: "ready" as const,
         values: orchestratorSettings.schema.parse({
+          backgroundWorkers: opts?.backgroundWorkers ?? true,
+          runVerifyCommand: opts?.runVerifyCommand ?? false,
+          integrationVerifyCommand: opts?.integrationVerifyCommand ?? "",
           roles: {
             planner: "antigravity/gemini-4-neon",
             implementer: "mistral-vibe/deepseek-v4-1-flash-1017",
@@ -217,10 +228,18 @@ describe("Engine agentic back-and-forth", () => {
     const archivedIds: string[] = [];
     const archivedWorkspaceIds: string[] = [];
     const createdRoles: string[] = [];
+    const createdAgentReqs: Array<{ workspaceId: string; background?: boolean; labels?: Record<string, string>; title?: string }> = [];
+    const createdWorkspaceReqs: Array<{ id: string; background?: boolean; branchName?: string; directory: string }> = [];
+    const workspaceDirs = new Map<string, string>([["ws-1", repoDir]]);
     let leadMetadata: Record<string, unknown> = {
       "orchestrator.team": {
         locale: "en",
-        workflow: { pattern: "lead", parallel: 3, companionReview: opts?.companionReview ?? false },
+        workflow: {
+          pattern: "lead",
+          parallel: opts?.parallel ?? 3,
+          companionReview: opts?.companionReview ?? false,
+          ...(opts?.backgroundWorkers !== undefined ? { backgroundWorkers: opts.backgroundWorkers } : {}),
+        },
       },
     };
     const leadState = {
@@ -236,15 +255,17 @@ describe("Engine agentic back-and-forth", () => {
     };
 
     let workerCounter = 0;
+    let wsCounter = 1;
     const agents = new Map<string, ReturnType<typeof makeAgentHandle>>();
 
-    function makeAgentHandle(id: string, isLead: boolean, finishPromise?: Promise<{ status: "idle"; lastMessage: string }>) {
+    function makeAgentHandle(id: string, isLead: boolean, finishPromise?: Promise<{ status: "idle"; lastMessage: string }>, wsId = "ws-1") {
+      const cwd = workspaceDirs.get(wsId) ?? repoDir;
       const state = isLead
         ? leadState
         : {
             id,
-            workspaceId: "ws-1",
-            cwd: repoDir,
+            workspaceId: wsId,
+            cwd,
             provider: "mistral-vibe",
             model: "deepseek-v4-1-flash-1017",
             archivedAt: null as string | null,
@@ -257,7 +278,10 @@ describe("Engine agentic back-and-forth", () => {
         refresh: async () => undefined,
         current: () => state,
         waitForFinish: () => finishPromise ?? Promise.resolve({ status: "idle" as const, lastMessage: "OK" }),
-        run: async () => ({ status: "idle" as const, lastMessage: "OK" }),
+        run: async (text: string) => {
+          const res = await behavior("reused", workerCounter, { cwd: workspaceDirs.get(wsId) ?? repoDir, prompt: text });
+          return { status: "idle" as const, lastMessage: res.text };
+        },
         send: async (text: string) => {
           if (isLead) {
             leadSent.push(text);
@@ -297,25 +321,85 @@ describe("Engine agentic back-and-forth", () => {
         listModes: async () => ({ modes: [{ id: "auto-approve", label: "Auto Approve" }] }),
       },
       workspaces: {
+        create: async (req: {
+          source: { kind: "worktree"; cwd: string; action?: "branch-off" | "checkout"; refName?: string; branchName?: string; worktreeSlug?: string };
+          background?: boolean;
+        }) => {
+          wsCounter += 1;
+          const wsId = `ws-${wsCounter}`;
+          const wtDir = join(await mkdtemp(join(tmpdir(), "orchestrator-rt-wt-")), req.source.worktreeSlug ?? wsId);
+          dirs.push(wtDir);
+          if (req.source.action === "checkout" && req.source.refName) {
+            gitExec(req.source.cwd, "worktree", "add", wtDir, req.source.refName);
+          } else {
+            gitExec(req.source.cwd, "worktree", "add", "-b", req.source.branchName ?? wsId, wtDir, req.source.refName ?? "HEAD");
+          }
+          workspaceDirs.set(wsId, wtDir);
+          createdWorkspaceReqs.push({ id: wsId, background: req.background, branchName: req.source.branchName, directory: wtDir });
+          return {
+            id: wsId,
+            directory: wtDir,
+            refresh: async () => ({ id: wsId, workspaceDirectory: wtDir }),
+            agents: {
+              create: async (agentReq: { labels?: Record<string, string>; background?: boolean; title?: string; prompt?: string }) => {
+                workerCounter += 1;
+                const id = `worker-${workerCounter}`;
+                createdAgentReqs.push({
+                  workspaceId: wsId,
+                  background: agentReq.background,
+                  labels: agentReq.labels,
+                  title: agentReq.title,
+                });
+                const roleLabel = agentReq.labels?.["orchestrator.role"];
+                if (roleLabel) createdRoles.push(roleLabel);
+                const slot = agentReq.labels?.["orchestrator.slot"];
+                const turnPromise = behavior(slot, workerCounter, { cwd: wtDir, prompt: agentReq.prompt }).then((res) => ({
+                  status: "idle" as const,
+                  lastMessage: res.text,
+                }));
+                const handle = makeAgentHandle(id, false, turnPromise, wsId);
+                agents.set(id, handle);
+                while (onWorkerCreated.length > 0) onWorkerCreated.shift()?.();
+                return handle;
+              },
+            },
+          };
+        },
         archive: async (wsId: string) => {
           archivedWorkspaceIds.push(wsId);
+          const wtDir = workspaceDirs.get(wsId);
+          if (wtDir && wsId !== "ws-1") {
+            try {
+              gitExec(repoDir, "worktree", "remove", "--force", wtDir);
+            } catch {
+              // Best-effort worktree removal on Windows locks.
+            }
+          }
           return { error: null };
         },
         ref: (wsId: string) => ({
           id: wsId,
-          refresh: async () => ({ id: wsId, workspaceDirectory: repoDir }),
+          directory: workspaceDirs.get(wsId) ?? repoDir,
+          refresh: async () => ({ id: wsId, workspaceDirectory: workspaceDirs.get(wsId) ?? repoDir }),
           agents: {
-            create: async (req: { labels?: Record<string, string> }) => {
+            create: async (req: { labels?: Record<string, string>; background?: boolean; title?: string; prompt?: string }) => {
               workerCounter += 1;
               const id = `worker-${workerCounter}`;
+              createdAgentReqs.push({
+                workspaceId: wsId,
+                background: req.background,
+                labels: req.labels,
+                title: req.title,
+              });
               const roleLabel = req.labels?.["orchestrator.role"];
               if (roleLabel) createdRoles.push(roleLabel);
               const slot = req.labels?.["orchestrator.slot"];
-              const turnPromise = behavior(slot, workerCounter).then((res) => ({
+              const dir = workspaceDirs.get(wsId) ?? repoDir;
+              const turnPromise = behavior(slot, workerCounter, { cwd: dir, prompt: req.prompt }).then((res) => ({
                 status: "idle" as const,
                 lastMessage: res.text,
               }));
-              const handle = makeAgentHandle(id, false, turnPromise);
+              const handle = makeAgentHandle(id, false, turnPromise, wsId);
               agents.set(id, handle);
               while (onWorkerCreated.length > 0) onWorkerCreated.shift()?.();
               return handle;
@@ -336,6 +420,13 @@ describe("Engine agentic back-and-forth", () => {
       archivedIds,
       archivedWorkspaceIds,
       createdRoles,
+      createdAgentReqs,
+      createdWorkspaceReqs,
+      getLeadMetadata: () => leadMetadata,
+      setLeadMetadata: (next: Record<string, unknown>) => {
+        leadMetadata = next;
+      },
+      workerCount: () => workerCounter,
       waitForWorkerCreated: () =>
         workerCounter > 0
           ? Promise.resolve()
@@ -562,6 +653,7 @@ describe("Engine agentic back-and-forth", () => {
       pullRequestUrl: null,
       mergedAt: null,
       planReview: null,
+      integrationVerify: null,
       finalReview: null,
       usage: {},
       createdAt: "2026-12-10T10:00:00.000Z",
@@ -663,6 +755,7 @@ describe("Engine agentic back-and-forth", () => {
       pullRequestUrl: null,
       mergedAt: null,
       planReview: null,
+      integrationVerify: null,
       finalReview: null,
       usage: {},
       createdAt: "2026-12-10T10:00:00.000Z",
@@ -673,5 +766,280 @@ describe("Engine agentic back-and-forth", () => {
     assert.ok(msg.includes("Cleaned up 1"));
     assert.deepEqual(archivedWorkspaceIds, ["ws-int-99"]);
     assert.ok(store.get("run-done-9999").cleanedAt !== null);
+  });
+
+  it("#20 & #21: spawns background workers by default, toggles off when configured, and reuses bounded lead pool across distinct slot names", async () => {
+    const repoDir = await initRepo({ "a.txt": "0\n" });
+    const { engine, paseo, createdAgentReqs, workerCount } = makeHarness(
+      repoDir,
+      async (_slot, _seq, meta) => {
+        if (meta?.prompt?.includes("b.txt")) await writeFile(join(repoDir, "b.txt"), "1\n");
+        return { ok: true, text: "Done" };
+      },
+      { parallel: 2 },
+    );
+
+    // 4 sequential delegations with completely distinct logical slot names must reuse just 1 pooled agent.
+    for (const slotName of ["auth", "api", "tests", "docs"]) {
+      const rep = await engine.delegate("lead-1", `Update ${slotName}`, paseo, { slot: slotName, wait: true });
+      assert.ok(rep.includes("Done"));
+    }
+    assert.equal(workerCount(), 1);
+    assert.equal(createdAgentReqs[0].background, true);
+
+    // Two concurrent slots use pool-1 and pool-2 (capped at 2); a 3rd distinct slot reuses one once idle.
+    let rel1!: () => void;
+    let rel2!: () => void;
+    const g1 = new Promise<void>((r) => {
+      rel1 = r;
+    });
+    const g2 = new Promise<void>((r) => {
+      rel2 = r;
+    });
+    const repo2 = await initRepo({ "x.txt": "0\n" });
+    const h2 = makeHarness(
+      repo2,
+      async (slot) => {
+        if (slot === "first") await g1;
+        else if (slot === "second") await g2;
+        return { ok: true, text: `Result ${slot ?? "reused"}` };
+      },
+      { parallel: 2, backgroundWorkers: false },
+    );
+    await h2.engine.delegate("lead-1", "One", h2.paseo, { slot: "first", wait: false });
+    await h2.engine.delegate("lead-1", "Two", h2.paseo, { slot: "second", wait: false });
+    for (let i = 0; i < 40 && h2.workerCount() < 2; i += 1) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(h2.workerCount(), 2);
+    assert.equal(h2.createdAgentReqs[0].background, false);
+    assert.equal(h2.createdAgentReqs[1].background, false);
+    rel1();
+    rel2();
+    await h2.engine.waitDelegates("lead-1", h2.paseo);
+
+    const third = await h2.engine.delegate("lead-1", "Three", h2.paseo, { slot: "third", wait: true });
+    assert.ok(third.includes("Result"));
+    assert.equal(h2.workerCount(), 2);
+  });
+
+  it("#23: delegate with worktree: true isolates parallel sidekicks, applies clean patches back, preserves conflicts on branch, and cleans up", async () => {
+    const repoDir = await initRepo({ "a.txt": "base\n", "b.txt": "base\n" });
+    const { engine, paseo, createdWorkspaceReqs, archivedWorkspaceIds, archivedIds } = makeHarness(repoDir, async (slot, _seq, meta) => {
+      const target = meta!.cwd;
+      if (slot === "wt-a") await writeFile(join(target, "a.txt"), "from wt-a\n");
+      if (slot === "wt-b") await writeFile(join(target, "b.txt"), "from wt-b\n");
+      if (slot === "wt-conflict") await writeFile(join(target, "a.txt"), "conflicting edit\n");
+      return { ok: true, text: `Done ${slot}` };
+    });
+
+    await engine.delegate("lead-1", "Edit a in worktree", paseo, { slot: "wt-a", wait: false, worktree: true });
+    await engine.delegate("lead-1", "Edit b in worktree", paseo, { slot: "wt-b", wait: false, worktree: true });
+    const combined = await engine.waitDelegates("lead-1", paseo);
+    assert.ok(combined.includes("Isolated worktree changes were applied cleanly to this checkout."));
+    assert.equal(await readFile(join(repoDir, "a.txt"), "utf8"), "from wt-a\n");
+    assert.equal(await readFile(join(repoDir, "b.txt"), "utf8"), "from wt-b\n");
+    assert.equal(createdWorkspaceReqs.length, 2);
+    assert.ok(createdWorkspaceReqs.every((w) => w.background === true));
+    assert.equal(archivedWorkspaceIds.length, 2);
+    assert.equal(archivedIds.length, 2);
+
+    // Dirtying a.txt differently in main checkout causes clean conflict preservation onto wt-conflict branch.
+    await writeFile(join(repoDir, "a.txt"), "main diverged\n");
+    const conflictRep = await engine.delegate("lead-1", "Conflict in worktree", paseo, { slot: "wt-conflict", wait: true, worktree: true });
+    assert.ok(conflictRep.includes("conflicted with this checkout; they were preserved on branch"));
+    assert.equal(await readFile(join(repoDir, "a.txt"), "utf8"), "main diverged\n");
+    assert.equal(archivedWorkspaceIds.length, 3);
+  });
+
+  it("#22, #25 & #26: runs deterministic task.verify, eagerly archives workers, and verifies post-merge integration before delivery", async () => {
+    const repoDir = await initRepo({ "app.txt": "v0\n" });
+
+    let implTurns = 0;
+    const reviewPrompts: string[] = [];
+    let integrationPhase = 0;
+
+    const { engine, store, paseo, archivedIds, createdAgentReqs, createdWorkspaceReqs, leadSent, waitForSend, getLeadMetadata, setLeadMetadata } = makeHarness(
+      repoDir,
+      async (_slot, _seq, meta) => {
+        const prompt = meta?.prompt ?? "";
+        const cwd = meta?.cwd ?? repoDir;
+        if (prompt.includes("post-merge integration verification")) {
+          integrationPhase += 1;
+          await writeFile(join(cwd, "fixed-integration.txt"), "ok\n");
+          return { ok: true, text: "Fixed integration issue" };
+        }
+        if (prompt.includes("final review of a whole plan") || prompt.includes("judges the whole change")) {
+          return { ok: true, text: '```json\n{"verdict":"OK","findings":[]}\n```' };
+        }
+        if (prompt.includes("You are the reviewer.")) {
+          reviewPrompts.push(prompt);
+          return { ok: true, text: '```json\n{"verdict":"OK","findings":[]}\n```' };
+        }
+        implTurns += 1;
+        await writeFile(join(cwd, "app.txt"), `v${implTurns}\n`);
+        return { ok: true, text: `Impl turn ${implTurns}` };
+      },
+      {
+        runVerifyCommand: true,
+        integrationVerifyCommand: `node -e "const fs = require('fs'); process.exit(fs.existsSync('fixed-integration.txt') ? 0 : 1)"`,
+      },
+    );
+
+    setLeadMetadata({
+      "orchestrator.team": {
+        ...((getLeadMetadata()["orchestrator.team"] as Record<string, unknown>) ?? {}),
+        workflow: {
+          pattern: "delegate",
+          autoStart: true,
+          review: true,
+          freshReviewer: true,
+          fixRounds: 2,
+          runVerifyCommand: true,
+          integrationVerifyCommand: `node -e "const fs = require('fs'); process.exit(fs.existsSync('fixed-integration.txt') ? 0 : 1)"`,
+        },
+      },
+    });
+
+    const plan = {
+      goal: "Test verify gates",
+      decisions: [],
+      tasks: [
+        {
+          id: "t1",
+          title: "Write app and pass verify",
+          files: ["app.txt"],
+          instructions: "Update app.txt",
+          verify: `node -e "const fs=require('fs'); fs.writeFileSync('verify-artifact.tmp','noise'); process.exit(fs.readFileSync('app.txt','utf8').includes('v2') ? 0 : 1)"`,
+          dependsOn: [],
+          acceptance: ["app.txt holds v2"],
+        },
+      ],
+      acceptance: [],
+      outOfScope: [],
+    };
+
+    const run = await engine.proposePlan("lead-1", plan, paseo, true);
+    const deadline = Date.now() + 15_000;
+    while (store.get(run.id).status !== "done" && store.get(run.id).status !== "failed") {
+      if (Date.now() > deadline) throw new Error("Timed out waiting for orchestrator run");
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    const finished = store.get(run.id);
+    await waitForSend();
+    assert.equal(finished.status, "done");
+    assert.equal(implTurns, 2);
+    assert.equal(reviewPrompts.length, 1);
+    assert.ok(reviewPrompts[0].includes("Automated verification passed"));
+    assert.equal(integrationPhase, 1);
+    assert.equal(finished.integrationVerify?.status, "fixed");
+    assert.equal(existsSync(join(finished.integration!.directory, "verify-artifact.tmp")), false);
+    assert.ok(createdWorkspaceReqs.every((w) => w.background === true));
+    assert.ok(createdAgentReqs.every((a) => a.background === true));
+    assert.equal(archivedIds.length, createdAgentReqs.length);
+    assert.ok(leadSent.length >= 1);
+  });
+
+  it("#26: marks integrationVerify as remaining and run as failed when integration fixer cannot fix verification", async () => {
+    const repoDir = await initRepo({ "app.txt": "v0\n" });
+    const { engine, store, paseo, getLeadMetadata, setLeadMetadata, waitForSend } = makeHarness(
+      repoDir,
+      async (_slot, _seq, meta) => {
+        const cwd = meta?.cwd ?? repoDir;
+        if (meta?.prompt?.includes("post-merge integration verification")) {
+          await writeFile(join(cwd, "still-broken.txt"), "1\n");
+          return { ok: true, text: "Tried fixing integration" };
+        }
+        if (meta?.prompt?.includes("You are the reviewer.")) {
+          return { ok: true, text: '```json\n{"verdict":"OK","findings":[]}\n```' };
+        }
+        await writeFile(join(cwd, "app.txt"), "v1\n");
+        return { ok: true, text: "Implemented app.txt" };
+      },
+      { integrationVerifyCommand: `node -e "process.exit(1)"` },
+    );
+    setLeadMetadata({
+      "orchestrator.team": {
+        ...((getLeadMetadata()["orchestrator.team"] as Record<string, unknown>) ?? {}),
+        workflow: {
+          pattern: "delegate",
+          autoStart: true,
+          review: true,
+          integrationVerifyCommand: `node -e "process.exit(1)"`,
+        },
+      },
+    });
+    const plan = {
+      goal: "Fail integration verify",
+      decisions: [],
+      tasks: [
+        {
+          id: "t1",
+          title: "Write app",
+          files: ["app.txt"],
+          instructions: "Write v1",
+          verify: "true",
+          dependsOn: [],
+          acceptance: ["app.txt has v1"],
+        },
+      ],
+      acceptance: [],
+      outOfScope: [],
+    };
+    const run = await engine.proposePlan("lead-1", plan, paseo, true);
+    const deadline = Date.now() + 15_000;
+    while (store.get(run.id).status !== "done" && store.get(run.id).status !== "failed") {
+      if (Date.now() > deadline) throw new Error("Timed out waiting for failing integration run");
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    await waitForSend();
+    const failed = store.get(run.id);
+    assert.equal(failed.status, "failed");
+    assert.equal(failed.integrationVerify?.status, "remaining");
+    assert.match(failed.error ?? "", /Post-merge integration verification failed/);
+
+    // Clearing integrationVerifyCommand before retrying must reset stale integrationVerify and deliver cleanly.
+    setLeadMetadata({
+      "orchestrator.team": {
+        ...((getLeadMetadata()["orchestrator.team"] as Record<string, unknown>) ?? {}),
+        workflow: { pattern: "delegate", autoStart: true, review: true, integrationVerifyCommand: "" },
+      },
+    });
+    await engine.retry(run.id, paseo);
+    const retryDeadline = Date.now() + 15_000;
+    while (store.get(run.id).status === "running") {
+      if (Date.now() > retryDeadline) throw new Error("Timed out waiting for integration retry");
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const retriedDone = store.get(run.id);
+    assert.equal(retriedDone.status, "done");
+    assert.equal(retriedDone.integrationVerify, null);
+  });
+
+  it("#21 regression: cancelDelegates for a queued/idle alias sharing a busy pool worker does not archive the active worker", async () => {
+    const repoDir = await initRepo({ "a.txt": "0\n" });
+    let relA!: () => void;
+    const gateA = new Promise<void>((r) => {
+      relA = r;
+    });
+    const { engine, paseo, archivedIds } = makeHarness(
+      repoDir,
+      async (slot) => {
+        if (slot === "slot-a") await gateA;
+        return { ok: true, text: `Done ${slot ?? "reused"}` };
+      },
+      { parallel: 1 },
+    );
+
+    await engine.delegate("lead-1", "Task A", paseo, { slot: "slot-a", wait: false });
+    await engine.delegate("lead-1", "Task B queued behind A on pool-1", paseo, { slot: "slot-b", wait: false });
+    const cancelledMsg = await engine.cancelDelegates("lead-1", paseo, "slot-b");
+    assert.ok(cancelledMsg.includes("slot-b"));
+    assert.equal(archivedIds.length, 0);
+
+    relA();
+    const resA = await engine.waitDelegates("lead-1", paseo);
+    assert.ok(resA.includes("Done slot-a"));
   });
 });
