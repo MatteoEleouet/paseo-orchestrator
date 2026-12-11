@@ -271,6 +271,9 @@ const RECENT_RUNS_LIMIT = 20;
 /** Times a task is replayed on a moved integration branch before its conflict fails it. */
 const MAX_REPLAYS = 2;
 
+/** Files a scope warning names in the run's notes; the others are counted. */
+const MAX_SCOPE_NOTE_FILES = 10;
+
 export class Engine {
   private readonly active = new Map<string, ActiveRun>();
   /**
@@ -484,9 +487,12 @@ export class Engine {
     const doneCount = run.tasks.filter((task) => task.status === "done").length;
     const needsVerify = Boolean(run.workflow?.integrationVerifyCommand?.trim());
     const needsFinal = Boolean(run.workflow?.finalReview);
-    const noPendingPostCheck = !needsFinal && !needsVerify;
+    // Every check the workflow asks for already cleared the change (or none is asked): nothing is left to run.
+    const cleared = (status: string | undefined) => status === "passed" || status === "fixed";
+    const checksCleared =
+      (!needsVerify || cleared(run.integrationVerify?.status)) && (!needsFinal || cleared(run.finalReview?.status));
     if (run.tasks.length > 0 && doneCount === run.tasks.length && run.integration) {
-      if (noPendingPostCheck) {
+      if (checksCleared) {
         run.status = "done";
         run.error = null;
         run.integration.reviewedTip = await tipOf(run.repoDir, run.integration.branch).catch(() => undefined);
@@ -2189,10 +2195,24 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
       // A planner that left orchestration since keeps its run on the team it ran with.
       const planner = run.origin === "composer" ? await plannerSnapshot(paseo, requirePlanner(run)).catch(() => null) : null;
       if (planner) await this.prepareComposerTeam(run, paseo, planner);
+      // A budget raised since applies to the retry: every run reads its budgets from the settings as they are now.
+      const { settings } = await effectiveSettings(await this.readSettings(), run.repoDir);
+      if (!planner && run.workflow) {
+        run.workflow = { ...run.workflow, maxTaskTokens: settings.maxTaskTokens, maxRunTokens: settings.maxRunTokens };
+      }
+      const { maxRunTokens } = limitsOf(settings, run.workflow);
+      const used = runTotalTokens(run.usage);
+      if (maxRunTokens > 0 && used >= maxRunTokens) {
+        throw new UserError((t) => t.retryOverBudget(compactCount(used), compactCount(maxRunTokens)));
+      }
       for (const task of run.tasks) {
         if (task.status === "done") continue;
         const entry = await this.probeAdoptableTask(run, task, paseo);
-        if (entry) adopted.set(task.id, entry);
+        if (!entry) continue;
+        adopted.set(task.id, entry);
+        // A finished worker whose turn was never recorded still counts that turn (in `runTask`); any other adopted
+        // worker counts only the turns it takes from now on.
+        if (entry.implementer && !(entry.mode === "finished" && task.tokens === 0)) await this.baselineUsage(entry.implementer);
       }
     } catch (error) {
       run.status = previous;
@@ -2700,10 +2720,11 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
       run.status = "cancelled";
       const remainingAdopted = [...(adopted?.values() ?? [])].flatMap((e) => (e.implementer ? [e.implementer] : []));
       adopted?.clear();
-      await Promise.all([
-        ...remainingAdopted.map((agent) => archiveAgent(agent)),
-        ...run.tasks.filter((task) => task.status === "cancelled").map((task) => this.archiveTaskWorkspace(run, task, paseo)),
-      ]);
+      // Stopped first: an adopted worker still writing would add to the leftovers being committed under it.
+      await Promise.all(remainingAdopted.map((agent) => archiveAgent(agent)));
+      await Promise.all(
+        run.tasks.filter((task) => task.status === "cancelled").map((task) => this.archiveTaskWorkspace(run, task, paseo)),
+      );
     } else {
       const budgetExceeded = this.noteRunBudgetExceeded(run, limits, budgetState) || budgetState.exceeded;
       if (budgetExceeded) {
@@ -2828,7 +2849,9 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
     if (run.origin === "orchestrator") {
       // The run's own handle on its planner: its usage counts from where it was, and a failed turn is not archived.
       const active = this.activeOf(run);
-      const planner = active.planner?.id === plannerId ? active.planner : paseo.agents.ref(plannerId);
+      const known = active.planner?.id === plannerId ? active.planner : null;
+      const planner = known ?? paseo.agents.ref(plannerId);
+      if (!known) await this.baselineUsage(planner);
       active.planner = planner;
       const answer = { timeoutMs: limits.planMs, onPermission: IGNORE_PERMISSION };
       const prompt = planRevisionPrompt(findings, false);
@@ -3328,6 +3351,7 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
 
       // Once per attempt, a task its implementer could not get through review goes to the planner's model.
       let escalated = false;
+      let scopeNoted = false;
       const loopTracker = new FixLoopTracker();
       let lastStagedFiles: string[] = [];
       // A review can end without a reviewer (markers left, nothing changed): summaries add up until one reads them.
@@ -3363,6 +3387,18 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
                 failedScope = scopeCheck;
               } else {
                 const scopeWarning = scopeViolated && limits.scopeEnforcement === "warn" ? scopeCheck : null;
+                if (scopeWarning && !scopeNoted) {
+                  // Said once per attempt, review or not: without a review, this note is the warning's only trace.
+                  scopeNoted = true;
+                  const files = [...scopeWarning.outOfScope.map((entry) => entry.file), ...scopeWarning.undeclared];
+                  run.notes.push(
+                    textOf(run).noteScopeWarning(
+                      task.title,
+                      files.slice(0, MAX_SCOPE_NOTE_FILES).join(", "),
+                      Math.max(0, files.length - MAX_SCOPE_NOTE_FILES),
+                    ),
+                  );
+                }
                 let verifyEvidence: VerifyEvidence | null = null;
                 if (limits.runVerifyCommand && planTask.verify.trim() !== "") {
                   const shownBeforeVerify = await reviewedState(directory);
@@ -3446,6 +3482,9 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
               },
               takeover,
             );
+            // Its later fix turns count with its provider, and a rate limit on it falls back from its model.
+            currentImplementerProfile = takeover;
+            triedImplementers.add(modelRef(takeover.provider, takeover.model));
             task.implementerAgentId = implementer.id;
             task.status = "fixing";
             run.notes.push(
@@ -3533,13 +3572,16 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
           run.notes.push(textOf(run).noteHookChanged(task.title, files.join(", ")));
           run.hookRewrote = true;
         }
-        const conflicts = await this.serial.run(run.id, () =>
-          mergeBranch(integration.directory, branch, `Merge ${branch} (orchestrator: ${task.title})`),
-        );
+        const conflicts = await this.serial.run(run.id, () => {
+          // Queued behind another merge: a run stopped meanwhile (or the plugin) merges nothing more.
+          this.checkpoint(run);
+          return mergeBranch(integration.directory, branch, `Merge ${branch} (orchestrator: ${task.title})`);
+        });
         if (conflicts.length === 0) break;
         if (replays >= MAX_REPLAYS) throw new UserError((t) => t.mergeConflict(integration.branch, conflicts));
         checkBudgets();
         // Another task merged first and changed the same lines: the implementer reconciles, then a fresh review.
+        this.checkpoint(run);
         task.status = "resolving";
         // Clear baseSha while replay resets the task branch onto integration so reload recovery cannot mistake it for merged.
         task.baseSha = null;
@@ -3577,8 +3619,9 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
       task.status = "done";
       task.replayedFiles = [];
       await this.save(run, paseo);
-      // Archiving takes a few seconds; the next task should not wait for it to get this slot.
-      void this.archiveTaskWorkspace(run, task, paseo);
+      // Archiving takes a few seconds; the next task should not wait for it to get this slot. A stopping plugin
+      // touches nothing more: the worktree stays until the run's cleanup.
+      if (!this.disposing) void this.archiveTaskWorkspace(run, task, paseo);
     } finally {
       if (implementer) {
         if (!this.disposing) await archiveAgent(implementer);
@@ -3672,6 +3715,8 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
         const planner = this.plannerHandle(paseo, run, plannerId);
         // Sent only once the conversation is free: a permission the user is answering is never the review's to refuse.
         await this.idle(run, planner, limits.reviewMs);
+        // A planner this process did not create: its earlier turns are the user's or another process's, not this review's.
+        if (planner !== this.active.get(run.id)?.planner) await this.baselineUsage(planner);
         return this.askJson(run, planner, "planner", (ms) => planner.run(prompt, { timeoutMs: ms, ...send }), parseVerdict, answer, send, undefined, task);
       });
     } else {
@@ -3874,6 +3919,16 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
       run.usage[role] = addUsage(run.usage[role], turn);
       if (task) task.tokens = (task.tokens ?? 0) + Math.round(roleTotalTokens(turn));
     }
+  }
+
+  /**
+   * Takes an agent this process did not create where it stands now, so a provider counting whole conversations
+   * charges its next turn alone, not every turn it took before (another process's, or the user's).
+   */
+  private async baselineUsage(agent: AgentHandle): Promise<void> {
+    if (this.usageSeen.has(agent)) return;
+    await agent.refresh().catch(() => undefined);
+    if (agent.lastUsage) this.usageSeen.set(agent, agent.lastUsage);
   }
 
   private noteRunBudgetExceeded(run: Run, limits: Limits, budgetState: BudgetState): boolean {
