@@ -80,6 +80,7 @@ export async function finishTurn(
     await onPermission(next);
   };
 
+  if (signal.aborted) return { ok: false, error: (t) => t.runCancelled() };
   let result = await Promise.race([start(timeoutMs), cancelled]);
   while (result?.status === "permission" && Date.now() < deadline) {
     if (access === "read") {
@@ -118,7 +119,7 @@ export async function firstUserMessage(agent: AgentHandle): Promise<string | nul
 
 /** What one turn produced: the agent's text after the turn's prompt, and the tools it called. */
 export async function turnOutput(agent: AgentHandle, turnId: string | null): Promise<{ text: string; tools: string[] }> {
-  const page = await agent.timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true });
+  const page = await agent.timeline.refetch({ direction: "tail", limit: turnId === null ? 50 : 1, wholeTurns: true });
   // Without a provider turn id, the latest turn is the best guess; with one, a newer turn yields nothing.
   const items: TimelineItem[] = page.entries
     .filter((entry) => turnId === null || entry.turnId === turnId)

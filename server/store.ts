@@ -86,6 +86,9 @@ export class RunStore {
       if (!TERMINAL_RUN_STATUSES.includes(run.status) && run.status !== "plan_ready") {
         markInterrupted(run);
         this.interrupted.add(run.id);
+      } else if (run.status === "interrupted" && run.needsReconciliation) {
+        stopUnfinishedTasks(run);
+        this.interrupted.add(run.id);
       }
       this.runs.set(run.id, run);
     }
@@ -110,6 +113,7 @@ async function readRunFile(path: string): Promise<Run | undefined> {
 
 function markInterrupted(run: Run): void {
   run.status = "interrupted";
+  run.needsReconciliation = true;
   run.error = SERVER_TEXT[run.locale].pluginStopped();
   stopUnfinishedTasks(run);
 }

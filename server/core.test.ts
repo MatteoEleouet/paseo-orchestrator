@@ -148,6 +148,7 @@ describe("scheduling", () => {
     tokens: 0,
     handoff: null,
     baseSha: null,
+    replayedFiles: [],
   });
 
   it("starts tasks only once their dependencies merged", () => {
@@ -1606,9 +1607,32 @@ describe("P1 guardrails (#27, #30, #31, #32)", () => {
     assert.equal(legacy.workflow?.maxTaskTokens, 0);
     assert.equal(legacy.tasks[0].tokens, 0);
     assert.equal(legacy.dispatchPaused, false);
+    assert.equal(legacy.needsReconciliation, false);
     assert.deepEqual(legacy.steering, []);
     assert.equal(legacy.tasks[0].handoff, null);
     assert.equal(legacy.tasks[0].baseSha, null);
+
+    const flagged = RunSchema.parse({
+      id: "legacy-reconcile",
+      workspaceId: "ws-1",
+      repoDir: "/repo",
+      gitDir: "/repo/.git",
+      request: "req",
+      planOnly: false,
+      status: "interrupted",
+      roles: { planner: LEGACY_PROFILES[0], implementer: LEGACY_PROFILES[1], reviewer: LEGACY_PROFILES[1] },
+      plannerAgentId: null,
+      plan: null,
+      baseRef: "main",
+      integration: null,
+      tasks: [],
+      error: null,
+      notes: [],
+      needsReconciliation: true,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    });
+    assert.equal(flagged.needsReconciliation, true);
   });
 
   it("P2: builds bounded fenced upstream handoffs, steering sections, and run-card flags", () => {
