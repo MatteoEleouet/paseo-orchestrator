@@ -1,12 +1,12 @@
 {
   "id": "orchestrator",
   "name": "Orchestrator",
-  "description": "Coding agents working together like Devin Fusion (a lead and a cheaper sidekick), as a planner and a parallel team in worktrees, or as an executor and its advisor, with any Paseo model in any role, an optional reviewer and your own instructions.",
+  "description": "Coding agents working together: a planner and a parallel team in worktrees, a lead with cheaper sidekicks, or an executor and its advisor, with any Paseo model in any role, fallback models on quota limits, optional reviews and your own instructions.",
   "media": ["assets/workflow-dialog.png", "assets/run-actions.png", "assets/model-menu.png"],
   "translations": {
     "fr": {
       "name": "Orchestrateur",
-      "description": "Des agents de code qui travaillent ensemble comme Devin Fusion (un chef et un second moins cher), en planificateur et équipe parallèle dans des worktrees, ou en exécutant et son conseiller, avec n'importe quel modèle de Paseo dans chaque rôle, un relecteur en option et tes propres consignes."
+      "description": "Des agents de code qui travaillent ensemble : un planificateur et une équipe parallèle dans des worktrees, un chef et des seconds moins chers, ou un exécutant et son conseiller, avec n'importe quel modèle de Paseo dans chaque rôle, des modèles de secours en cas de quota, des relectures en option et tes propres consignes."
     }
   },
   "requirements": {
