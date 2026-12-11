@@ -3715,8 +3715,9 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
         const planner = this.plannerHandle(paseo, run, plannerId);
         // Sent only once the conversation is free: a permission the user is answering is never the review's to refuse.
         await this.idle(run, planner, limits.reviewMs);
-        // A planner this process did not create: its earlier turns are the user's or another process's, not this review's.
-        if (planner !== this.active.get(run.id)?.planner) await this.baselineUsage(planner);
+        // A planner this process did not create is the user's conversation: whatever was said in it since the last
+        // review (the user's own turns included) is not this review's, so the count restarts from now every time.
+        if (planner !== this.active.get(run.id)?.planner) await this.baselineUsage(planner, true);
         return this.askJson(run, planner, "planner", (ms) => planner.run(prompt, { timeoutMs: ms, ...send }), parseVerdict, answer, send, undefined, task);
       });
     } else {
@@ -3925,8 +3926,8 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
    * Takes an agent this process did not create where it stands now, so a provider counting whole conversations
    * charges its next turn alone, not every turn it took before (another process's, or the user's).
    */
-  private async baselineUsage(agent: AgentHandle): Promise<void> {
-    if (this.usageSeen.has(agent)) return;
+  private async baselineUsage(agent: AgentHandle, fromNow = false): Promise<void> {
+    if (!fromNow && this.usageSeen.has(agent)) return;
     await agent.refresh().catch(() => undefined);
     if (agent.lastUsage) this.usageSeen.set(agent, agent.lastUsage);
   }
