@@ -113,6 +113,7 @@ import {
   sidekickBrief,
   sidekickPrompt,
   sidekickReport,
+  deliveredElsewhere,
   sidekicksStoppedByReload,
   stillRunningNote,
   type SidekickChanges,
@@ -256,6 +257,10 @@ interface ActiveSidekickTask {
   claimed: boolean;
   /** Shared-checkout slots without `files` that ran while this one did: its diff may hold their edits. */
   overlapped: Set<string>;
+  /** The files of shared-checkout slots that ran while this one did: their edits are not this slot's overreach. */
+  overlappedFiles: string[];
+  /** A worktree slot's work was committed on `worktreeBranch` (a cancel may only claim it then). */
+  keptOnBranch: boolean;
   /** Shared-checkout state when the turn started, to tell the lead what a cancelled slot left behind. */
   before: string | null;
   checkout: string;
@@ -1050,11 +1055,8 @@ export class Engine {
         } else {
           const claimedPools = new Set(affinity.values());
           const affinityPool = affinity.get(requested);
-          if (affinityPool && validPoolSet.has(affinityPool) && (affinityPool in livePool || !this.isPoolKeyBusy(leadId, affinityPool))) {
-            // A slot keeps its own sidekick, which remembers its earlier briefs (a BLOCKED follow-up needs that
-            // memory): it waits for it rather than landing on a worker that never saw its task.
+          if (affinityPool && validPoolSet.has(affinityPool) && !this.isPoolKeyBusy(leadId, affinityPool)) {
             poolKey = affinityPool;
-            queued = this.isPoolKeyBusy(leadId, affinityPool);
           } else {
             const idleUnclaimed = poolKeys.find(
               (pk) => pk in livePool && !claimedPools.has(pk) && !this.isPoolKeyBusy(leadId, pk),
@@ -1115,6 +1117,8 @@ export class Engine {
         report: null,
         claimed: false,
         overlapped: new Set(),
+        overlappedFiles: [],
+        keptOnBranch: false,
         before: null,
         checkout,
         files,
@@ -1125,6 +1129,8 @@ export class Engine {
           if (other.cancelled || other.worktreeWorkspaceId || other.poolKey.startsWith("wt-") || other.poolKey === poolKey) continue;
           other.overlapped.add(requested);
           slotTask.overlapped.add(other.slot);
+          other.overlappedFiles.push(...(files ?? []));
+          slotTask.overlappedFiles.push(...(other.files ?? []));
         }
       }
       this.registerSidekickTask(slotTask);
@@ -1440,6 +1446,8 @@ export class Engine {
                 if (slotTask.cancelled) return null;
                 return applyWorktreeChanges(wtDir!, wtBase!, checkout);
               });
+              // Applied before a cancel landed: the work is in the lead's checkout, not to be kept on the branch too.
+              if (applied?.applied) worktreeHandled = true;
               if (!applied || slotTask.cancelled) return;
               if (applied.stat === "" && applied.diff === "") {
                 worktreeHandled = true;
@@ -1449,7 +1457,10 @@ export class Engine {
                   worktreeHandled = true;
                   worktreeNote = text.sidekickWorktreeApplied();
                 } else {
-                  await keepLeftovers(wtDir, wtBranch, `chore(orchestrator): sidekick ${requested}`).catch(() => undefined);
+                  slotTask.keptOnBranch = await keepLeftovers(wtDir, wtBranch, `chore(orchestrator): sidekick ${requested}`).then(
+                    () => true,
+                    () => false,
+                  );
                   worktreeHandled = true;
                   worktreeNote = text.sidekickWorktreeConflict(wtBranch);
                 }
@@ -1479,7 +1490,10 @@ export class Engine {
                 if (diffRes && (diffRes.stat.trim() !== "" || diffRes.diff.trim() !== "")) {
                   changes = { stat: diffRes.stat, diff: diffRes.diff, ...(files ? { scopedPaths: files } : {}) };
                 }
-                await keepLeftovers(wtDir, wtBranch, `chore(orchestrator): partial sidekick ${requested}`).catch(() => undefined);
+                slotTask.keptOnBranch = await keepLeftovers(wtDir, wtBranch, `chore(orchestrator): partial sidekick ${requested}`).then(
+                  () => true,
+                  () => false,
+                );
                 worktreeHandled = true;
                 worktreeNote = text.sidekickWorktreeSaved(wtBranch);
               } else {
@@ -1494,7 +1508,8 @@ export class Engine {
                 changes = "none";
               } else {
                 const diffRes = await treeChanges(workDir, before, after, files).catch(() => null);
-                const outOfScope = await changedOutside(workDir, before, after, files);
+                // The other slots' own files changed beside this one are theirs, not this slot's overreach.
+                const outOfScope = await changedOutside(workDir, before, after, files, slotTask.overlappedFiles);
                 const overlapped = files ? [] : [...slotTask.overlapped];
                 if (diffRes && (diffRes.stat.trim() !== "" || diffRes.diff.trim() !== "" || outOfScope.length > 0)) {
                   changes = {
@@ -1537,7 +1552,10 @@ export class Engine {
               if (!worktreeHandled && wtDir && wtBranch && wtBase) {
                 const after = await workingTree(wtDir).catch(() => wtBase);
                 if (after && after !== wtBase) {
-                  await keepLeftovers(wtDir, wtBranch, `chore(orchestrator): leftover sidekick ${requested}`).catch(() => undefined);
+                  slotTask.keptOnBranch = await keepLeftovers(wtDir, wtBranch, `chore(orchestrator): leftover sidekick ${requested}`).then(
+                    () => true,
+                    () => false,
+                  );
                 }
               }
               await archiveWorkspace(paseo, wtWorkspace.id);
@@ -1570,6 +1588,8 @@ export class Engine {
       task.claimed = true;
       return task.report;
     }
+    // A wait_delegates call running at the same time already handed this report over.
+    if (task.claimed) return deliveredElsewhere(task.slot);
     task.consumedByWait = false;
     return stillRunningText;
   }
@@ -1648,7 +1668,11 @@ export class Engine {
     const taken = buffered.filter((entry) => !wanted || wanted.has(entry.slot));
     const kept = buffered.filter((entry) => wanted && !wanted.has(entry.slot));
     if (kept.length > 0) this.bufferedSidekickReports.set(leadId, kept);
-    else this.bufferedSidekickReports.delete(leadId);
+    else {
+      this.bufferedSidekickReports.delete(leadId);
+      // Nothing left waiting: the next wave's hold starts from its own first report.
+      this.clearReportHold(leadId);
+    }
 
     const matching = active;
     if (taken.length === 0 && matching.length === 0) return text.noActiveDelegates();
@@ -1721,7 +1745,8 @@ export class Engine {
       toArchive.clear();
       const activeWorktreeTasks = matchingTasks.filter((t) => t.worktreeWorkspaceId);
       if (activeWorktreeTasks.length > 0) {
-        await Promise.all(activeWorktreeTasks.map((t) => waitWithinBudget(t.turnSettled, 5_000)));
+        // The turn's cleanup commits the slot's work on its branch before archiving: give it time to finish.
+        await Promise.all(activeWorktreeTasks.map((t) => waitWithinBudget(t.turnSettled, 60_000)));
         for (const t of activeWorktreeTasks) {
           // Turn `finally` clears `t.worktreeWorkspaceId` after archiving it; drop already-archived ids.
           if (!t.worktreeWorkspaceId) {
@@ -1778,7 +1803,11 @@ export class Engine {
       // What a stopped slot left behind, so the lead neither builds on half an edit nor redoes a saved one.
       const leftovers = await Promise.all(
         matchingTasks.map(async (task) => {
-          if (task.worktreeBranch) return `- [${task.slot}] partial work, if any, kept on branch ${task.worktreeBranch}`;
+          if (task.worktreeBranch) {
+            return task.keptOnBranch
+              ? `- [${task.slot}] its partial work is the last commit of branch ${task.worktreeBranch} (take only that commit)`
+              : null;
+          }
           if (!task.before) return null;
           const after = await workingTree(task.checkout).catch(() => null);
           if (!after || after === task.before) return null;
@@ -4310,10 +4339,16 @@ function waitForDispatchWake(
 
 /** A run's workflow, or the settings' for a run started before runs had one; the timeouts stay the settings'. */
 /** Files a sidekick changed outside the ones its lead gave it, at most a screenful. */
-async function changedOutside(dir: string, from: string, to: string, files: readonly string[] | undefined): Promise<string[]> {
+async function changedOutside(
+  dir: string,
+  from: string,
+  to: string,
+  files: readonly string[] | undefined,
+  othersFiles: readonly string[] = [],
+): Promise<string[]> {
   if (!files) return [];
   const changed = await changedFiles(dir, from, to).catch(() => []);
-  return checkScope(changed, files, []).undeclared.slice(0, 30);
+  return checkScope(changed, [...files, ...othersFiles], []).undeclared.slice(0, 30);
 }
 
 /** The advisor of an executor: the one picked in the dialog, else the settings' planner. */

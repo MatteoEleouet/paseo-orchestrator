@@ -210,7 +210,7 @@ export function runVerifyCommand(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (forceKillTimer) clearTimeout(forceKillTimer);
+      // A forced kill already armed still lands (its timer is unref'd): a child slow to die on SIGTERM must not survive.
       if (exitTimer) clearTimeout(exitTimer);
       if (settleTimer) clearTimeout(settleTimer);
       options.signal?.removeEventListener("abort", onAbort);
@@ -242,7 +242,18 @@ export function runVerifyCommand(
     // `close` waits for every holder of the output pipes: a background process the command left running would
     // hold the verification forever. The shell's own exit ends it, once its last output had time to arrive.
     child.on("exit", (code) => {
-      exitTimer ??= setTimeout(() => finish(code), EXIT_OUTPUT_GRACE_MS);
+      exitTimer ??= setTimeout(() => {
+        // What the command left running in its process group (a server, a watcher) goes with it: a check must not
+        // leave processes holding ports and worktree files. Windows cannot find the tree of an exited parent.
+        if (process.platform !== "win32" && child.pid) {
+          try {
+            process.kill(-child.pid, "SIGKILL");
+          } catch {
+            // The group is already gone.
+          }
+        }
+        finish(code);
+      }, EXIT_OUTPUT_GRACE_MS);
     });
   });
 }

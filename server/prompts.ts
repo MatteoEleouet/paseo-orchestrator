@@ -876,7 +876,13 @@ export type SidekickChanges =
  * with it, or a line of it does (a sidekick often explains first), bold markers allowed.
  */
 export function isBlockedSidekickReport(text: string): boolean {
-  return /^BLOCKED\b/i.test(text.trim()) || /^[\s>*_#-]*BLOCKED[*_]*\s*:/im.test(text);
+  // A list item like "- BLOCKED: none" is a status line, not an escalation: only a line of its own counts.
+  return /^BLOCKED\b/i.test(text.trim()) || /^[\s#]*[*_]*BLOCKED[*_]*\s*:[*_]*\s*(?!none\b|n\/a\b|nothing\b|no\b|aucun|rien\b)\S/im.test(text);
+}
+
+/** What a `wait: true` delegate says when a concurrent wait_delegates already handed its report to the lead. */
+export function deliveredElsewhere(slot: string): string {
+  return `The report of slot [${slot}] was already returned by ${WAIT_DELEGATES_TOOL} in this turn.`;
 }
 
 /**
@@ -947,7 +953,7 @@ export function sidekickReport(
     }
     if (changes.outOfScope?.length) {
       parts.push(
-        `Changed OUTSIDE the files you gave it (not shown above, check them): ${changes.outOfScope.map(oneLine).join(", ")}`,
+        `Changed OUTSIDE the files you gave it during its turn (not shown above; your own edits made meanwhile would show here too, check them): ${changes.outOfScope.map(oneLine).join(", ")}`,
       );
     }
     if (changes.overlapped?.length) {
@@ -973,7 +979,7 @@ export function stillRunningNote(slots: readonly string[]): string {
 
 /** Sent to a lead whose sidekicks the plugin stopped while reloading: no report will come for them. */
 export function sidekicksStoppedByReload(slots: readonly string[]): string {
-  return `The orchestrator plugin restarted and stopped your sidekick slot(s) ${slots.map((slot) => `[${slot}]`).join(", ")}: no report will come for them. Their partial edits stay in your checkout (check \`git status\`); an isolated worktree slot kept its work on its own \`orchestrator/sidekick-*\` branch. Delegate again what is left.`;
+  return `The orchestrator plugin restarted and stopped your sidekick slot(s) ${slots.map((slot) => `[${slot}]`).join(", ")}: no report will come for them. Any partial edits of a slot that had started stay in your checkout (check \`git status\`); an isolated worktree slot that had changed files keeps them as the last commit of its own \`orchestrator/sidekick-*\` branch. Delegate again what is left.`;
 }
 
 /** Joins one or more sidekick reports into a single turn message for the lead. */

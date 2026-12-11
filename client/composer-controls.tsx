@@ -265,6 +265,7 @@ function ComposerWorkflowEditor({
   const stored = useRef(JSON.stringify(team));
   const storedTeam = useRef(team);
   const pending = useRef(0);
+  const failed = useRef(false);
   const [, rerender] = useReducer((count: number) => count + 1, 0);
   if (pending.current === 0 && JSON.stringify(team) !== stored.current) latest.current = team;
   stored.current = JSON.stringify(team);
@@ -277,13 +278,18 @@ function ComposerWorkflowEditor({
     rerender();
     return saveTeam(composer, next, locale)
       .catch((error: unknown) => {
-        // Not saved: the dialog shows the team as stored again rather than a change that did not happen.
-        latest.current = storedTeam.current;
-        rerender();
+        // Not saved: once no other save is on its way, the dialog shows the team as stored again rather than a
+        // change that did not happen. Rolling back earlier would drop a later change still being saved.
+        failed.current = true;
         throw error;
       })
       .finally(() => {
         pending.current -= 1;
+        if (pending.current === 0 && failed.current) {
+          failed.current = false;
+          latest.current = storedTeam.current;
+          rerender();
+        }
       });
   };
   // What the dialog shows: the last team sent, which the stored one catches up with.

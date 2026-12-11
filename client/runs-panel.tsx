@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { type PluginWorkspacePanelProps, useSubscription } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, SettingsSection } from "@getpaseo/plugin/client/ui";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { watchRuns, type Run } from "../shared/run";
 import type { Navigation } from "./agent-pill";
@@ -21,9 +21,17 @@ export function RunsPanel({ theme, layout, workspaceId, navigation }: PluginWork
   const padding = layout.compact ? 16 : 24;
   const { t } = useText();
   const runs = [...received].sort((a, b) => runRank(a) - runRank(b));
-  // The form starts open while no run is at work, and stays as the user leaves it.
+  // The form starts open while no run is at work, decided once the runs are known, then stays as the user leaves
+  // it: a run starting elsewhere must not fold it under the user's fingers.
   const [formOpen, setFormOpen] = useState<boolean | null>(null);
-  const showForm = formOpen ?? !runs.some((run) => runRank(run) < 2);
+  const atWork = runs.some((run) => runRank(run) < 2);
+  const showForm = formOpen ?? !atWork;
+  useEffect(() => {
+    if (formOpen === null && subscription.status === "live") setFormOpen(!atWork);
+  }, [subscription.status]);
+  // A run seen at work here stays unfolded once it finishes, its outcome and actions in sight.
+  const seenAtWork = useRef(new Set<string>());
+  for (const run of runs) if (runRank(run) < 2) seenAtWork.current.add(run.id);
 
   return (
     <ScrollView
@@ -54,7 +62,14 @@ export function RunsPanel({ theme, layout, workspaceId, navigation }: PluginWork
             runRank(run) < 2 ? (
               <RunView key={run.id} run={run} theme={theme} compact={layout.compact} navigation={navigation} />
             ) : (
-              <FinishedRun key={run.id} run={run} theme={theme} compact={layout.compact} navigation={navigation} />
+              <FinishedRun
+                key={run.id}
+                run={run}
+                theme={theme}
+                compact={layout.compact}
+                navigation={navigation}
+                initiallyOpen={seenAtWork.current.has(run.id)}
+              />
             ),
           )}
         </View>
@@ -64,9 +79,21 @@ export function RunsPanel({ theme, layout, workspaceId, navigation }: PluginWork
 }
 
 /** A finished run on one line, "Done · request · 3/4 tasks merged"; pressed, the whole run under it. */
-function FinishedRun({ run, theme, compact, navigation }: { run: Run; theme: PluginTheme; compact: boolean; navigation: Navigation }) {
+function FinishedRun({
+  run,
+  theme,
+  compact,
+  navigation,
+  initiallyOpen,
+}: {
+  run: Run;
+  theme: PluginTheme;
+  compact: boolean;
+  navigation: Navigation;
+  initiallyOpen: boolean;
+}) {
   const { t } = useText();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initiallyOpen);
   const progress = runProgress(t, run);
   return (
     <View style={{ gap: 6 }}>
@@ -92,7 +119,11 @@ function FinishedRun({ run, theme, compact, navigation }: { run: Run; theme: Plu
         <Text style={{ flex: 1, minWidth: 0, color: theme.colors.foreground, fontSize: 13 }} numberOfLines={1}>
           {run.request}
         </Text>
-        {progress ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{progress}</Text> : null}
+        {progress ? (
+          <Text style={{ flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: 12 }} numberOfLines={1}>
+            {progress}
+          </Text>
+        ) : null}
         <Icon name={open ? "ChevronUp" : "ChevronDown"} size={16} color={theme.colors.foregroundMuted} />
       </Pressable>
       {open ? <RunView run={run} theme={theme} compact={compact} navigation={navigation} /> : null}

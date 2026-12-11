@@ -49,7 +49,7 @@ function useSettingsEditor() {
   const [, rerender] = useReducer((count: number) => count + 1, 0);
   const ready = settings.status === "ready" ? settings : null;
   // Caught up: the screen shows a newer revision, or the very values sent.
-  if (ready && sent.current?.stored && (ready.revision !== sent.current.revision || JSON.stringify(ready.values) === sent.current.json)) {
+  if (ready && sent.current && (ready.revision !== sent.current.revision || (sent.current.stored && JSON.stringify(ready.values) === sent.current.json))) {
     sent.current = null;
   }
   useEffect(() => {
@@ -174,7 +174,12 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
         {delegating ? null : (
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, paddingHorizontal: 4 }}>
             <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{t("settings.otherPatternsHidden")}</Text>
-            <Pressable accessibilityRole="button" onPress={() => setShowEveryPattern((was) => !was)} hitSlop={6}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded: showEveryPattern }}
+              onPress={() => setShowEveryPattern((was) => !was)}
+              hitSlop={6}
+            >
               <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: "600" }}>
                 {t(showEveryPattern ? "settings.hideOtherPatterns" : "settings.showOtherPatterns")}
               </Text>
@@ -242,15 +247,13 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
               onValueChange={(scopeEnforcement) => set("scopeEnforcement", scopeEnforcement as ScopeEnforcement)}
             />
           ) : null}
-          {/* Only the other ways of working have this reviewer: hidden while Plan and delegate is the default, unless all is shown. */}
-          {!delegating || showEveryPattern ? (
-            <SettingsSwitch
-              label={t("settings.companionReview")}
-              hint={t("settings.companionReviewHint")}
-              value={values.companionReview}
-              onValueChange={(companionReview) => set("companionReview", companionReview)}
-            />
-          ) : null}
+          {/* The other ways of working's reviewer: a conversation can pick one whatever the default, so it always shows. */}
+          <SettingsSwitch
+            label={t("settings.companionReview")}
+            hint={t("settings.companionReviewHint")}
+            value={values.companionReview}
+            onValueChange={(companionReview) => set("companionReview", companionReview)}
+          />
         </SettingsCard>
       </SettingsSection>
 

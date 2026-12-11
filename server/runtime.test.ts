@@ -1011,8 +1011,12 @@ describe("Engine agentic back-and-forth", () => {
 
     // The lead's checkout diverging during the slot's work keeps the slot's patch on its own branch.
     const conflictRep = await engine.delegate("lead-1", "Conflict in worktree", paseo, { slot: "wt-conflict", wait: true, worktree: true });
-    assert.ok(conflictRep.includes("conflicted with this checkout; they were preserved on branch"));
+    assert.ok(conflictRep.includes("conflicted with this checkout; they were preserved as the last commit of branch"), conflictRep);
     assert.equal(await readFile(join(repoDir, "a.txt"), "utf8"), "main diverged meanwhile\n");
+    // That last commit holds the slot's work alone, on top of the snapshot of the lead's checkout.
+    const keptBranch = /branch "([^"]+)"/.exec(conflictRep)![1];
+    assert.equal(gitExec(repoDir, "diff", "--name-only", `${keptBranch}~1`, keptBranch), "a.txt");
+    assert.equal(gitExec(repoDir, "show", `${keptBranch}:a.txt`), "conflicting edit");
     assert.equal(archivedWorkspaceIds.length, 4);
   });
 

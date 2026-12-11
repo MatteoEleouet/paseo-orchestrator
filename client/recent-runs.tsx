@@ -113,8 +113,14 @@ function RunRow({ run, theme, onOpen }: { run: Run; theme: PluginTheme; onOpen?:
         <Text style={{ flex: 1, minWidth: 0, color: theme.colors.foreground, fontSize: 13 }} numberOfLines={1}>
           {run.request}
         </Text>
-        {progress ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{progress}</Text> : null}
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{repository}</Text>
+        {progress ? (
+          <Text style={{ flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: 12 }} numberOfLines={1}>
+            {progress}
+          </Text>
+        ) : null}
+        <Text style={{ flexShrink: 1, maxWidth: "35%", color: theme.colors.foregroundMuted, fontSize: 12 }} numberOfLines={1}>
+          {repository}
+        </Text>
       </Pressable>
     );
   }
