@@ -16,12 +16,27 @@ import { getTeam, startRun } from "../shared/run";
 import { orchestratorSettings, UNSET_ROLE, type Role, type RoleChoice } from "../shared/settings";
 import { useModelCatalog } from "./catalog";
 import { useText } from "./i18n";
-import { Button } from "./kit";
+import { Button, TextLink } from "./kit";
 import { useRoleRows } from "./role-row";
 import { TeamEditor } from "./team-editor";
 
-/** Starts a run; the role pickers replace the team's profiles and reasoning levels for this run only. */
-export function NewRunForm({ theme, workspaceId, compact }: { theme: PluginTheme; workspaceId: string; compact: boolean }) {
+/**
+ * Starts a run; the role pickers replace the team's profiles and reasoning levels for this run only. Folded, only
+ * its title shows, with the link that unfolds it.
+ */
+export function NewRunForm({
+  theme,
+  workspaceId,
+  compact,
+  open,
+  onToggle,
+}: {
+  theme: PluginTheme;
+  workspaceId: string;
+  compact: boolean;
+  open: boolean;
+  onToggle(): void;
+}) {
   const settings = useSettings(orchestratorSettings);
   const readTeam = useRpc(getTeam);
   const start = useRpc(startRun);
@@ -59,7 +74,15 @@ export function NewRunForm({ theme, workspaceId, compact }: { theme: PluginTheme
     composerPlanner: false,
   }));
   const plannerChosen = (choices.planner?.profile ?? team.data?.roles.planner ?? "") !== UNSET_ROLE;
+  const toggle = <TextLink theme={theme} label={t(open ? "panel.hide" : "panel.show")} expanded={open} onPress={onToggle} />;
 
+  if (!open) {
+    return (
+      <SettingsSection title={t("form.newRun")} trailing={toggle}>
+        {null}
+      </SettingsSection>
+    );
+  }
   if (team.isError) {
     return <Text style={{ color: theme.colors.statusDanger }}>{team.error.message}</Text>;
   }
@@ -73,6 +96,7 @@ export function NewRunForm({ theme, workspaceId, compact }: { theme: PluginTheme
       <SettingsSection
         title={t("form.newRun")}
         info={repoConfigPath ? t("form.repoTeam", { path: repoConfigPath }) : t("form.settingsTeam")}
+        trailing={toggle}
       >
         <SettingsCard>
           <SettingsRow label={t("form.request")}>

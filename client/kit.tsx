@@ -1,8 +1,13 @@
 import type { PluginTheme } from "@getpaseo/plugin";
+import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { ROLES, type Role, type Workflow } from "../shared/settings";
+import { addUsage, cachedShare, runTotalTokens, type RoleUsage, type RunUsage } from "../shared/usage";
 import { useText } from "./i18n";
-import { workflowChips } from "./presentation";
+import { localCount, workflowChips } from "./presentation";
+
+/** The notes a run card shows before "Show all": the latest, which say where the run stands. */
+const NOTES_SHOWN = 3;
 
 /** Small building blocks shared by the panel and the timeline card, all drawn from theme tokens. */
 
@@ -90,6 +95,105 @@ export function RoleChips({ theme, roles, workflow }: { theme: PluginTheme; role
         <Chip key={role} theme={theme} label={t(`roleShort.${role}`)} value={details ? `${roles[role]} · ${details[role]}` : roles[role]} />
       ))}
       {details ? <Chip theme={theme} label={t("workflow.delivery")} value={details.delivery} /> : null}
+    </View>
+  );
+}
+
+/** A small text link, such as one that unfolds a detail. */
+export function TextLink({ theme, label, onPress, expanded }: { theme: PluginTheme; label: string; onPress(): void; expanded?: boolean }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={expanded === undefined ? undefined : { expanded }}
+      onPress={onPress}
+      hitSlop={6}
+      style={{ alignSelf: "flex-start" }}
+    >
+      <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: "600" }}>{label}</Text>
+    </Pressable>
+  );
+}
+
+/**
+ * A run's tokens on one line, "1.2 M tokens · 85% from cache", the line per role on request; then its budget,
+ * coloured as it nears its limit.
+ */
+export function UsageSummary({ theme, usage, budget }: { theme: PluginTheme; usage: RunUsage | undefined; budget: number }) {
+  const { t, locale } = useText();
+  const [detail, setDetail] = useState(false);
+  const muted = { color: theme.colors.foregroundMuted, fontSize: 13 };
+  const used = runTotalTokens(usage);
+  const roles = ROLES.flatMap((role) => {
+    const entry = usage?.[role];
+    return entry ? [{ role, usage: entry }] : [];
+  });
+  const all = roles.reduce<RoleUsage | undefined>((sum, entry) => addUsage(sum, entry.usage), undefined);
+  const share = all ? cachedShare(all) : null;
+  const tokens = localCount(used, locale);
+  return (
+    <>
+      {used > 0 ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+          <Text style={muted}>{share === null ? t("run.taskTokens", { tokens }) : t("run.tokensSummary", { tokens, share })}</Text>
+          {roles.length > 0 ? (
+            <TextLink
+              theme={theme}
+              label={t(detail ? "run.hideTokenDetail" : "run.showTokenDetail")}
+              expanded={detail}
+              onPress={() => setDetail((was) => !was)}
+            />
+          ) : null}
+        </View>
+      ) : null}
+      {detail
+        ? roles.map(({ role, usage: entry }) => {
+            const roleShare = cachedShare(entry);
+            return roleShare === null ? null : (
+              <Text key={role} style={[muted, { paddingLeft: 12 }]}>
+                {t("run.cacheUsage", { role: t(`role.${role}`), tokens: localCount(entry.promptTokens, locale), share: roleShare })}
+              </Text>
+            );
+          })
+        : null}
+      {budget > 0 ? (
+        <Text
+          style={
+            used >= budget
+              ? { color: theme.colors.statusDanger, fontSize: 13 }
+              : used >= budget * 0.8
+                ? { color: theme.colors.statusWarning, fontSize: 13 }
+                : muted
+          }
+        >
+          {t(used >= budget ? "run.budgetExceeded" : "run.budgetUsage", { used: localCount(used, locale), limit: localCount(budget, locale) })}
+        </Text>
+      ) : null}
+    </>
+  );
+}
+
+/** A run's notes: the latest few, and all of them on request. */
+export function RunNotes({ theme, notes }: { theme: PluginTheme; notes: readonly string[] }) {
+  const { t } = useText();
+  const [all, setAll] = useState(false);
+  if (notes.length === 0) return null;
+  const folded = notes.length > NOTES_SHOWN && !all;
+  const shown = folded ? notes.slice(-NOTES_SHOWN) : notes;
+  return (
+    <View style={{ gap: 4 }}>
+      {notes.length > NOTES_SHOWN ? (
+        <TextLink
+          theme={theme}
+          label={all ? t("run.hideNotes") : t("run.showNotes", { count: notes.length })}
+          expanded={all}
+          onPress={() => setAll((was) => !was)}
+        />
+      ) : null}
+      {shown.map((note, index) => (
+        <Text key={`${index}-${note}`} style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>
+          {note}
+        </Text>
+      ))}
     </View>
   );
 }

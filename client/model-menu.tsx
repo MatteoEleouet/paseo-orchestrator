@@ -26,6 +26,8 @@ export function ModelMenu({
   options,
   current,
   note,
+  loading = false,
+  error = null,
   theme,
   compact,
   onSelect,
@@ -33,6 +35,10 @@ export function ModelMenu({
   options: ModelOption[];
   current: ModelOption | null;
   note?: string;
+  /** The host is still listing its models: the list may grow. */
+  loading?: boolean;
+  /** Why the host could not list its models. */
+  error?: string | null;
   theme: PluginTheme;
   compact: boolean;
   onSelect(option: ModelOption): void;
@@ -112,7 +118,7 @@ export function ModelMenu({
               setLimit(INITIAL_VISIBLE);
               setQuery(text);
             }}
-            placeholder={t("editor.searchPlaceholder", { count: options.length })}
+            placeholder={loading ? t("editor.loadingModels") : t("editor.searchPlaceholder", { count: options.length })}
             placeholderTextColor={theme.colors.foregroundMuted}
             accessibilityLabel={t("editor.searchLabel")}
             autoFocus={!compact}
@@ -168,7 +174,7 @@ export function ModelMenu({
         </View>
       ) : null}
       <ScrollView style={{ maxHeight: MENU_MAX_HEIGHT }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
-        {groups.length === 0 ? (
+        {groups.length === 0 && !loading ? (
           <Text style={{ padding: 10, fontSize: 13, color: theme.colors.foregroundMuted }}>{t("editor.noMatch")}</Text>
         ) : null}
         {groups.map((entry) => (
@@ -217,8 +223,14 @@ export function ModelMenu({
             </Text>
           </Pressable>
         ) : null}
+        {loading ? (
+          <Text style={{ padding: 10, fontSize: 13, color: theme.colors.foregroundMuted }}>{t("editor.loadingModels")}</Text>
+        ) : null}
       </ScrollView>
-      {note ? <Text style={{ paddingHorizontal: 4, fontSize: 12, color: theme.colors.foregroundMuted }}>{note}</Text> : null}
+      {error ? (
+        <Text style={{ paddingHorizontal: 4, fontSize: 12, color: theme.colors.statusDanger }}>{t("editor.modelsError", { error })}</Text>
+      ) : null}
+      {note ?<Text style={{ paddingHorizontal: 4, fontSize: 12, color: theme.colors.foregroundMuted }}>{note}</Text> : null}
     </View>
   );
 }
