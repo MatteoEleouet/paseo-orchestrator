@@ -49,6 +49,7 @@ import {
   formatRunStatus,
   implementerPrompt,
   integrationVerifyFixPrompt,
+  fitDiff,
   isBlockedSidekickReport,
   leadInstructions,
   MAX_HANDOFF_FILES,
@@ -1181,8 +1182,22 @@ describe("quota preservation and fallbacks", () => {
     const omitted = sidekickReport("Big change", false, {
       changes: { stat: " big.ts | 3000 +", diff: hugeDiff },
     });
-    assert.ok(omitted.includes(`Diff omitted (${hugeDiff.length} chars > ${SIDEKICK_INLINE_DIFF_MAX})`));
+    assert.ok(omitted.includes("Diff left out for size (1 file(s)"), omitted);
     assert.ok(!omitted.includes("```diff"));
+
+    // A large diff keeps its small files inline and names the ones left out.
+    const small = "diff --git a/small.ts b/small.ts\n+ok\n";
+    const big = `diff --git a/big.ts b/big.ts\n${"+x\n".repeat(SIDEKICK_INLINE_DIFF_MAX)}`;
+    const fitted = fitDiff(`${big}${small}`, SIDEKICK_INLINE_DIFF_MAX);
+    assert.equal(fitted.text, small);
+    assert.deepEqual(fitted.omitted, ["big.ts"]);
+    assert.deepEqual(fitDiff(small, 100), { text: small, omitted: [] });
+
+    const flagged = sidekickReport("Done", false, {
+      changes: { stat: " a.ts | 1 +", diff: small, scopedPaths: ["a.ts"], outOfScope: ["b.ts"], overlapped: ["tests"] },
+    });
+    assert.match(flagged, /Changed OUTSIDE the files you gave it during its turn .*: b\.ts/);
+    assert.ok(flagged.includes("Slot(s) tests worked in the same checkout at the same time"));
 
     const none = sidekickReport("Checked only", false, { changes: "none" });
     assert.ok(none.includes("Checkout changes: none (no files modified)."));
@@ -1323,6 +1338,10 @@ describe("quota preservation and fallbacks", () => {
 
     assert.equal(isBlockedSidekickReport("  BLOCKED: Need schema choice"), true);
     assert.equal(isBlockedSidekickReport("Done cleanly"), false);
+    assert.equal(isBlockedSidekickReport("I looked at the schema.\n\n**BLOCKED:** two incompatible options"), true);
+    assert.equal(isBlockedSidekickReport("Nothing is blocked: the BLOCKED: marker is mid-line here"), false);
+    assert.equal(isBlockedSidekickReport("Done.\n- Tests: pass\n- **BLOCKED:** none"), false);
+    assert.equal(isBlockedSidekickReport("Done.\nBLOCKED: none"), false);
     const blocked = sidekickReport("BLOCKED: Pick REST vs RPC", false, { slot: "api", model: "DeepSeek", blocked: true });
     assert.ok(blocked.includes("Your sidekick [api] (DeepSeek) is BLOCKED and needs your decision:"));
     assert.ok(blocked.includes("Decide how to proceed"));

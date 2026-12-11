@@ -42,7 +42,8 @@ export function WorkflowPicker({
   modified: boolean;
   saving: boolean;
   onPick(preset: WorkflowPreset): void;
-  onSave(label: string): void;
+  /** Resolves to whether the workflow was stored; the name typed stays until it was. */
+  onSave(label: string): Promise<boolean>;
   /** Drops the changes made since the workflow in use was picked. */
   onRestore(): void;
 }) {
@@ -61,8 +62,10 @@ export function WorkflowPicker({
   const savable = label !== "" && !saving && ![...builtIn.values()].some((entry) => sameLabel(label, entry.name));
   const submit = () => {
     if (!savable) return;
-    onSave(label);
-    setName("");
+    // Cleared once stored only: a refused save keeps the name, to try again.
+    void onSave(label).then((stored) => {
+      if (stored) setName((typed) => (typed.trim() === label ? "" : typed));
+    });
   };
   const restore = (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>

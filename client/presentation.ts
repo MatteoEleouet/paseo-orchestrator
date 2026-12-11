@@ -1,7 +1,30 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import type { RunStatus, TaskStatus } from "../shared/run";
+import type { Locale } from "../shared/locale";
+import { needsAttention, TERMINAL_RUN_STATUSES, type Run, type RunStatus, type TaskStatus } from "../shared/run";
 import type { Delivery, Workflow } from "../shared/settings";
+import { compactCount } from "../shared/usage";
 import type { Translate } from "./i18n";
+
+/** A token count to read at a glance, with the language's decimal mark: "1.2 M", « 1,2 M ». */
+export function localCount(count: number, locale: Locale): string {
+  const text = compactCount(count);
+  return locale === "fr" ? text.replace(".", ",") : text;
+}
+
+/** Where a run goes in a list: the ones waiting on you, then the ones at work, then the finished ones. */
+export function runRank(run: Run): number {
+  if (needsAttention(run)) return 0;
+  return TERMINAL_RUN_STATUSES.includes(run.status) ? 2 : 1;
+}
+
+/** "3/4 tasks merged" once a run has tasks; "Planning" while it plans; nothing for a run stopped before a plan. */
+export function runProgress(t: Translate, run: Run): string | null {
+  if (run.tasks.length > 0) {
+    const merged = run.tasks.filter((task) => task.status === "done").length;
+    return t("recent.merged", { merged, count: run.tasks.length });
+  }
+  return run.status === "planning" ? t("recent.planning") : null;
+}
 
 export function taskStatusLabel(t: Translate, task: { status: TaskStatus; round: number; waitingPermission: boolean }): string {
   if (task.waitingPermission) return t("taskStatus.waitingPermission");

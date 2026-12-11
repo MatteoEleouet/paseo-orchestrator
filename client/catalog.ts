@@ -1,5 +1,6 @@
 import { usePaseo } from "@getpaseo/plugin/client";
 import { useQueries, useQuery } from "@tanstack/react-query";
+import { errorMessage } from "../shared/format";
 import { findModel, pickReadOnlyMode, type Access, type ModeInfo } from "../shared/provider";
 import { modelRef, parseModelRef, resolveProfile, type Profile } from "../shared/settings";
 import { useText } from "./i18n";
@@ -89,6 +90,8 @@ export interface Providers {
   /** Null until the host answered. */
   available: Set<string> | null;
   labels: ReadonlyMap<string, string>;
+  /** Why the host could not list its providers, if it could not. */
+  error: string | null;
 }
 
 export function useProviders(): Providers {
@@ -98,6 +101,7 @@ export function useProviders(): Providers {
   return {
     available: available.data ? new Set(available.data.map((entry) => entry.provider)) : null,
     labels: labels.data ?? new Map(),
+    error: available.error ? errorMessage(available.error) : null,
   };
 }
 
@@ -138,6 +142,10 @@ export interface ModelCatalog {
   describeRef(ref: string): ModelOption;
   /** Underlying `provider/model` ref for deduplicating profiles against bare host models. */
   canonicalRef(ref: string): string;
+  /** True while the host has not listed its providers or their models yet. */
+  loading: boolean;
+  /** Why the models could not be listed, if they could not. */
+  error: string | null;
 }
 
 export function useModelCatalog(profiles: readonly Profile[]): ModelCatalog {
@@ -147,6 +155,7 @@ export function useModelCatalog(profiles: readonly Profile[]): ModelCatalog {
   const ids = providers.available ? [...providers.available] : [];
   const lists = useQueries({ queries: ids.map((provider) => hostQueries.models(paseo, provider)) });
   const readOnly = useReadOnlyModes(ids);
+  const listError = lists.find((list) => list.error)?.error;
   const models = new Map(
     ids.map((provider, index) => [provider, (lists[index]?.data ?? []).filter((entry) => entry.isSelectable !== false)]),
   );
@@ -211,5 +220,7 @@ export function useModelCatalog(profiles: readonly Profile[]): ModelCatalog {
       const profile = resolveProfile(profiles, ref);
       return profile ? modelRef(profile.provider, profile.model) : ref;
     },
+    loading: (providers.available === null && providers.error === null) || lists.some((list) => list.isLoading),
+    error: providers.error ?? (listError ? errorMessage(listError) : null),
   };
 }

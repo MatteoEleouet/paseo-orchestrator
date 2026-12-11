@@ -120,9 +120,9 @@ const en = {
   sidekickSlotTitle: (slot: string) => `Sidekick · ${slot}`,
   sidekickWorktreeApplied: () => "Isolated worktree changes were applied cleanly to this checkout.",
   sidekickWorktreeConflict: (branch: string) =>
-    `Isolated worktree changes conflicted with this checkout; they were preserved on branch "${branch}".`,
+    `Isolated worktree changes conflicted with this checkout; they were preserved as the last commit of branch "${branch}", on top of a snapshot of your checkout: take only that commit (git diff ${branch}~1 ${branch}), never merge the branch.`,
   sidekickWorktreeSaved: (branch: string) =>
-    `Partial isolated worktree changes were preserved on branch "${branch}" (checkout untouched).`,
+    `Partial isolated worktree changes were preserved as the last commit of branch "${branch}" (checkout untouched); take only that commit (git diff ${branch}~1 ${branch}).`,
   noSidekick: () => "No sidekick is set for this conversation: pick one in the Workflow dialog, or do the task yourself.",
   delegated: () => "Handed over: your sidekick is working on it. Its report will arrive as a message; carry on meanwhile, without editing the files you gave it.",
   delegatedTo: (model: string, slot: string | null, queued: boolean) => {
@@ -194,6 +194,8 @@ const en = {
   noteIntegrationVerifyFailed: (reason: string) => `Post-merge integration verification failed (${reason}).`,
   verificationFailed: (command: string, reason: string) => `Verification "${command}" failed: ${reason}`,
   scopeViolation: (files: string) => `Task modified files outside its allowed scope: ${files}.`,
+  noteScopeWarning: (title: string, files: string, more: number) =>
+    `"${title}" changed files outside its declared scope: ${files}${more > 0 ? ` and ${more} more` : ""}. The scope check only warns, so the task goes on.`,
   noteCooldownSkipped: (role: string, from: string, to: string) =>
     `${role} ${from} is cooling down after a rate limit; starting directly with ${to}.`,
   sidekickCooldownNote: (from: string, to: string) => `Skipped ${from} (rate-limit cooldown); used ${to}.`,
@@ -204,6 +206,8 @@ const en = {
   noteCircuitBreakerEscalated: (title: string) =>
     `${title}: fix loop stalled; escalating early to the planner's model.`,
   taskBudgetExceeded: (used: string, limit: string) => `Task token budget reached (${used} / ${limit}).`,
+  retryOverBudget: (used: string, limit: string) =>
+    `This run already used ${used} tokens of its ${limit} budget: raise "Max tokens per run" in the settings to retry it.`,
   runBudgetExceeded: (used: string, limit: string) =>
     `Run token budget reached (${used} / ${limit}); remaining tasks cancelled.`,
   noteRunBudgetPaused: (used: string, limit: string) =>
@@ -324,9 +328,9 @@ const fr: ServerText = {
   sidekickSlotTitle: (slot: string) => `Second · ${slot}`,
   sidekickWorktreeApplied: () => "Les changements du worktree isolé ont été appliqués proprement sur ce checkout.",
   sidekickWorktreeConflict: (branch: string) =>
-    `Les changements du worktree isolé entrent en conflit avec ce checkout ; ils ont été conservés sur la branche « ${branch} ».`,
+    `Les changements du worktree isolé entrent en conflit avec ce checkout ; ils sont conservés dans le dernier commit de la branche « ${branch} », posé sur un instantané de ton checkout : ne prends que ce commit (git diff ${branch}~1 ${branch}), ne fusionne jamais la branche.`,
   sidekickWorktreeSaved: (branch: string) =>
-    `Des changements partiels du worktree isolé ont été conservés sur la branche « ${branch} » (checkout intact).`,
+    `Des changements partiels du worktree isolé sont conservés dans le dernier commit de la branche « ${branch} » (checkout intact) ; ne prends que ce commit (git diff ${branch}~1 ${branch}).`,
   noSidekick: () => "Aucun second n'est choisi pour cette conversation : choisis-en un dans le dialogue Workflow, ou fais la tâche toi-même.",
   delegated: () => "Confié : ton second y travaille. Son rapport arrivera en message ; continue en attendant, sans toucher aux fichiers que tu lui as confiés.",
   delegatedTo: (model: string, slot: string | null, queued: boolean) => {
@@ -375,9 +379,12 @@ const fr: ServerText = {
     `Récupéré après rechargement : « ${title} » était déjà fusionnée dans la branche d'intégration.`,
   noteInterruptedResumable: (done, total) =>
     `Interrompue par un rechargement (${done}/${total} tâches déjà fusionnées). Clique sur Reprendre pour continuer sans refaire le travail terminé.`,
-  noteTaskAdoptedRunning: (title) => `Reprise du worker actif pour « ${title} » sans le relancer.`,
-  noteTaskAdoptedFinished: (title) => `Récolte du travail terminé pour « ${title} » vers la relecture/fusion.`,
-  noteAutoResumed: (count) => `Reprise automatique après rechargement avec ${count} tâche(s) préservée(s).`,
+  noteTaskAdoptedRunning: (title) => `« ${title} » : l'agent encore au travail après le rechargement est repris tel quel, sans repartir de zéro.`,
+  noteTaskAdoptedFinished: (title) => `« ${title} » : le travail fini pendant le rechargement est récupéré, il passe en relecture puis en fusion.`,
+  noteAutoResumed: (count) =>
+    count === 1
+      ? "Reprise automatique après le rechargement, avec 1 tâche conservée."
+      : `Reprise automatique après le rechargement, avec ${count} tâches conservées.`,
   noteFallback: (role: string, from: string, to: string) => `${role} : ${from} a atteint une limite de quota/débit, bascule vers ${to}.`,
   sidekickFallbackNote: (from: string, to: string) => `Note : ${from} a atteint une limite de quota/débit ; bascule vers ${to}.`,
   noteReviewsSkipped: (reason) => `La revue du plan et la relecture finale sont sautées : ${reason}.`,
@@ -398,6 +405,8 @@ const fr: ServerText = {
   noteIntegrationVerifyFailed: (reason) => `La vérification d'intégration post-fusion a échoué (${reason}).`,
   verificationFailed: (command, reason) => `La vérification « ${command} » a échoué : ${reason}`,
   scopeViolation: (files) => `La tâche a modifié des fichiers hors de son périmètre autorisé : ${files}.`,
+  noteScopeWarning: (title, files, more) =>
+    `« ${title} » a modifié des fichiers hors de son périmètre déclaré : ${files}${more > 0 ? ` et ${more} autres` : ""}. Le contrôle du périmètre ne fait qu'avertir : la tâche continue.`,
   noteCooldownSkipped: (role, from, to) =>
     `${role} ${from} est en pause après une limite de débit ; démarrage direct avec ${to}.`,
   sidekickCooldownNote: (from, to) => `${from} ignoré (pause limite de débit) ; ${to} utilisé.`,
@@ -408,6 +417,8 @@ const fr: ServerText = {
   noteCircuitBreakerEscalated: (title) =>
     `${title} : boucle de correction bloquée ; escalade anticipée vers le modèle du planificateur.`,
   taskBudgetExceeded: (used, limit) => `Budget de tokens de la tâche atteint (${used} / ${limit}).`,
+  retryOverBudget: (used, limit) =>
+    `Cette exécution a déjà utilisé ${used} tokens sur un budget de ${limit} : augmente « Budget max par exécution » dans les réglages pour la relancer.`,
   runBudgetExceeded: (used, limit) =>
     `Budget de tokens de l'exécution atteint (${used} / ${limit}) ; tâches restantes annulées.`,
   noteRunBudgetPaused: (used, limit) =>

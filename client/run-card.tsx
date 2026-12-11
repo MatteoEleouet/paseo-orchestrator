@@ -5,12 +5,11 @@ import { useEffect, useMemo } from "react";
 import { Text, View } from "react-native";
 import { errorMessage } from "../shared/format";
 import { approveRun, cancelRun, isActive, pauseRunDispatch, resumeRunDispatch, syncComposerTeam, type RunCard } from "../shared/run";
-import { COMPOSER_TEAM_KEY, ROLES } from "../shared/settings";
-import { cachedShare, compactCount, runTotalTokens } from "../shared/usage";
+import { COMPOSER_TEAM_KEY } from "../shared/settings";
 import { useText } from "./i18n";
 import { FollowUpActions } from "./follow-up-actions";
-import { Button, RoleChips, StatusDot } from "./kit";
-import { statusColor, taskStatusLabel } from "./presentation";
+import { Button, RoleChips, RunNotes, StatusDot, UsageSummary } from "./kit";
+import { localCount, statusColor, taskStatusLabel } from "./presentation";
 
 /** Live run summary that the daemon keeps up to date in the planner's timeline, with the run's actions. */
 export function RunCardView({ agentId, item, theme, layout }: PluginTimelineItemProps<RunCard>) {
@@ -64,8 +63,6 @@ export function RunCardView({ agentId, item, theme, layout }: PluginTimelineItem
     [theme, layout.compact, card.status],
   );
   const cancellable = waiting || isActive(card.status);
-  const usedTokens = runTotalTokens(card.usage);
-  const budgetLimit = card.workflow?.maxRunTokens ?? 0;
 
   return (
     <View style={styles.card}>
@@ -88,7 +85,7 @@ export function RunCardView({ agentId, item, theme, layout }: PluginTimelineItem
             </Text>
             <Text style={styles.muted}>
               {taskStatusLabel(t, task)}
-              {task.tokens ? ` · ${t("run.taskTokens", { tokens: compactCount(task.tokens) })}` : ""}
+              {task.tokens ? ` · ${t("run.taskTokens", { tokens: localCount(task.tokens, locale) })}` : ""}
             </Text>
           </View>
           {task.error && (task.status === "failed" || task.status === "blocked") ? (
@@ -99,34 +96,7 @@ export function RunCardView({ agentId, item, theme, layout }: PluginTimelineItem
         </View>
       ))}
       {card.integrationBranch ? <Text style={styles.muted}>{t("run.branch", { branch: card.integrationBranch })}</Text> : null}
-      {card.usage
-        ? ROLES.map((role) => {
-            const usage = card.usage?.[role];
-            const share = usage ? cachedShare(usage) : null;
-            if (!usage || share === null) return null;
-            return (
-              <Text key={role} style={styles.muted}>
-                {t("run.cacheUsage", { role: t(`role.${role}`), tokens: compactCount(usage.promptTokens), share })}
-              </Text>
-            );
-          })
-        : null}
-      {budgetLimit > 0 ? (
-        <Text
-          style={
-            usedTokens >= budgetLimit
-              ? styles.error
-              : usedTokens >= budgetLimit * 0.8
-                ? { color: theme.colors.statusWarning, fontSize: 13 }
-                : styles.muted
-          }
-        >
-          {t(usedTokens >= budgetLimit ? "run.budgetExceeded" : "run.budgetUsage", {
-            used: compactCount(usedTokens),
-            limit: compactCount(budgetLimit),
-          })}
-        </Text>
-      ) : null}
+      <UsageSummary theme={theme} usage={card.usage} budget={card.workflow?.maxRunTokens ?? 0} />
       {card.status === "running" && card.dispatchPaused ? (
         <Text style={{ color: theme.colors.statusWarning, fontSize: 13 }}>{t("run.dispatchPausedBadge")}</Text>
       ) : null}
@@ -143,11 +113,7 @@ export function RunCardView({ agentId, item, theme, layout }: PluginTimelineItem
       {card.checks?.final ? (
         <Text style={styles.muted}>{t("workflow.checkLine", { check: t("workflow.checkFinal"), state: t(`check.${card.checks.final}`) })}</Text>
       ) : null}
-      {card.notes?.map((note, index) => (
-        <Text key={index} style={styles.muted}>
-          {note}
-        </Text>
-      ))}
+      <RunNotes theme={theme} notes={card.notes ?? []} />
       <FollowUpActions card={card} theme={theme} />
       {card.runId && (waiting || cancellable) ? (
         <View style={styles.row}>

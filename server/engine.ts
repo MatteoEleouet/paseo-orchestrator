@@ -67,6 +67,7 @@ import {
   commitReviewed,
   commonDir,
   currentBranch,
+  deleteBranch,
   discardUncommitted,
   filesWithConflictMarkers,
   freshestBase,
@@ -86,6 +87,7 @@ import {
   requireIdentity,
   restoreReviewedState,
   reviewedState,
+  snapshotBranch,
   stagedChanges,
   treeChanges,
   treeOf,
@@ -111,6 +113,9 @@ import {
   sidekickBrief,
   sidekickPrompt,
   sidekickReport,
+  deliveredElsewhere,
+  sidekicksStoppedByReload,
+  stillRunningNote,
   type SidekickChanges,
   type VerifyEvidence,
   verifyFailedVerdict,
@@ -248,6 +253,18 @@ interface ActiveSidekickTask {
   consumedByWait: boolean;
   cancelled: boolean;
   report: string | null;
+  /** Its report was handed to a waiting lead: a second wait or the wave flush must not deliver it again. */
+  claimed: boolean;
+  /** Shared-checkout slots without `files` that ran while this one did: its diff may hold their edits. */
+  overlapped: Set<string>;
+  /** The files of shared-checkout slots that ran while this one did: their edits are not this slot's overreach. */
+  overlappedFiles: string[];
+  /** A worktree slot's work was committed on `worktreeBranch` (a cancel may only claim it then). */
+  keptOnBranch: boolean;
+  /** Shared-checkout state when the turn started, to tell the lead what a cancelled slot left behind. */
+  before: string | null;
+  checkout: string;
+  files: string[] | undefined;
 }
 
 
@@ -258,6 +275,9 @@ const RECENT_RUNS_LIMIT = 20;
 
 /** Times a task is replayed on a moved integration branch before its conflict fails it. */
 const MAX_REPLAYS = 2;
+
+/** Files a scope warning names in the run's notes; the others are counted. */
+const MAX_SCOPE_NOTE_FILES = 10;
 
 export class Engine {
   private readonly active = new Map<string, ActiveRun>();
@@ -289,6 +309,8 @@ export class Engine {
   private readonly leadMerges = new KeyedQueue();
   /** Finished async sidekick reports waiting for the rest of the wave (or `wait_delegates`). */
   private readonly bufferedSidekickReports = new Map<string, Array<{ taskId: string; slot: string; report: string }>>();
+  /** Since when a lead's finished reports wait for its other slots, and the timer that sends them anyway. */
+  private readonly reportHolds = new Map<string, { since: number; timer: ReturnType<typeof setTimeout> | null }>();
   /** One task review at a time in a planner's conversation, for a workflow where the planner reviews. */
   private readonly plannerReviews = new KeyedQueue();
   private readonly plannerHandles = new Map<string, AgentHandle>();
@@ -470,9 +492,12 @@ export class Engine {
     const doneCount = run.tasks.filter((task) => task.status === "done").length;
     const needsVerify = Boolean(run.workflow?.integrationVerifyCommand?.trim());
     const needsFinal = Boolean(run.workflow?.finalReview);
-    const noPendingPostCheck = !needsFinal && !needsVerify;
+    // Every check the workflow asks for already cleared the change (or none is asked): nothing is left to run.
+    const cleared = (status: string | undefined) => status === "passed" || status === "fixed";
+    const checksCleared =
+      (!needsVerify || cleared(run.integrationVerify?.status)) && (!needsFinal || cleared(run.finalReview?.status));
     if (run.tasks.length > 0 && doneCount === run.tasks.length && run.integration) {
-      if (noPendingPostCheck) {
+      if (checksCleared) {
         run.status = "done";
         run.error = null;
         run.integration.reviewedTip = await tipOf(run.repoDir, run.integration.branch).catch(() => undefined);
@@ -656,18 +681,20 @@ export class Engine {
       await executor.refresh();
       const snapshot = executor.current();
       const team = composerTeamOf(snapshot?.metadata);
-      if (!team?.advisor) throw new UserError((t) => t.noAdvisor());
-      if (!snapshot?.workspaceId) throw new UserError((t) => t.executorWithoutWorkspace());
       const settings = await this.readSettings();
+      // The advisor picked in the dialog, else the settings' planner: the strong model the user already chose.
+      const pick = team ? advisorPickOf(team, settings) : null;
+      if (!team || !pick) throw new UserError((t) => t.noAdvisor());
+      if (!snapshot?.workspaceId) throw new UserError((t) => t.executorWithoutWorkspace());
       // Paseo gives a tool call ten minutes: the advisor answers within nine, or the executor carries on alone.
       const remainingMs = () => Math.min(minutes(settings.timeoutMinutes.review), deadline - Date.now());
       const initialTimeoutMs = remainingMs();
       if (initialTimeoutMs < 30_000) throw new UserError((t) => t.advisorBusy());
-      const choice = JSON.stringify([team.advisor.profile, team.advisor.thinking]);
+      const choice = JSON.stringify([pick.profile, pick.thinking]);
       const known = AdvisorRefSchema.safeParse(snapshot.metadata?.[ADVISOR_KEY]).data;
       const tried = new Set<string>();
-      const profile = resolveProfile(settings.profiles, team.advisor.profile);
-      if (!profile) throw new UserError((t) => t.notAProfileOrModel(t.advisorTitle(), team.advisor?.profile ?? ""));
+      const profile = resolveProfile(settings.profiles, pick.profile);
+      if (!profile) throw new UserError((t) => t.notAProfileOrModel(t.advisorTitle(), pick.profile));
       tried.add(modelRef(profile.provider, profile.model));
 
       let quotaFailedOnKnown = false;
@@ -689,7 +716,11 @@ export class Engine {
           });
           if (outcome.ok) return outcome.text;
           const raw = outcome.rawError ?? outcome.error(SERVER_TEXT.en);
-          if (!isQuotaOrRateLimitError(raw)) throw new UserError((t) => t.stepFailed(t.advisorTitle(), outcome.error(t)));
+          if (!isQuotaOrRateLimitError(raw)) {
+            // A timed-out or interrupted advisor would keep spending the strong model and hold up the next question.
+            await archiveAgent(advisor);
+            throw new UserError((t) => t.stepFailed(t.advisorTitle(), outcome.error(t)));
+          }
           if (current.provider && current.model) this.cooldowns.mark(modelRef(current.provider, current.model), raw);
           quotaFailedOnKnown = true;
           lastError = outcome.error;
@@ -700,7 +731,7 @@ export class Engine {
         }
       }
 
-      const thinking = team.advisor.thinking ?? profile.thinking;
+      const thinking = pick.thinking ?? profile.thinking;
       const advisorFallbacks = workflowOf(settings, team.workflow).fallbacks.planner;
       const primaryAdvisor = { ...profile, ...(thinking ? { thinking } : {}) };
       const pickedAdvisor = quotaFailedOnKnown
@@ -928,6 +959,7 @@ export class Engine {
     paseo: PaseoApi,
     opts?: { slot?: string; wait?: boolean; files?: string[]; worktree?: boolean; signal?: AbortSignal },
   ): Promise<string> {
+    const waitDeadline = Date.now() + DELEGATE_WAIT_MAX_MS;
     const { task, immediateReply, cancelledText, stillRunningText } = await this.sidekicks.run(leadId, async () => {
       const lead = paseo.agents.ref(leadId);
       await lead.refresh();
@@ -1029,6 +1061,7 @@ export class Engine {
             const idleUnclaimed = poolKeys.find(
               (pk) => pk in livePool && !claimedPools.has(pk) && !this.isPoolKeyBusy(leadId, pk),
             );
+            // An idle sidekick is reused before a new one starts: fewer chats, and its prompt cache is warm.
             const idleLive = idleUnclaimed ?? poolKeys.find((pk) => pk in livePool && !this.isPoolKeyBusy(leadId, pk));
             const freeUnused = poolKeys.find((pk) => !(pk in livePool) && !this.isPoolKeyBusy(leadId, pk));
             if (idleLive) {
@@ -1082,7 +1115,24 @@ export class Engine {
         consumedByWait: Boolean(opts?.wait),
         cancelled: false,
         report: null,
+        claimed: false,
+        overlapped: new Set(),
+        overlappedFiles: [],
+        keptOnBranch: false,
+        before: null,
+        checkout,
+        files,
       };
+      if (!isWorktree) {
+        // Two shared-checkout slots on different workers run at once: each diff may hold the other's edits.
+        for (const other of this.activeSidekickTasks.get(leadId)?.values() ?? []) {
+          if (other.cancelled || other.worktreeWorkspaceId || other.poolKey.startsWith("wt-") || other.poolKey === poolKey) continue;
+          other.overlapped.add(requested);
+          slotTask.overlapped.add(other.slot);
+          other.overlappedFiles.push(...(files ?? []));
+          slotTask.overlappedFiles.push(...(other.files ?? []));
+        }
+      }
       this.registerSidekickTask(slotTask);
 
       // Pool tasks serialize per pool worker; isolated worktree tasks serialize per logical slot.
@@ -1136,18 +1186,32 @@ export class Engine {
             const shortId = randomUUID().slice(0, 8);
             wtBranch = `orchestrator/sidekick-${shortId}`;
             const worktreeSlug = `orchestrator-sk-${shortId}`;
-            wtWorkspace = await paseo.workspaces.create({
-              source: {
-                kind: "worktree",
-                cwd: checkout,
-                action: "branch-off",
-                refName: sourceBranch!,
-                branchName: wtBranch,
-                worktreeSlug,
+            // The worktree starts from what the lead's checkout holds now, uncommitted work and earlier sidekicks'
+            // applied patches included: from the branch alone, it would redo work on stale code and its patch would not apply.
+            const snapshotRef = `orchestrator/sidekick-base-${shortId}`;
+            const snapshotted = await snapshotBranch(checkout, snapshotRef).then(
+              () => true,
+              (error: unknown) => {
+                console.error("Orchestrator: snapshotting the lead's checkout failed, branching off HEAD", errorMessage(error));
+                return false;
               },
-              title: text.sidekickWorktreeTitle(requested),
-              background,
-            });
+            );
+            try {
+              wtWorkspace = await paseo.workspaces.create({
+                source: {
+                  kind: "worktree",
+                  cwd: checkout,
+                  action: "branch-off",
+                  refName: snapshotted ? snapshotRef : sourceBranch!,
+                  branchName: wtBranch,
+                  worktreeSlug,
+                },
+                title: text.sidekickWorktreeTitle(requested),
+                background,
+              });
+            } finally {
+              if (snapshotted) await deleteBranch(checkout, snapshotRef);
+            }
             slotTask.worktreeWorkspaceId = wtWorkspace.id;
             slotTask.worktreeBranch = wtBranch;
             if (slotTask.cancelled) return;
@@ -1161,7 +1225,7 @@ export class Engine {
             const created = await paseo.workspaces.ref(workWorkspaceId).agents.create({
               config: agentConfig(activeProfile, "implementer"),
               title: poolTitle,
-              prompt: sidekickPrompt(brief, workflow.instructions.sidekick),
+              prompt: sidekickPrompt(brief, workflow.instructions.sidekick, files),
               parent: leadId,
               background,
               labels: { "orchestrator.role": "sidekick", "orchestrator.slot": requested, "orchestrator.worktree": "true" },
@@ -1220,13 +1284,15 @@ export class Engine {
               }
               slotTask.modelLabel = activeLabel;
               before = await workingTree(workDir).catch(() => null);
-              start = (ms) => existing.run(sidekickBrief(brief), { timeoutMs: ms, sourceAgentId: leadId, activeTurnBehavior: "queue" });
+              slotTask.before = before;
+              start = (ms) => existing.run(sidekickBrief(brief, files), { timeoutMs: ms, sourceAgentId: leadId, activeTurnBehavior: "queue" });
             } else {
               before = await workingTree(workDir).catch(() => null);
+              slotTask.before = before;
               const created = await paseo.workspaces.ref(workWorkspaceId).agents.create({
                 config: agentConfig(activeProfile, "implementer"),
                 title: poolTitle,
-                prompt: sidekickPrompt(brief, workflow.instructions.sidekick),
+                prompt: sidekickPrompt(brief, workflow.instructions.sidekick, files),
                 parent: leadId,
                 background,
                 labels: { "orchestrator.role": "sidekick", "orchestrator.slot": requested, "orchestrator.pool": poolKey },
@@ -1293,7 +1359,7 @@ export class Engine {
                 .agents.create({
                   config: agentConfig(fallback, "implementer"),
                   title: poolTitle,
-                  prompt: sidekickPrompt(quotaContinuationPrompt(brief), workflow.instructions.sidekick),
+                  prompt: sidekickPrompt(quotaContinuationPrompt(brief), workflow.instructions.sidekick, files),
                   parent: leadId,
                   background,
                   labels: {
@@ -1380,6 +1446,8 @@ export class Engine {
                 if (slotTask.cancelled) return null;
                 return applyWorktreeChanges(wtDir!, wtBase!, checkout);
               });
+              // Applied before a cancel landed: the work is in the lead's checkout, not to be kept on the branch too.
+              if (applied?.applied) worktreeHandled = true;
               if (!applied || slotTask.cancelled) return;
               if (applied.stat === "" && applied.diff === "") {
                 worktreeHandled = true;
@@ -1389,17 +1457,28 @@ export class Engine {
                   worktreeHandled = true;
                   worktreeNote = text.sidekickWorktreeApplied();
                 } else {
-                  await keepLeftovers(wtDir, wtBranch, `chore(orchestrator): sidekick ${requested}`).catch(() => undefined);
+                  slotTask.keptOnBranch = await keepLeftovers(wtDir, wtBranch, `chore(orchestrator): sidekick ${requested}`).then(
+                    () => true,
+                    () => false,
+                  );
                   worktreeHandled = true;
                   worktreeNote = text.sidekickWorktreeConflict(wtBranch);
                 }
-                const scopedRes = files ? await treeChanges(wtDir, wtBase, await workingTree(wtDir), files).catch(() => null) : null;
+                const wtAfter = files ? await workingTree(wtDir).catch(() => null) : null;
+                const scopedRes = files && wtAfter ? await treeChanges(wtDir, wtBase, wtAfter, files).catch(() => null) : null;
                 const scopedEmpty = !scopedRes || (scopedRes.stat.trim() === "" && scopedRes.diff.trim() === "");
                 const useApplied = !files || scopedEmpty;
                 const finalStat = useApplied ? applied.stat : scopedRes!.stat;
                 const finalDiff = useApplied ? applied.diff : scopedRes!.diff;
-                if (finalStat.trim() !== "" || finalDiff.trim() !== "") {
-                  changes = { stat: finalStat, diff: finalDiff, ...(files && !scopedEmpty ? { scopedPaths: files } : {}) };
+                // The whole patch went into the lead's checkout: what lay outside `files` must not land unseen.
+                const outOfScope = wtAfter ? await changedOutside(wtDir, wtBase, wtAfter, files) : [];
+                if (finalStat.trim() !== "" || finalDiff.trim() !== "" || outOfScope.length > 0) {
+                  changes = {
+                    stat: finalStat,
+                    diff: finalDiff,
+                    ...(files && !scopedEmpty ? { scopedPaths: files } : {}),
+                    ...(outOfScope.length > 0 ? { outOfScope } : {}),
+                  };
                 } else {
                   changes = "none";
                 }
@@ -1411,7 +1490,10 @@ export class Engine {
                 if (diffRes && (diffRes.stat.trim() !== "" || diffRes.diff.trim() !== "")) {
                   changes = { stat: diffRes.stat, diff: diffRes.diff, ...(files ? { scopedPaths: files } : {}) };
                 }
-                await keepLeftovers(wtDir, wtBranch, `chore(orchestrator): partial sidekick ${requested}`).catch(() => undefined);
+                slotTask.keptOnBranch = await keepLeftovers(wtDir, wtBranch, `chore(orchestrator): partial sidekick ${requested}`).then(
+                  () => true,
+                  () => false,
+                );
                 worktreeHandled = true;
                 worktreeNote = text.sidekickWorktreeSaved(wtBranch);
               } else {
@@ -1426,8 +1508,17 @@ export class Engine {
                 changes = "none";
               } else {
                 const diffRes = await treeChanges(workDir, before, after, files).catch(() => null);
-                if (diffRes && (diffRes.stat.trim() !== "" || diffRes.diff.trim() !== "")) {
-                  changes = { stat: diffRes.stat, diff: diffRes.diff, ...(files ? { scopedPaths: files } : {}) };
+                // The other slots' own files changed beside this one are theirs, not this slot's overreach.
+                const outOfScope = await changedOutside(workDir, before, after, files, slotTask.overlappedFiles);
+                const overlapped = files ? [] : [...slotTask.overlapped];
+                if (diffRes && (diffRes.stat.trim() !== "" || diffRes.diff.trim() !== "" || outOfScope.length > 0)) {
+                  changes = {
+                    stat: diffRes.stat,
+                    diff: diffRes.diff,
+                    ...(files ? { scopedPaths: files } : {}),
+                    ...(outOfScope.length > 0 ? { outOfScope } : {}),
+                    ...(overlapped.length > 0 ? { overlapped } : {}),
+                  };
                 } else if (diffRes) {
                   changes = "none";
                 }
@@ -1457,10 +1548,14 @@ export class Engine {
             if (worker) await archiveAgent(worker);
             slotTask.agent = null;
             if (wtWorkspace) {
-              if (!worktreeHandled && wtDir && wtBranch && wtBase && !slotTask.cancelled) {
+              // Cancelled or cut by a reload, the slot's work still stays on its branch, to read or apply by hand.
+              if (!worktreeHandled && wtDir && wtBranch && wtBase) {
                 const after = await workingTree(wtDir).catch(() => wtBase);
                 if (after && after !== wtBase) {
-                  await keepLeftovers(wtDir, wtBranch, `chore(orchestrator): leftover sidekick ${requested}`).catch(() => undefined);
+                  slotTask.keptOnBranch = await keepLeftovers(wtDir, wtBranch, `chore(orchestrator): leftover sidekick ${requested}`).then(
+                    () => true,
+                    () => false,
+                  );
                 }
               }
               await archiveWorkspace(paseo, wtWorkspace.id);
@@ -1482,12 +1577,44 @@ export class Engine {
     });
 
     if (!opts?.wait) return immediateReply;
-    const waited = await waitWithinBudget(task.done, DELEGATE_WAIT_MAX_MS, opts.signal);
+    // Paseo's ten minutes count from the tool call: the setup above already spent some of them.
+    await waitWithinBudget(task.done, Math.max(0, waitDeadline - Date.now()), opts.signal);
     if (task.cancelled) return cancelledText;
-    if (waited === "settled" && task.report !== null) return task.report;
+    if (opts.signal?.aborted) {
+      await this.releaseWaited(leadId, task.lead, [task]);
+      return stillRunningText;
+    }
+    if (task.report !== null && !task.claimed) {
+      task.claimed = true;
+      return task.report;
+    }
+    // A wait_delegates call running at the same time already handed this report over.
+    if (task.claimed) return deliveredElsewhere(task.slot);
     task.consumedByWait = false;
-    if (task.report !== null) return task.report;
     return stillRunningText;
+  }
+
+  /**
+   * A wait the lead gave up (its turn was interrupted, so the tool result is dropped): the reports it took go back
+   * to the queue and reach the lead as a message, and the slots still running report on their own.
+   */
+  private async releaseWaited(
+    leadId: string,
+    lead: AgentHandle,
+    tasks: readonly ActiveSidekickTask[],
+    taken: ReadonlyArray<{ taskId: string; slot: string; report: string }> = [],
+  ): Promise<void> {
+    const back = [...taken];
+    const running = this.activeSidekickTasks.get(leadId);
+    for (const task of tasks) {
+      if (task.cancelled || task.claimed) continue;
+      task.consumedByWait = false;
+      // A finished slot was not queued while the wait held it: queue it now. A running one queues itself.
+      if (task.report !== null && !running?.has(task.id)) back.push({ taskId: task.id, slot: task.slot, report: task.report });
+    }
+    if (back.length === 0) return;
+    this.bufferedSidekickReports.set(leadId, [...(this.bufferedSidekickReports.get(leadId) ?? []), ...back]);
+    await this.flushBufferedSidekickReports(leadId, lead);
   }
 
   /**
@@ -1499,6 +1626,8 @@ export class Engine {
     paseo: PaseoApi,
     opts?: { slots?: readonly string[]; block?: boolean; signal?: AbortSignal },
   ): Promise<string> {
+    // A lead that sends `delegate` calls and this wait in one batch: the briefs register in the lead's queue first.
+    await this.sidekicks.run(leadId, async () => undefined);
     const lead = paseo.agents.ref(leadId);
     await lead.refresh().catch(() => null);
     const snapshot = lead.current();
@@ -1539,7 +1668,11 @@ export class Engine {
     const taken = buffered.filter((entry) => !wanted || wanted.has(entry.slot));
     const kept = buffered.filter((entry) => wanted && !wanted.has(entry.slot));
     if (kept.length > 0) this.bufferedSidekickReports.set(leadId, kept);
-    else this.bufferedSidekickReports.delete(leadId);
+    else {
+      this.bufferedSidekickReports.delete(leadId);
+      // Nothing left waiting: the next wave's hold starts from its own first report.
+      this.clearReportHold(leadId);
+    }
 
     const matching = active;
     if (taken.length === 0 && matching.length === 0) return text.noActiveDelegates();
@@ -1551,12 +1684,17 @@ export class Engine {
     if (matching.length > 0) {
       await waitWithinBudget(Promise.all(matching.map((task) => task.done)), DELEGATE_WAIT_MAX_MS, opts?.signal);
     }
+    if (opts?.signal?.aborted) {
+      await this.releaseWaited(leadId, lead, matching, taken);
+      return text.delegateStillRunning([...new Set(matching.map((task) => task.slot))]);
+    }
 
     const reports = taken.map((entry) => entry.report);
     const pendingSlots: string[] = [];
     for (const task of matching) {
-      if (task.cancelled) continue;
+      if (task.cancelled || task.claimed) continue;
       if (task.report !== null) {
+        task.claimed = true;
         reports.push(task.report);
       } else {
         task.consumedByWait = false;
@@ -1607,7 +1745,8 @@ export class Engine {
       toArchive.clear();
       const activeWorktreeTasks = matchingTasks.filter((t) => t.worktreeWorkspaceId);
       if (activeWorktreeTasks.length > 0) {
-        await Promise.all(activeWorktreeTasks.map((t) => waitWithinBudget(t.turnSettled, 5_000)));
+        // The turn's cleanup commits the slot's work on its branch before archiving: give it time to finish.
+        await Promise.all(activeWorktreeTasks.map((t) => waitWithinBudget(t.turnSettled, 60_000)));
         for (const t of activeWorktreeTasks) {
           // Turn `finally` clears `t.worktreeWorkspaceId` after archiving it; drop already-archived ids.
           if (!t.worktreeWorkspaceId) {
@@ -1660,7 +1799,27 @@ export class Engine {
       }
 
       await this.flushBufferedSidekickReports(leadId, lead);
-      return cancelledSlots.length > 0 ? text.delegatesCancelled([...new Set(cancelledSlots)]) : text.noActiveDelegates();
+      if (cancelledSlots.length === 0) return text.noActiveDelegates();
+      // What a stopped slot left behind, so the lead neither builds on half an edit nor redoes a saved one.
+      const leftovers = await Promise.all(
+        matchingTasks.map(async (task) => {
+          if (task.worktreeBranch) {
+            return task.keptOnBranch
+              ? `- [${task.slot}] its partial work is the last commit of branch ${task.worktreeBranch} (take only that commit)`
+              : null;
+          }
+          if (!task.before) return null;
+          const after = await workingTree(task.checkout).catch(() => null);
+          if (!after || after === task.before) return null;
+          const files = await changedFiles(task.checkout, task.before, after).catch(() => []);
+          return files.length > 0
+            ? `- [${task.slot}] left uncommitted edits in your checkout (with any other edits made meanwhile): ${files.slice(0, 20).join(", ")}`
+            : null;
+        }),
+      );
+      const left = leftovers.filter((line): line is string => line !== null);
+      const cancelled = text.delegatesCancelled([...new Set(cancelledSlots)]);
+      return left.length > 0 ? `${cancelled}\n${left.join("\n")}` : cancelled;
     });
   }
 
@@ -1702,19 +1861,49 @@ export class Engine {
     if (byLead.size === 0) this.activeSidekickTasks.delete(task.leadId);
   }
 
+  private clearReportHold(leadId: string): void {
+    const hold = this.reportHolds.get(leadId);
+    if (hold?.timer) clearTimeout(hold.timer);
+    this.reportHolds.delete(leadId);
+  }
+
   private async flushBufferedSidekickReports(leadId: string, lead: AgentHandle, sourceAgentId?: string): Promise<void> {
     if (this.disposing) return;
-    // Hold buffered reports until all other async slots in this wave have finished so the lead wakes up once.
-    const hasPendingAsync = [...(this.activeSidekickTasks.get(leadId)?.values() ?? [])].some(
+    const ready = this.bufferedSidekickReports.get(leadId) ?? [];
+    if (ready.length === 0) {
+      this.clearReportHold(leadId);
+      return;
+    }
+    // Hold buffered reports while other async slots of this wave run, so the lead wakes up once; but never longer
+    // than REPORT_HOLD_MAX_MS: one slow slot must not keep finished work from the lead for its whole timeout.
+    const pendingAsync = [...(this.activeSidekickTasks.get(leadId)?.values() ?? [])].filter(
       (entry) => !entry.cancelled && !entry.consumedByWait,
     );
-    if (hasPendingAsync) return;
+    if (pendingAsync.length > 0) {
+      const hold = this.reportHolds.get(leadId) ?? { since: Date.now(), timer: null };
+      const left = hold.since + REPORT_HOLD_MAX_MS - Date.now();
+      if (left > 0) {
+        if (!hold.timer) {
+          hold.timer = setTimeout(() => {
+            hold.timer = null;
+            void this.flushBufferedSidekickReports(leadId, lead);
+          }, left);
+          hold.timer.unref?.();
+        }
+        this.reportHolds.set(leadId, hold);
+        return;
+      }
+    }
 
-    const ready = this.bufferedSidekickReports.get(leadId) ?? [];
     this.bufferedSidekickReports.delete(leadId);
-    if (ready.length === 0) return;
+    this.clearReportHold(leadId);
+    const consolidated = consolidateSidekickReports(ready.map((entry) => entry.report));
+    const combined =
+      pendingAsync.length > 0
+        ? `${consolidated}
 
-    const combined = consolidateSidekickReports(ready.map((entry) => entry.report));
+${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
+        : consolidated;
     await lead
       .send(combined, { ...(sourceAgentId ? { sourceAgentId } : {}), activeTurnBehavior: "queue" })
       .catch((error: unknown) => console.error("Orchestrator: the sidekick's report did not reach its lead", errorMessage(error)));
@@ -1828,10 +2017,11 @@ export class Engine {
 
   /** Resolves the configured advisor label for the executor's system prompt. */
   async advisorLabel(team: ComposerTeam): Promise<string | null> {
-    if (!team.advisor?.profile) return null;
     const settings = await this.readSettings();
-    const profile = resolveProfile(settings.profiles, team.advisor.profile);
-    if (!profile) return team.advisor.profile;
+    const pick = advisorPickOf(team, settings);
+    if (!pick) return null;
+    const profile = resolveProfile(settings.profiles, pick.profile);
+    if (!profile) return pick.profile;
     const ref = modelRef(profile.provider, profile.model);
     return profile.label !== profile.model ? `${profile.label} (${ref})` : ref;
   }
@@ -2034,10 +2224,24 @@ export class Engine {
       // A planner that left orchestration since keeps its run on the team it ran with.
       const planner = run.origin === "composer" ? await plannerSnapshot(paseo, requirePlanner(run)).catch(() => null) : null;
       if (planner) await this.prepareComposerTeam(run, paseo, planner);
+      // A budget raised since applies to the retry: every run reads its budgets from the settings as they are now.
+      const { settings } = await effectiveSettings(await this.readSettings(), run.repoDir);
+      if (!planner && run.workflow) {
+        run.workflow = { ...run.workflow, maxTaskTokens: settings.maxTaskTokens, maxRunTokens: settings.maxRunTokens };
+      }
+      const { maxRunTokens } = limitsOf(settings, run.workflow);
+      const used = runTotalTokens(run.usage);
+      if (maxRunTokens > 0 && used >= maxRunTokens) {
+        throw new UserError((t) => t.retryOverBudget(compactCount(used), compactCount(maxRunTokens)));
+      }
       for (const task of run.tasks) {
         if (task.status === "done") continue;
         const entry = await this.probeAdoptableTask(run, task, paseo);
-        if (entry) adopted.set(task.id, entry);
+        if (!entry) continue;
+        adopted.set(task.id, entry);
+        // A finished worker whose turn was never recorded still counts that turn (in `runTask`); any other adopted
+        // worker counts only the turns it takes from now on.
+        if (entry.implementer && !(entry.mode === "finished" && task.tokens === 0)) await this.baselineUsage(entry.implementer);
       }
     } catch (error) {
       run.status = previous;
@@ -2250,14 +2454,29 @@ export class Engine {
       active.controller.abort();
       active.wakeDispatch?.();
     }
+    // Sidekicks are not adopted after a reload: the ones in the lead's checkout stop (their edits stay on disk)
+    // and the lead hears it, instead of waiting for reports nobody will send. Worktree slots keep their work on
+    // their branch when their turn unwinds.
+    const stopped = new Map<string, { lead: AgentHandle; slots: string[]; agents: AgentHandle[] }>();
     for (const tasks of this.activeSidekickTasks.values()) {
       for (const task of tasks.values()) {
+        if (task.cancelled) continue;
         task.cancelled = true;
         task.abortController.abort();
         task.resolveDone("");
+        const entry = stopped.get(task.leadId) ?? { lead: task.lead, slots: [], agents: [] };
+        entry.slots.push(task.slot);
+        if (task.agent && !task.worktreeWorkspaceId) entry.agents.push(task.agent);
+        stopped.set(task.leadId, entry);
       }
     }
+    for (const { lead, slots, agents } of stopped.values()) {
+      void Promise.all(agents.map((agent) => archiveAgent(agent).catch(() => undefined)))
+        .then(() => lead.send(sidekicksStoppedByReload([...new Set(slots)]), { activeTurnBehavior: "queue" }))
+        .catch((error: unknown) => console.error("Orchestrator: telling the lead its sidekicks stopped failed", errorMessage(error)));
+    }
     this.bufferedSidekickReports.clear();
+    for (const leadId of [...this.reportHolds.keys()]) this.clearReportHold(leadId);
   }
 
   /** Lists runs created by `plannerAgentId` in this workspace's repository, newest first. */
@@ -2530,10 +2749,11 @@ export class Engine {
       run.status = "cancelled";
       const remainingAdopted = [...(adopted?.values() ?? [])].flatMap((e) => (e.implementer ? [e.implementer] : []));
       adopted?.clear();
-      await Promise.all([
-        ...remainingAdopted.map((agent) => archiveAgent(agent)),
-        ...run.tasks.filter((task) => task.status === "cancelled").map((task) => this.archiveTaskWorkspace(run, task, paseo)),
-      ]);
+      // Stopped first: an adopted worker still writing would add to the leftovers being committed under it.
+      await Promise.all(remainingAdopted.map((agent) => archiveAgent(agent)));
+      await Promise.all(
+        run.tasks.filter((task) => task.status === "cancelled").map((task) => this.archiveTaskWorkspace(run, task, paseo)),
+      );
     } else {
       const budgetExceeded = this.noteRunBudgetExceeded(run, limits, budgetState) || budgetState.exceeded;
       if (budgetExceeded) {
@@ -2658,7 +2878,9 @@ export class Engine {
     if (run.origin === "orchestrator") {
       // The run's own handle on its planner: its usage counts from where it was, and a failed turn is not archived.
       const active = this.activeOf(run);
-      const planner = active.planner?.id === plannerId ? active.planner : paseo.agents.ref(plannerId);
+      const known = active.planner?.id === plannerId ? active.planner : null;
+      const planner = known ?? paseo.agents.ref(plannerId);
+      if (!known) await this.baselineUsage(planner);
       active.planner = planner;
       const answer = { timeoutMs: limits.planMs, onPermission: IGNORE_PERMISSION };
       const prompt = planRevisionPrompt(findings, false);
@@ -3158,6 +3380,7 @@ export class Engine {
 
       // Once per attempt, a task its implementer could not get through review goes to the planner's model.
       let escalated = false;
+      let scopeNoted = false;
       const loopTracker = new FixLoopTracker();
       let lastStagedFiles: string[] = [];
       // A review can end without a reviewer (markers left, nothing changed): summaries add up until one reads them.
@@ -3193,6 +3416,18 @@ export class Engine {
                 failedScope = scopeCheck;
               } else {
                 const scopeWarning = scopeViolated && limits.scopeEnforcement === "warn" ? scopeCheck : null;
+                if (scopeWarning && !scopeNoted) {
+                  // Said once per attempt, review or not: without a review, this note is the warning's only trace.
+                  scopeNoted = true;
+                  const files = [...scopeWarning.outOfScope.map((entry) => entry.file), ...scopeWarning.undeclared];
+                  run.notes.push(
+                    textOf(run).noteScopeWarning(
+                      task.title,
+                      files.slice(0, MAX_SCOPE_NOTE_FILES).join(", "),
+                      Math.max(0, files.length - MAX_SCOPE_NOTE_FILES),
+                    ),
+                  );
+                }
                 let verifyEvidence: VerifyEvidence | null = null;
                 if (limits.runVerifyCommand && planTask.verify.trim() !== "") {
                   const shownBeforeVerify = await reviewedState(directory);
@@ -3276,6 +3511,9 @@ export class Engine {
               },
               takeover,
             );
+            // Its later fix turns count with its provider, and a rate limit on it falls back from its model.
+            currentImplementerProfile = takeover;
+            triedImplementers.add(modelRef(takeover.provider, takeover.model));
             task.implementerAgentId = implementer.id;
             task.status = "fixing";
             run.notes.push(
@@ -3363,13 +3601,16 @@ export class Engine {
           run.notes.push(textOf(run).noteHookChanged(task.title, files.join(", ")));
           run.hookRewrote = true;
         }
-        const conflicts = await this.serial.run(run.id, () =>
-          mergeBranch(integration.directory, branch, `Merge ${branch} (orchestrator: ${task.title})`),
-        );
+        const conflicts = await this.serial.run(run.id, () => {
+          // Queued behind another merge: a run stopped meanwhile (or the plugin) merges nothing more.
+          this.checkpoint(run);
+          return mergeBranch(integration.directory, branch, `Merge ${branch} (orchestrator: ${task.title})`);
+        });
         if (conflicts.length === 0) break;
         if (replays >= MAX_REPLAYS) throw new UserError((t) => t.mergeConflict(integration.branch, conflicts));
         checkBudgets();
         // Another task merged first and changed the same lines: the implementer reconciles, then a fresh review.
+        this.checkpoint(run);
         task.status = "resolving";
         // Clear baseSha while replay resets the task branch onto integration so reload recovery cannot mistake it for merged.
         task.baseSha = null;
@@ -3407,8 +3648,9 @@ export class Engine {
       task.status = "done";
       task.replayedFiles = [];
       await this.save(run, paseo);
-      // Archiving takes a few seconds; the next task should not wait for it to get this slot.
-      void this.archiveTaskWorkspace(run, task, paseo);
+      // Archiving takes a few seconds; the next task should not wait for it to get this slot. A stopping plugin
+      // touches nothing more: the worktree stays until the run's cleanup.
+      if (!this.disposing) void this.archiveTaskWorkspace(run, task, paseo);
     } finally {
       if (implementer) {
         if (!this.disposing) await archiveAgent(implementer);
@@ -3502,6 +3744,9 @@ export class Engine {
         const planner = this.plannerHandle(paseo, run, plannerId);
         // Sent only once the conversation is free: a permission the user is answering is never the review's to refuse.
         await this.idle(run, planner, limits.reviewMs);
+        // A planner this process did not create is the user's conversation: whatever was said in it since the last
+        // review (the user's own turns included) is not this review's, so the count restarts from now every time.
+        if (planner !== this.active.get(run.id)?.planner) await this.baselineUsage(planner, true);
         return this.askJson(run, planner, "planner", (ms) => planner.run(prompt, { timeoutMs: ms, ...send }), parseVerdict, answer, send, undefined, task);
       });
     } else {
@@ -3706,6 +3951,16 @@ export class Engine {
     }
   }
 
+  /**
+   * Takes an agent this process did not create where it stands now, so a provider counting whole conversations
+   * charges its next turn alone, not every turn it took before (another process's, or the user's).
+   */
+  private async baselineUsage(agent: AgentHandle, fromNow = false): Promise<void> {
+    if (!fromNow && this.usageSeen.has(agent)) return;
+    await agent.refresh().catch(() => undefined);
+    if (agent.lastUsage) this.usageSeen.set(agent, agent.lastUsage);
+  }
+
   private noteRunBudgetExceeded(run: Run, limits: Limits, budgetState: BudgetState): boolean {
     if (limits.maxRunTokens <= 0) return false;
     const used = runTotalTokens(run.usage);
@@ -3899,6 +4154,8 @@ const IDLE_POLL_MS = 2_000;
 /** Below the ten minutes Paseo gives a tool call. */
 const ADVISOR_MAX_MS = 9 * 60_000;
 const DELEGATE_WAIT_MAX_MS = 9 * 60_000;
+/** How long finished sidekick reports wait for the rest of their wave before reaching the lead anyway. */
+const REPORT_HOLD_MAX_MS = 2 * 60_000;
 const RECENT_INTERRUPTED_MS = 24 * 60 * 60_000;
 
 function normalizeSlot(rawSlot?: string): string {
@@ -4081,6 +4338,25 @@ function waitForDispatchWake(
 }
 
 /** A run's workflow, or the settings' for a run started before runs had one; the timeouts stay the settings'. */
+/** Files a sidekick changed outside the ones its lead gave it, at most a screenful. */
+async function changedOutside(
+  dir: string,
+  from: string,
+  to: string,
+  files: readonly string[] | undefined,
+  othersFiles: readonly string[] = [],
+): Promise<string[]> {
+  if (!files) return [];
+  const changed = await changedFiles(dir, from, to).catch(() => []);
+  return checkScope(changed, [...files, ...othersFiles], []).undeclared.slice(0, 30);
+}
+
+/** The advisor of an executor: the one picked in the dialog, else the settings' planner. */
+function advisorPickOf(team: ComposerTeam, settings: OrchestratorSettings): { profile: string; thinking: string | null } | null {
+  if (team.advisor?.profile) return { profile: team.advisor.profile, thinking: team.advisor.thinking ?? null };
+  return settings.roles.planner ? { profile: settings.roles.planner, thinking: null } : null;
+}
+
 function limitsOf(settings: OrchestratorSettings, workflow: Workflow = workflowOf(settings)): Limits {
   return {
     parallel: workflow.parallel,

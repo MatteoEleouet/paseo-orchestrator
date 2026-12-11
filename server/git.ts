@@ -697,6 +697,26 @@ export async function workingTree(dir: string): Promise<string> {
   }
 }
 
+/**
+ * Points `branch` at a commit holding what `dir` holds now (uncommitted and untracked work included, ignored files
+ * left out) on top of HEAD, so a worktree branched off it starts from the checkout's real state. HEAD itself when
+ * nothing is uncommitted. Neither the checkout, its index nor its branch moves.
+ */
+export async function snapshotBranch(dir: string, branch: string): Promise<string> {
+  const [head, tree] = await Promise.all([headOf(dir), workingTree(dir)]);
+  const commit =
+    tree === (await treeOf(dir, head))
+      ? head
+      : await git(dir, ["commit-tree", tree, "-p", head, "-m", "orchestrator: checkout snapshot for a sidekick"], WRITE_TIMEOUT_MS);
+  await git(dir, ["branch", "-f", branch, commit], WRITE_TIMEOUT_MS);
+  return commit;
+}
+
+/** Deletes a local branch the plugin made for itself; one already gone is fine. */
+export async function deleteBranch(dir: string, branch: string): Promise<void> {
+  await git(dir, ["branch", "-D", branch], WRITE_TIMEOUT_MS).catch(() => undefined);
+}
+
 /** The commit a branch points to now. */
 export function tipOf(dir: string, branch: string): Promise<string> {
   return git(dir, ["rev-parse", "--verify", `refs/heads/${branch}^{commit}`]);

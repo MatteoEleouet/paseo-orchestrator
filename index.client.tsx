@@ -1,11 +1,16 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import {
+  CompactAdvisorSelect,
+  CompactAdvisorThinking,
   CompactImplementerMode,
   CompactImplementerSelect,
   CompactImplementerThinking,
   CompactReviewerMode,
   CompactReviewerSelect,
   CompactReviewerThinking,
+  CompactSidekickMode,
+  CompactSidekickSelect,
+  CompactSidekickThinking,
   WorkflowButton,
   OrchestrateToggle,
 } from "./client/composer-controls";
@@ -30,10 +35,16 @@ export default function contribute(client: PluginClientContext) {
     Component: RunCardView,
   });
 
-  // In the composer: the model and reasoning picked there plan; "Team" opens the whole team.
-  // Phones get one picker per setting instead, since a dialog cannot open from the overflow sheet.
+  // In the composer: the model and reasoning picked there plan, lead or execute; "Workflow" opens every step.
+  // Phones get one picker per setting instead, since a dialog cannot open from the overflow sheet; each shows
+  // only for the way of working that uses its role.
   client.addComposerItem({ id: "orchestrate", Component: OrchestrateToggle });
   client.addComposerItem({ id: "team", Component: WorkflowButton });
+  client.addComposerItem({ id: "sidekick", Component: CompactSidekickSelect });
+  client.addComposerItem({ id: "sidekick-thinking", Component: CompactSidekickThinking });
+  client.addComposerItem({ id: "sidekick-mode", Component: CompactSidekickMode });
+  client.addComposerItem({ id: "advisor", Component: CompactAdvisorSelect });
+  client.addComposerItem({ id: "advisor-thinking", Component: CompactAdvisorThinking });
   client.addComposerItem({ id: "implementer", Component: CompactImplementerSelect });
   client.addComposerItem({ id: "implementer-thinking", Component: CompactImplementerThinking });
   client.addComposerItem({ id: "implementer-mode", Component: CompactImplementerMode });
