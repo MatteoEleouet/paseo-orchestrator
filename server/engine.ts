@@ -62,6 +62,7 @@ import {
 import { githubRepoOf, openGitHubPullRequest, requireGitHubCli } from "./forge";
 import {
   applyWorktreeChanges,
+  changedFiles,
   commitReviewed,
   commonDir,
   currentBranch,
@@ -71,6 +72,7 @@ import {
   hasTrackedChanges,
   hasUncommittedChanges,
   headOf,
+  isBranchMerged,
   keepLeftovers,
   mergeBranch,
   pushBranch,
@@ -121,6 +123,8 @@ import {
   implementerPrompt,
   jsonCorrectionPrompt,
   MAX_DIFF_CHARS,
+  MAX_HANDOFF_FILES,
+  MAX_HANDOFF_SUMMARY_CHARS,
   NO_CHANGES_VERDICT,
   plannerPrompt,
   planReviewPrompt,
@@ -131,6 +135,7 @@ import {
   reviewFollowUpPrompt,
   scopeFixPrompt,
   scopeViolationVerdict,
+  type UpstreamHandoff,
 } from "./prompts";
 import { FixLoopTracker, ModelCooldownCache, failureFingerprint } from "./guardrails";
 import { runVerifyCommand, type VerifyResult } from "./verify";
@@ -207,6 +212,8 @@ interface ActiveRun {
   planner: AgentHandle | null;
   /** The careful workflow's critic: it reviews the plan, then the whole change in the same conversation. */
   critic: AgentHandle | null;
+  /** Wakes a paused `execute` loop immediately on `resumeDispatch` or cancellation. */
+  wakeDispatch: (() => void) | null;
 }
 
 /** In-flight delegated sidekick turn, used for wave batching, `wait_delegates`, and `cancel_delegate`. */
@@ -279,6 +286,8 @@ export class Engine {
   private readonly usageSeen = new WeakMap<AgentHandle, UsageSnapshot>();
   /** Shared per-model quota/429 cooldown tracker across parallel tasks and sidekick slots. */
   private readonly cooldowns: ModelCooldownCache;
+  /** Serializes per-repository load + interrupted-run reconciliation so concurrent callers never bypass it. */
+  private readonly reconciliations = new Map<string, Promise<void>>();
 
   constructor(
     private readonly settings: PluginSettings<typeof orchestratorSettings.schema>,
@@ -294,21 +303,101 @@ export class Engine {
     if (!workspace) throw new UserError((t) => t.workspaceNotFound());
     const directory = workspace.workspaceDirectory;
     const [root, gitDir] = await Promise.all([repoRoot(directory), commonDir(directory)]);
-    await this.store.load(gitDir);
-    for (const run of this.store.takeInterrupted()) {
-      let saved = false;
-      try {
-        await this.save(run, paseo);
-        saved = true;
-      } catch (error: unknown) {
-        console.error(`Orchestrator: saving interrupted run ${run.id} failed`, errorMessage(error));
-      }
-      const recent = Date.now() - Date.parse(run.updatedAt) < RECENT_INTERRUPTED_MS;
-      if (saved && recent && !this.disposing && run.origin === "composer" && run.plannerAgentId) {
-        void this.notifyPlannerOfRun(run, paseo);
-      }
+    let inflight = this.reconciliations.get(gitDir);
+    if (!inflight) {
+      inflight = (async () => {
+        await this.store.load(gitDir);
+        for (const run of this.store.takeInterrupted()) {
+          await this.reconcileInterrupted(run, paseo).catch((error: unknown) =>
+            console.error(`Orchestrator: reconciling interrupted run ${run.id} failed`, errorMessage(error)),
+          );
+          let saved = false;
+          try {
+            await this.save(run, paseo);
+            saved = true;
+          } catch (error: unknown) {
+            console.error(`Orchestrator: saving interrupted run ${run.id} failed`, errorMessage(error));
+          }
+          const recent = Date.now() - Date.parse(run.updatedAt) < RECENT_INTERRUPTED_MS;
+          if (saved && recent && !this.disposing && run.origin === "composer" && run.plannerAgentId) {
+            void this.notifyPlannerOfRun(run, paseo);
+          }
+        }
+      })();
+      this.reconciliations.set(gitDir, inflight);
+    }
+    try {
+      await inflight;
+    } finally {
+      if (this.reconciliations.get(gitDir) === inflight) this.reconciliations.delete(gitDir);
     }
     return { root, gitDir };
+  }
+
+  /**
+   * Reconciles a run that was interrupted by a plugin reload or daemon restart: promotes any task whose
+   * branch already merged into the integration branch (preserving handoff records and archiving leftovers),
+   * saves uncommitted edits from still-stopped workers before retry, and marks the run shippable if every
+   * task was already merged (or resumable if post-merge checks still need to run).
+   */
+  private async reconcileInterrupted(run: Run, paseo: PaseoApi): Promise<void> {
+    run.dispatchPaused = false;
+    const archivePromises: Promise<boolean>[] = [];
+    if (run.integration && existsSync(run.repoDir)) {
+      for (const task of run.tasks) {
+        if (task.status === "done" || !task.branch || !task.baseSha) continue;
+        const merged = await isBranchMerged(run.repoDir, task.branch, run.integration.branch, task.baseSha).catch(
+          () => false,
+        );
+        if (!merged) continue;
+        const concreteFiles = await changedFiles(run.repoDir, task.baseSha, `refs/heads/${task.branch}`).catch(() => []);
+        task.status = "done";
+        task.error = null;
+        task.waitingPermission = false;
+        if (!task.handoff) {
+          task.handoff = {
+            files: (concreteFiles.length > 0 ? concreteFiles : task.files).slice(0, MAX_HANDOFF_FILES),
+            summary: "Merged before reload.",
+          };
+        }
+        run.notes.push(textOf(run).noteReconciledMerged(task.title));
+        archivePromises.push(this.archiveTaskWorkspace(run, task, paseo));
+      }
+    }
+
+    for (const task of run.tasks) {
+      if (task.status === "done" || !task.implementerAgentId || task.workspaceId === null) continue;
+      const agent = paseo.agents.ref(task.implementerAgentId);
+      const current = await agent.refresh().then(() => agent.current(), () => null);
+      if (!current || current.archivedAt) continue;
+      if (current.status !== "running" && current.status !== "initializing" && task.branch) {
+        const ws = await paseo.workspaces.ref(task.workspaceId).refresh().catch(() => null);
+        const dir = ws?.workspaceDirectory;
+        if (ws && !ws.archivingAt && dir && existsSync(dir)) {
+          await keepLeftovers(dir, task.branch, `chore(orchestrator): reload snapshot ${task.title}`).catch(() => undefined);
+        }
+      }
+    }
+    if (archivePromises.length > 0) await Promise.all(archivePromises);
+
+    const doneCount = run.tasks.filter((task) => task.status === "done").length;
+    const needsVerify = Boolean(run.workflow?.integrationVerifyCommand?.trim());
+    const needsFinal = Boolean(run.workflow?.finalReview);
+    const noPendingPostCheck = !needsFinal && !needsVerify;
+    if (run.tasks.length > 0 && doneCount === run.tasks.length && run.integration) {
+      if (noPendingPostCheck) {
+        run.status = "done";
+        run.error = null;
+        run.integration.reviewedTip = await tipOf(run.repoDir, run.integration.branch).catch(() => undefined);
+        run.remote = await remoteFor(run.repoDir, run.baseRef).catch(() => undefined);
+      } else {
+        if (needsVerify && !run.integrationVerify) run.integrationVerify = { status: "failed", findings: [] };
+        if (needsFinal && !run.finalReview) run.finalReview = { status: "failed", findings: [] };
+        run.notes.push(textOf(run).noteInterruptedResumable(doneCount, run.tasks.length));
+      }
+    } else if (doneCount > 0) {
+      run.notes.push(textOf(run).noteInterruptedResumable(doneCount, run.tasks.length));
+    }
   }
 
   /** The team a new run in this workspace would get. */
@@ -1798,8 +1887,10 @@ export class Engine {
     if (!isActive(run.status)) throw new UserError((t) => t.runNotActive());
     const wasPlanning = run.status === "planning";
     active.controller.abort();
+    active.wakeDispatch?.();
     // Shown at once: an agent still being created cannot be interrupted, the run finishes stopping behind.
     run.status = "cancelled";
+    run.dispatchPaused = false;
     await this.save(run, paseo);
     const agents = [...active.workers, ...(wasPlanning && active.planner ? [active.planner] : [])];
     await Promise.all(agents.map(archiveAgent));
@@ -1832,20 +1923,80 @@ export class Engine {
     }
     run.error = null;
     run.cleanedAt = null;
+    run.dispatchPaused = false;
     // A final review or post-merge verification that did not pass runs again; the tasks it judged stay merged.
     if (run.finalReview && run.finalReview.status !== "passed" && run.finalReview.status !== "fixed") run.finalReview = null;
     if (run.integrationVerify && run.integrationVerify.status !== "passed" && run.integrationVerify.status !== "fixed") {
       run.integrationVerify = null;
     }
+    const orphanAgentIds = run.tasks
+      .filter((t) => t.status !== "done")
+      .flatMap((t) => [...(t.implementerAgentId ? [t.implementerAgentId] : []), ...t.reviewerAgentIds]);
     const retried = retryTasks(run.tasks);
     this.launch(run, paseo, async () => {
       await this.save(run, paseo);
+      await Promise.all(orphanAgentIds.map((id) => archiveAgent(paseo.agents.ref(id)).catch(() => undefined)));
       await Promise.all(retried.map((task) => this.archiveTaskWorkspace(run, task, paseo)));
       if (run.integration && existsSync(run.integration.directory)) {
         await discardUncommitted(run.integration.directory).catch(() => undefined);
       }
       const { settings } = await effectiveSettings(await this.readSettings(), run.repoDir);
       await this.execute(run, paseo, limitsOf(settings, run.workflow));
+    });
+  }
+
+  /** Pauses dispatching new pending tasks on an active run while allowing in-flight tasks to finish and merge. */
+  async pauseDispatch(runId: string, paseo: PaseoApi, workspaceId?: string): Promise<void> {
+    const run = await this.runOf(runId, paseo, workspaceId);
+    if (!this.active.has(run.id) || run.status !== "running") throw new UserError((t) => t.runNotRunning());
+    if (run.dispatchPaused) return;
+    run.dispatchPaused = true;
+    run.notes.push(textOf(run).noteDispatchPaused());
+    await this.save(run, paseo);
+  }
+
+  /** Resumes dispatching pending tasks on a paused active run. */
+  async resumeDispatch(runId: string, paseo: PaseoApi, workspaceId?: string): Promise<void> {
+    const run = await this.runOf(runId, paseo, workspaceId);
+    const active = this.active.get(run.id);
+    if (!active || run.status !== "running") throw new UserError((t) => t.runNotRunning());
+    if (!run.dispatchPaused) return;
+    run.dispatchPaused = false;
+    run.notes.push(textOf(run).noteDispatchResumed());
+    await this.save(run, paseo);
+    active.wakeDispatch?.();
+  }
+
+  /** Injects a live steering instruction for upcoming/retried tasks, or updates one editable task's instructions. */
+  async steer(runId: string, instruction: string, paseo: PaseoApi, workspaceId?: string, taskId?: string): Promise<void> {
+    const clean = instruction.trim();
+    if (!clean) throw new UserError((t) => t.steerInstructionRequired());
+    const run = await this.runOf(runId, paseo, workspaceId);
+    const canSteerRun = (candidate: Run) =>
+      candidate.status === "planning" ||
+      candidate.status === "plan_ready" ||
+      candidate.status === "running" ||
+      canRetry(toRunCard(candidate));
+    if (!canSteerRun(run)) throw new UserError((t) => t.runCannotSteer());
+    await this.serial.run(run.id, async () => {
+      if (!canSteerRun(run)) throw new UserError((t) => t.runCannotSteer());
+      const capped = clean.slice(0, 1_000);
+      if (taskId) {
+        const taskState = run.tasks.find((entry) => entry.id === taskId);
+        const planTask = run.plan?.tasks.find((entry) => entry.id === taskId);
+        if (!taskState || !planTask) throw new UserError((t) => t.steerTaskNotFound(taskId));
+        if (taskState.status !== "pending" && taskState.status !== "failed" && taskState.status !== "blocked" && taskState.status !== "cancelled") {
+          throw new UserError((t) => t.steerTaskNotEditable(taskId));
+        }
+        if (planTask.instructions.length + capped.length > 10_000) throw new UserError((t) => t.steeringLimitReached());
+        planTask.instructions = `${planTask.instructions}\n\nAdditional steering:\n${capped}`;
+        run.notes.push(textOf(run).noteTaskSteered(taskState.title, shorten(capped, 80)));
+      } else {
+        if (run.steering.length >= 20) throw new UserError((t) => t.steeringLimitReached());
+        run.steering.push(capped);
+        run.notes.push(textOf(run).noteRunSteered(shorten(capped, 80)));
+      }
+      await this.save(run, paseo);
     });
   }
 
@@ -1929,7 +2080,10 @@ export class Engine {
   dispose(): void {
     // The plugin stops, not the user: runs in progress become interrupted, to retry, and keep their worktrees.
     this.disposing = true;
-    for (const { controller } of this.active.values()) controller.abort();
+    for (const active of this.active.values()) {
+      active.controller.abort();
+      active.wakeDispatch?.();
+    }
     for (const tasks of this.activeSidekickTasks.values()) {
       for (const task of tasks.values()) {
         task.cancelled = true;
@@ -1977,13 +2131,14 @@ export class Engine {
       .find((run) => run.plannerAgentId === plannerAgentId && run.id !== excludeRunId && isActive(run.status))?.id;
   }
 
-  /** Cancels an active run, retries unfinished tasks, or cleans up workspaces of a finished run owned by `agentId`. */
+  /** Controls active or stopped runs owned by `agentId` via `manage_run`. */
   async managePlannerRun(
     agentId: string,
     workspaceId: string,
-    action: "cancel" | "retry" | "cleanup",
+    action: "cancel" | "retry" | "cleanup" | "pause" | "resume" | "steer",
     paseo: PaseoApi,
     runId?: string,
+    steerOpts?: { instruction?: string; taskId?: string },
   ): Promise<string> {
     const runs = await this.plannerRuns(agentId, workspaceId, paseo);
     let target: Run | undefined;
@@ -1991,6 +2146,12 @@ export class Engine {
       target = this.resolveOwnedRun(runs, runId);
     } else if (action === "cancel") {
       target = runs.find((r) => isActive(r.status) || r.status === "plan_ready");
+    } else if (action === "pause") {
+      target = runs.find((r) => this.active.has(r.id) && r.status === "running" && !r.dispatchPaused);
+    } else if (action === "resume") {
+      target = runs.find((r) => this.active.has(r.id) && r.status === "running" && r.dispatchPaused);
+    } else if (action === "steer") {
+      target = runs.find((r) => r.status !== "done" && r.status !== "superseded");
     } else if (action === "retry") {
       target = runs.find((r) => canRetry(toRunCard(r)));
     } else {
@@ -2006,6 +2167,19 @@ export class Engine {
     if (action === "cancel") {
       await this.cancel(target.id, paseo, workspaceId);
       return SERVER_TEXT[target.locale].runCancelledByPlanner(target.id.slice(0, 8));
+    }
+    if (action === "pause") {
+      await this.pauseDispatch(target.id, paseo, workspaceId);
+      return SERVER_TEXT[target.locale].runPausedByPlanner(target.id.slice(0, 8));
+    }
+    if (action === "resume") {
+      await this.resumeDispatch(target.id, paseo, workspaceId);
+      return SERVER_TEXT[target.locale].runResumedByPlanner(target.id.slice(0, 8));
+    }
+    if (action === "steer") {
+      if (!steerOpts?.instruction?.trim()) throw new UserError((t) => t.steerInstructionRequired());
+      await this.steer(target.id, steerOpts.instruction, paseo, workspaceId, steerOpts.taskId);
+      return SERVER_TEXT[target.locale].runSteeredByPlanner(target.id.slice(0, 8));
     }
     if (action === "retry") {
       await this.retry(target.id, paseo, workspaceId);
@@ -2029,10 +2203,12 @@ export class Engine {
       .catch((error: unknown) => console.error("Orchestrator: notifying planner of run outcome failed", errorMessage(error)));
   }
 
-  /** A run by id; after a restart its repository's history loads from the workspace the caller names. */
+  /** A run by id; verifies ownership against the caller's repository when a workspace is given. */
   private async runOf(runId: string, paseo: PaseoApi, workspaceId: string | undefined): Promise<Run> {
-    if (!this.store.has(runId) && workspaceId) await this.repoOf(paseo, workspaceId);
-    return this.store.get(runId);
+    const expectedGitDir = workspaceId ? (await this.repoOf(paseo, workspaceId)).gitDir : undefined;
+    const run = this.store.get(runId);
+    if (expectedGitDir && run.gitDir !== expectedGitDir) throw new UserError((t) => t.runUnknown(runId));
+    return run;
   }
 
   /** Checks the team the planner's composer holds right now, as a run started from the panel would be. */
@@ -2044,13 +2220,20 @@ export class Engine {
   }
 
   private launch(run: Run, paseo: PaseoApi, work: () => Promise<void>): void {
-    const entry: ActiveRun = { controller: new AbortController(), workers: new Set(), planner: null, critic: null };
+    const entry: ActiveRun = {
+      controller: new AbortController(),
+      workers: new Set(),
+      planner: null,
+      critic: null,
+      wakeDispatch: null,
+    };
     this.active.set(run.id, entry);
     const { signal } = entry.controller;
     void work()
       .catch(async (error: unknown) => {
         run.status = this.disposing ? "interrupted" : signal.aborted ? "cancelled" : "failed";
         run.error = this.disposing ? textOf(run).pluginStopped() : signal.aborted ? null : messageIn(run.locale, error);
+        run.dispatchPaused = false;
         stopUnfinishedTasks(run);
         await this.save(run, paseo);
       })
@@ -2116,6 +2299,7 @@ export class Engine {
     this.checkpoint(run);
 
     const signal = this.signalOf(run);
+    const active = this.activeOf(run);
     const budgetState: BudgetState = { exceeded: false, pausedNoted: false };
     const running = new Map<string, Promise<void>>();
     for (;;) {
@@ -2126,7 +2310,7 @@ export class Engine {
         }
       }
       const budgetPaused = this.noteRunBudgetExceeded(run, limits, budgetState);
-      for (const task of signal.aborted || budgetPaused ? [] : readyTasks(run.tasks)) {
+      for (const task of signal.aborted || budgetPaused || run.dispatchPaused ? [] : readyTasks(run.tasks)) {
         if (running.size >= limits.parallel) break;
         task.status = "implementing";
         const index = run.tasks.indexOf(task);
@@ -2143,9 +2327,24 @@ export class Engine {
         );
       }
       await this.save(run, paseo);
-      if (running.size === 0) break;
-      await Promise.race(running.values());
+      if (running.size === 0) {
+        if (!signal.aborted && !budgetPaused) {
+          if (run.dispatchPaused && run.tasks.some((task) => task.status === "pending")) {
+            await awaitDispatchWake(active, signal);
+            continue;
+          }
+          if (!run.dispatchPaused && readyTasks(run.tasks).length > 0) continue;
+        }
+        break;
+      }
+      if (run.dispatchPaused && !signal.aborted && !budgetPaused) {
+        await awaitDispatchWake(active, signal, running.values());
+      } else {
+        await Promise.race(running.values());
+      }
     }
+
+    run.dispatchPaused = false;
 
     if (signal.aborted && this.disposing) {
       // Stopped with the plugin: everything stays as it is, to retry once it is back.
@@ -2205,6 +2404,7 @@ export class Engine {
       // Whether a pull request can be offered: a repository with no remote has nowhere to push.
       if (run.status === "done") run.remote = await remoteFor(run.repoDir, run.baseRef).catch(() => undefined);
     }
+    run.dispatchPaused = false;
     await this.save(run, paseo);
     // A change the final review or post-merge verification did not clear waits for the user on the card.
     const integrationCleared =
@@ -2339,14 +2539,14 @@ export class Engine {
       let verdict: Verdict;
       if (critic) {
         const reviewer = critic;
-        const prompt = finalReviewFollowUpPrompt(stat, diff);
+        const prompt = finalReviewFollowUpPrompt(stat, diff, [...run.steering]);
         verdict = await this.askJson(run, reviewer, "reviewer", (ms) => reviewer.run(prompt, { timeoutMs: ms }), parseVerdict, answer);
       } else {
         const reviewer = await this.createWorker(
           run,
           workspace,
           "reviewer",
-          { title: textOf(run).finalReviewTitle(), prompt: finalReviewPrompt(plan, stat, diff) },
+          { title: textOf(run).finalReviewTitle(), prompt: finalReviewPrompt(plan, stat, diff, [...run.steering]) },
           await criticProfile(paseo, run),
         );
         critic = reviewer;
@@ -2364,7 +2564,7 @@ export class Engine {
       const start = before;
       fixer = await this.createWorker(run, workspace, "implementer", {
         title: textOf(run).finalFixTitle(),
-        prompt: finalFixPrompt(plan, verdict),
+        prompt: finalFixPrompt(plan, verdict, [...run.steering]),
       });
       const options = { timeoutMs: limits.implementMs, access: ROLE_ACCESS.implementer, onPermission: IGNORE_PERMISSION };
       const summary = await this.turn(run, fixer, "implementer", (ms) => fixer!.waitForFinish(ms), options, (t) => t.finalFix());
@@ -2443,7 +2643,7 @@ export class Engine {
       const workspace = paseo.workspaces.ref(integration.workspaceId);
       fixer = await this.createWorker(run, workspace, "implementer", {
         title: textOf(run).integrationVerifyFixTitle(),
-        prompt: integrationVerifyFixPrompt(plan, first),
+        prompt: integrationVerifyFixPrompt(plan, first, [...run.steering]),
       });
       const options = { timeoutMs: limits.implementMs, access: ROLE_ACCESS.implementer, onPermission: IGNORE_PERMISSION };
       await this.turn(run, fixer, "implementer", (ms) => fixer!.waitForFinish(ms), options, (t) => t.finalFix());
@@ -2584,6 +2784,8 @@ export class Engine {
     // Everything after this commit is the task's work, commits the implementer makes on its own included.
     // Read before the implementer starts, which its creation does.
     let base = await headOf(directory);
+    task.baseSha = base;
+    await this.save(run, paseo);
     let replayed: string[] = [];
     let currentImplementerProfile = run.roles.implementer;
     const primaryImplKey = modelRef(currentImplementerProfile.provider, currentImplementerProfile.model);
@@ -2630,7 +2832,15 @@ export class Engine {
         }
       }
     };
-    const initialPrompt = implementerPrompt(plan, planTask, task.previousAttempt, run.workflow?.instructions.implementer);
+    const handoffs = collectUpstreamHandoffs(run, planTask);
+    const initialPrompt = implementerPrompt(
+      plan,
+      planTask,
+      task.previousAttempt,
+      run.workflow?.instructions.implementer,
+      handoffs,
+      [...run.steering],
+    );
     let implementer = await startImplementer(initialPrompt, textOf(run).implementationTitle(task.id));
     let initialReviewerProfile = run.roles.reviewer;
     const primaryRevKey = modelRef(initialReviewerProfile.provider, initialReviewerProfile.model);
@@ -2719,6 +2929,7 @@ export class Engine {
       // Once per attempt, a task its implementer could not get through review goes to the planner's model.
       let escalated = false;
       const loopTracker = new FixLoopTracker();
+      let lastStagedFiles: string[] = [];
       // A review can end without a reviewer (markers left, nothing changed): summaries add up until one reads them.
       const changed = (summary: string) => {
         thread.since = { summary: [thread.since?.summary, summary].filter(Boolean).join("\n") };
@@ -2730,6 +2941,7 @@ export class Engine {
           // The verification and review must judge the branch that merges.
           await requireBranch(directory, branch);
           const staged = await stagedChanges(directory, base, { alwaysInclude: replayed });
+          lastStagedFiles = staged.files;
           let verdict: Verdict;
           let failedVerify: VerifyResult | null = null;
           let failedScope: ScopeCheckResult | null = null;
@@ -2819,7 +3031,15 @@ export class Engine {
               "implementer",
               {
                 title: textOf(run).escalationTitle(task.id),
-                prompt: escalationPrompt(plan, planTask, verdict!, said, run.workflow?.instructions.implementer),
+                prompt: escalationPrompt(
+                  plan,
+                  planTask,
+                  verdict!,
+                  said,
+                  run.workflow?.instructions.implementer,
+                  handoffs,
+                  [...run.steering],
+                ),
               },
               takeover,
             );
@@ -2876,13 +3096,20 @@ export class Engine {
           task.status = "fixing";
           await this.save(run, paseo);
           const fix = failedScope
-            ? scopeFixPrompt(failedScope, planTask.files)
+            ? scopeFixPrompt(failedScope, planTask.files, [...run.steering])
             : failedVerify
-              ? verifyFixPrompt(failedVerify)
-              : fixPrompt(verdict!);
+              ? verifyFixPrompt(failedVerify, [...run.steering])
+              : fixPrompt(verdict!, [...run.steering]);
           said = await runImplementerTurn(
             (ms) => implementer.run(fix, { timeoutMs: ms }),
-            implementerPrompt(plan, planTask, { error: null, findings: verdict!.findings }, run.workflow?.instructions.implementer),
+            implementerPrompt(
+              plan,
+              planTask,
+              { error: null, findings: verdict!.findings },
+              run.workflow?.instructions.implementer,
+              handoffs,
+              [...run.steering],
+            ),
             (t) => t.fix(),
           );
           checkTaskBudget();
@@ -2911,9 +3138,13 @@ export class Engine {
         checkBudgets();
         // Another task merged first and changed the same lines: the implementer reconciles, then a fresh review.
         task.status = "resolving";
+        // Clear baseSha while replay resets the task branch onto integration so reload recovery cannot mistake it for merged.
+        task.baseSha = null;
         await this.save(run, paseo);
         const replay = await replayOnto(directory, integration.branch);
         base = await headOf(directory);
+        task.baseSha = base;
+        await this.save(run, paseo);
         // The replayed task is new work to review: it gets its own fix rounds.
         task.round = 0;
         loopTracker.reset();
@@ -2927,13 +3158,17 @@ export class Engine {
           prompt
             ? await runImplementerTurn(
                 (ms) => implementer.run(prompt, { timeoutMs: ms }),
-                `${initialPrompt}\n\n${prompt}`,
+                `${implementerPrompt(plan, planTask, null, run.workflow?.instructions.implementer, handoffs, [...run.steering])}\n\n${prompt}`,
                 (t) => t.conflictResolution(),
               )
             : "",
         );
         checkTaskBudget();
       }
+      task.handoff = {
+        files: lastStagedFiles.slice(0, MAX_HANDOFF_FILES),
+        summary: buildHandoffSummary(said, task.verdict),
+      };
       task.status = "done";
       await this.save(run, paseo);
       // Archiving takes a few seconds; the next task should not wait for it to get this slot.
@@ -3021,7 +3256,7 @@ export class Engine {
       // what it meant. One review at a time in its conversation, sent as the implementer's message so it waits
       // for the planner's current turn instead of cutting it off.
       const asked = thread.verdict && isBlocking(thread.verdict) ? thread.verdict.findings : [];
-      const prompt = plannerReviewPrompt(requirePlan(run), planTask, stat, diff, asked, since?.summary ?? "", verifyEvidence, scopeWarning);
+      const prompt = plannerReviewPrompt(requirePlan(run), planTask, stat, diff, asked, since?.summary ?? "", verifyEvidence, scopeWarning, [...run.steering]);
       const send = { sourceAgentId: task.implementerAgentId ?? undefined, activeTurnBehavior: "queue" as const };
       verdict = await this.plannerReviews.run(plannerId, async () => {
         // A review still queued when the run was cancelled is not posted into the planner's conversation.
@@ -3057,7 +3292,7 @@ export class Engine {
             const replayed = currentReviewer.base !== scope.base;
             const delta = replayed ? null : await treeChanges(directory, currentReviewer.tree, shown.tree).catch(() => null);
             const changes = delta && delta.diff.length < diff.length ? { ...delta, whole: false } : { stat, diff, whole: true };
-            const prompt = reviewFollowUpPrompt(replayed ? "replay" : "fix", since.summary, changes, verifyEvidence, scopeWarning);
+            const prompt = reviewFollowUpPrompt(replayed ? "replay" : "fix", since.summary, changes, verifyEvidence, scopeWarning, [...run.steering]);
             verdict = await this.askJson(
               run,
               currentReviewer.agent,
@@ -3089,6 +3324,7 @@ export class Engine {
                   run.workflow?.instructions.reviewer,
                   verifyEvidence,
                   scopeWarning,
+                  [...run.steering],
                 ),
               },
               thread.profile,
@@ -3401,6 +3637,8 @@ async function newRun(
     finalReview: null,
     integrationVerify: null,
     usage: {},
+    dispatchPaused: false,
+    steering: [],
     createdAt: now,
     updatedAt: now,
   };
@@ -3524,6 +3762,71 @@ function initialTask(task: PlanTask): TaskState {
     attempt: 1,
     previousAttempt: null,
     tokens: 0,
+    handoff: null,
+    baseSha: null,
+  };
+}
+
+function collectUpstreamHandoffs(run: Run, planTask: PlanTask): UpstreamHandoff[] {
+  const byId = new Map(run.tasks.map((entry) => [entry.id, entry]));
+  const handoffs: UpstreamHandoff[] = [];
+  for (const depId of planTask.dependsOn) {
+    const dep = byId.get(depId);
+    if (!dep || dep.status !== "done" || !dep.handoff) continue;
+    handoffs.push({
+      id: dep.id,
+      title: dep.title,
+      files: dep.handoff.files,
+      summary: dep.handoff.summary,
+    });
+  }
+  return handoffs;
+}
+
+function buildHandoffSummary(said: string, verdict: Verdict | null): string {
+  const clean = said.trim();
+  if (clean) return clean.slice(0, MAX_HANDOFF_SUMMARY_CHARS);
+  const minors = verdict?.findings.map((f) => `${f.location}: ${f.problem}`).join("; ").trim();
+  return minors ? minors.slice(0, MAX_HANDOFF_SUMMARY_CHARS) : "Completed.";
+}
+
+async function awaitDispatchWake(
+  active: ActiveRun,
+  signal: AbortSignal,
+  running?: Iterable<Promise<void>>,
+): Promise<void> {
+  const wake = waitForDispatchWake(active, signal);
+  try {
+    await (running ? Promise.race([...running, wake.promise]) : wake.promise);
+  } finally {
+    wake.cleanup();
+  }
+}
+
+function waitForDispatchWake(
+  active: ActiveRun,
+  signal: AbortSignal,
+): { promise: Promise<void>; cleanup(): void } {
+  if (signal.aborted) return { promise: Promise.resolve(), cleanup: () => undefined };
+  let resolved = false;
+  let resolvePromise!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    resolvePromise = () => {
+      if (resolved) return;
+      resolved = true;
+      resolve();
+    };
+  });
+  const onWake = () => resolvePromise();
+  active.wakeDispatch = onWake;
+  signal.addEventListener("abort", onWake, { once: true });
+  return {
+    promise,
+    cleanup() {
+      if (active.wakeDispatch === onWake) active.wakeDispatch = null;
+      signal.removeEventListener("abort", onWake);
+      resolvePromise();
+    },
   };
 }
 

@@ -46,6 +46,13 @@ export const TaskStatusSchema = z.enum([
 ]);
 export type TaskStatus = z.infer<typeof TaskStatusSchema>;
 
+/** Structured summary left by a completed task for downstream `dependsOn` tasks. */
+export const TaskHandoffSchema = z.object({
+  files: z.array(z.string()).max(40),
+  summary: z.string().max(1_000),
+});
+export type TaskHandoff = z.infer<typeof TaskHandoffSchema>;
+
 export const TaskStateSchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -69,6 +76,10 @@ export const TaskStateSchema = z.object({
   previousAttempt: z.object({ error: z.string().nullable(), findings: z.array(FindingSchema) }).nullable().default(null),
   /** Cumulative prompt + output tokens counted for this task across turns. */
   tokens: z.number().int().nonnegative().default(0),
+  /** Completed task shift-change ledger (modified files + summary) passed to downstream `dependsOn` tasks. */
+  handoff: TaskHandoffSchema.nullable().default(null),
+  /** Commit SHA this task branched from on `integration.branch`, used to verify real post-branch commits on reload. */
+  baseSha: z.string().nullable().default(null),
 });
 export type TaskState = z.infer<typeof TaskStateSchema>;
 
@@ -154,6 +165,10 @@ export const RunSchema = z.object({
   remote: z.string().nullable().optional(),
   /** Tokens each role's turns sent and how many the provider served from its cache, for providers whose counting is known. */
   usage: RunUsageSchema.default({}),
+  /** Pauses dispatching new pending tasks while letting in-flight tasks finish and merge. */
+  dispatchPaused: z.boolean().default(false),
+  /** Live steering constraints injected mid-run for all subsequently dispatched/retried/fixed tasks. */
+  steering: z.array(z.string().max(1_000)).max(20).default([]),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -180,15 +195,21 @@ export function stopUnfinishedTasks(run: Run): void {
  * A stopped run whose implementation began can try its unfinished tasks again. A plan cancelled before
  * it started has nothing to retry: it is approved, not retried.
  */
-export function canRetry(run: Pick<RunCard, "status" | "tasks" | "integrationBranch" | "checks">): boolean {
+export function canRetry(
+  run: Pick<RunCard, "status" | "tasks" | "integrationBranch" | "checks"> & { workflow?: RunCard["workflow"] },
+): boolean {
   if (run.tasks.length === 0) return false;
   // Every task merged, but the integration verification or final review stopped before it cleared the change: it can run again.
   if (run.tasks.every((task) => task.status === "done")) {
     const final = run.checks?.final;
     const integration = run.checks?.integration;
     const stopped = run.status === "failed" || run.status === "cancelled" || run.status === "interrupted";
-    const finalBlocked = final !== undefined && final !== "passed" && final !== "fixed";
-    const integrationBlocked = integration !== undefined && integration !== "passed" && integration !== "fixed";
+    const finalBlocked =
+      (final !== undefined && final !== "passed" && final !== "fixed") ||
+      (Boolean(run.workflow?.finalReview) && final !== "passed" && final !== "fixed");
+    const integrationBlocked =
+      (integration !== undefined && integration !== "passed" && integration !== "fixed") ||
+      (Boolean(run.workflow?.integrationVerifyCommand?.trim()) && integration !== "passed" && integration !== "fixed");
     return stopped && run.integrationBranch !== null && (finalBlocked || integrationBlocked);
   }
   // A cancelled run whose agents are still stopping has tasks in progress: it is not stopped yet.
@@ -266,6 +287,30 @@ export const cleanupRun = defineRpc({
   name: "orchestrator.run.cleanup",
   input: RunRefSchema,
   output: z.object({ runId: z.string(), archived: z.number().int() }),
+});
+
+/** Pauses dispatching new pending tasks on an active run without stopping in-flight tasks. */
+export const pauseRunDispatch = defineRpc({
+  name: "orchestrator.run.pause",
+  input: RunRefSchema,
+  output: z.object({ runId: z.string() }),
+});
+
+/** Resumes dispatching pending tasks on a paused run. */
+export const resumeRunDispatch = defineRpc({
+  name: "orchestrator.run.resume",
+  input: RunRefSchema,
+  output: z.object({ runId: z.string() }),
+});
+
+/** Injects a live steering instruction for upcoming/retried tasks (or updates a single pending task). */
+export const steerRun = defineRpc({
+  name: "orchestrator.run.steer",
+  input: RunRefSchema.extend({
+    instruction: z.string().trim().min(1).max(1_000),
+    taskId: z.string().trim().min(1).optional(),
+  }),
+  output: z.object({ runId: z.string() }),
 });
 
 /** The team a run in this workspace would get: host settings plus the repository's team file. */
@@ -375,6 +420,10 @@ export const RunCardSchema = z.object({
     .optional(),
   /** Per-role token and cache counters when known. */
   usage: RunUsageSchema.optional(),
+  /** True while task dispatching is paused for this run. */
+  dispatchPaused: z.boolean().optional(),
+  /** Count of live steering instructions active on this run. */
+  steeringCount: z.number().int().nonnegative().optional(),
 });
 export type RunCard = z.infer<typeof RunCardSchema>;
 export const RUN_CARD_KIND = "orchestrator-run";
@@ -412,6 +461,8 @@ export function toRunCard(run: Run): RunCard {
     notes: run.notes.slice(-5).map((note) => note.slice(0, 500)),
     checks: { plan: run.planReview?.status, integration: run.integrationVerify?.status, final: run.finalReview?.status },
     usage: Object.keys(run.usage).length > 0 ? run.usage : undefined,
+    ...(run.status === "running" && run.dispatchPaused ? { dispatchPaused: true } : {}),
+    ...(run.steering.length > 0 ? { steeringCount: run.steering.length } : {}),
   };
 }
 

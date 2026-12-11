@@ -4,7 +4,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
 import { Text, View } from "react-native";
 import { errorMessage } from "../shared/format";
-import { approveRun, cancelRun, isActive, syncComposerTeam, type RunCard } from "../shared/run";
+import { approveRun, cancelRun, isActive, pauseRunDispatch, resumeRunDispatch, syncComposerTeam, type RunCard } from "../shared/run";
 import { COMPOSER_TEAM_KEY, ROLES } from "../shared/settings";
 import { cachedShare, compactCount, runTotalTokens } from "../shared/usage";
 import { useText } from "./i18n";
@@ -17,13 +17,18 @@ export function RunCardView({ agentId, item, theme, layout }: PluginTimelineItem
   const card = item.data;
   const approve = useRpc(approveRun);
   const cancel = useRpc(cancelRun);
+  const pause = useRpc(pauseRunDispatch);
+  const resume = useRpc(resumeRunDispatch);
   const syncTeam = useRpc(syncComposerTeam);
   const toast = useToast();
   const { t, locale } = useText();
   const act = useMutation({
-    mutationFn: (action: "approve" | "cancel") => {
+    mutationFn: (action: "approve" | "cancel" | "pause" | "resume") => {
       const ref = { runId: card.runId ?? "", workspaceId: card.workspaceId, locale };
-      return action === "approve" ? approve(ref) : cancel(ref);
+      if (action === "approve") return approve(ref);
+      if (action === "pause") return pause(ref);
+      if (action === "resume") return resume(ref);
+      return cancel(ref);
     },
     onError: (error) => toast.error(errorMessage(error)),
   });
@@ -122,6 +127,12 @@ export function RunCardView({ agentId, item, theme, layout }: PluginTimelineItem
           })}
         </Text>
       ) : null}
+      {card.status === "running" && card.dispatchPaused ? (
+        <Text style={{ color: theme.colors.statusWarning, fontSize: 13 }}>{t("run.dispatchPausedBadge")}</Text>
+      ) : null}
+      {card.steeringCount ? (
+        <Text style={styles.muted}>{t("run.steeringCount", { count: card.steeringCount })}</Text>
+      ) : null}
       {card.error ? <Text style={styles.error}>{card.error}</Text> : null}
       {card.checks?.plan ? (
         <Text style={styles.muted}>{t("workflow.checkLine", { check: t("workflow.checkPlan"), state: t(`check.${card.checks.plan}`) })}</Text>
@@ -146,6 +157,15 @@ export function RunCardView({ agentId, item, theme, layout }: PluginTimelineItem
               label={act.isPending && act.variables === "approve" ? t("run.starting") : t("run.startImplementation")}
               disabled={act.isPending}
               onPress={() => act.mutate("approve")}
+            />
+          ) : null}
+          {card.status === "running" ? (
+            <Button
+              theme={theme}
+              tone="secondary"
+              label={t(card.dispatchPaused ? "run.resumeDispatch" : "run.pauseDispatch")}
+              disabled={act.isPending}
+              onPress={() => act.mutate(card.dispatchPaused ? "resume" : "pause")}
             />
           ) : null}
           <Button theme={theme} tone="danger" label={t("run.cancel")} disabled={act.isPending} onPress={() => act.mutate("cancel")} />

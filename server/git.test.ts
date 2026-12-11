@@ -9,6 +9,7 @@ import {
   applyWorktreeChanges,
   filesWithConflictMarkers,
   freshestBase,
+  isBranchMerged,
   isNoisyDiffPath,
   keepLeftovers,
   mergeBranch,
@@ -588,5 +589,47 @@ describe("readableDiff prioritization (#28)", () => {
     const subStaged = await stagedChanges(join(mono, "packages", "web"), "HEAD", { maxChars: 1_500 });
     assert.ok(subStaged.diff.includes("+after"), subStaged.diff);
     assert.match(subStaged.diff, /package-lock\.json/);
+  });
+
+  it("isBranchMerged distinguishes merged branches from unstarted or missing branches", async () => {
+    const dir = await committedTask({ "a.txt": "base\n" });
+    git(dir, "branch", "integration");
+    const baseSha = git(dir, "rev-parse", "integration");
+
+    // Branch sitting on baseSha with zero commits must not be reported as merged.
+    git(dir, "branch", "task-unstarted", baseSha);
+    assert.equal(await isBranchMerged(dir, "task-unstarted", "integration", baseSha), false);
+
+    // Branch with a real commit that is NOT in integration returns false.
+    git(dir, "checkout", "-q", "-b", "task-unmerged", baseSha);
+    await writeFile(join(dir, "unmerged.txt"), "u\n");
+    git(dir, "add", "unmerged.txt");
+    git(dir, "commit", "--quiet", "-m", "unmerged work");
+    assert.equal(await isBranchMerged(dir, "task-unmerged", "integration", baseSha), false);
+
+    // Branch with a commit merged into integration returns true.
+    git(dir, "checkout", "-q", "-b", "task-merged", baseSha);
+    await writeFile(join(dir, "merged.txt"), "m\n");
+    git(dir, "add", "merged.txt");
+    git(dir, "commit", "--quiet", "-m", "merged work");
+    git(dir, "checkout", "-q", "integration");
+    git(dir, "merge", "--quiet", "--no-ff", "task-merged", "-m", "merge task-merged");
+    assert.equal(await isBranchMerged(dir, "task-merged", "integration", baseSha), true);
+
+    // Unstarted branch remains false even after integration has moved ahead.
+    assert.equal(await isBranchMerged(dir, "task-unstarted", "integration", baseSha), false);
+
+    // Branch reset directly onto `integration` during replayOnto (on integration's --first-parent chain) returns false.
+    git(dir, "branch", "task-replayed", "integration");
+    git(dir, "checkout", "-q", "-b", "task-other", "integration");
+    await writeFile(join(dir, "other.txt"), "o\n");
+    git(dir, "add", "other.txt");
+    git(dir, "commit", "--quiet", "-m", "other merged");
+    git(dir, "checkout", "-q", "integration");
+    git(dir, "merge", "--quiet", "--no-ff", "task-other", "-m", "merge task-other");
+    assert.equal(await isBranchMerged(dir, "task-replayed", "integration", baseSha), false);
+
+    // Missing branch returns false cleanly.
+    assert.equal(await isBranchMerged(dir, "task-does-not-exist", "integration", baseSha), false);
   });
 });

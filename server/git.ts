@@ -570,7 +570,7 @@ export async function replayOnto(dir: string, onto: string): Promise<Replay> {
   }
 }
 
-function changedFiles(dir: string, from: string, to: string): Promise<string[]> {
+export function changedFiles(dir: string, from: string, to: string): Promise<string[]> {
   return git(dir, ["diff", "--name-only", "--no-renames", from, to]).then((files) => (files ? files.split(/\r?\n/) : []));
 }
 
@@ -723,4 +723,27 @@ export async function remoteFor(dir: string, base: string): Promise<string | nul
   const remotes = (await git(dir, ["remote"])).split(/\r?\n/).filter(Boolean);
   if (remotes.includes("origin")) return "origin";
   return remotes.length === 1 ? remotes[0] : null;
+}
+
+/**
+ * True only when `branch` exists, holds at least one commit beyond `baseSha`, is an ancestor of `onto`,
+ * AND is NOT itself on `onto`'s `--first-parent` chain (which guarantees it merged via a `--no-ff` side
+ * branch rather than having been `git reset --hard onto` during conflict replay).
+ */
+export async function isBranchMerged(dir: string, branch: string, onto: string, baseSha: string): Promise<boolean> {
+  if (!branch || !onto || !baseSha) return false;
+  const branchRef = `refs/heads/${branch}`;
+  const ontoRef = `refs/heads/${onto}`;
+  const tip = await git(dir, ["rev-parse", "--verify", `${branchRef}^{commit}`]).catch(() => "");
+  if (!tip) return false;
+  const aheadCount = Number(await git(dir, ["rev-list", "--count", `${baseSha}..${branchRef}`]).catch(() => "0"));
+  if (!Number.isFinite(aheadCount) || aheadCount <= 0) return false;
+  const isAncestor = await git(dir, ["merge-base", "--is-ancestor", branchRef, ontoRef]).then(
+    () => true,
+    () => false,
+  );
+  if (!isAncestor) return false;
+  const firstParents = await git(dir, ["rev-list", "--first-parent", `${baseSha}..${ontoRef}`]).catch(() => "");
+  const firstParentSet = new Set(firstParents ? firstParents.split(/\r?\n/) : []);
+  return !firstParentSet.has(tip);
 }
