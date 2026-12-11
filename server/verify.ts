@@ -5,6 +5,10 @@ const MAX_CAPTURE_BYTES = 128 * 1024;
 const HEAD_CAPTURE_BYTES = 32 * 1024;
 const TAIL_CAPTURE_BYTES = MAX_CAPTURE_BYTES - HEAD_CAPTURE_BYTES;
 const HEAD_OUTPUT_CHARS = 2_000;
+/** After the shell exits, how long its last output may take to arrive before the result is read anyway. */
+const EXIT_OUTPUT_GRACE_MS = 500;
+/** After a kill, how long the process tree may take to die before the verification ends without it. */
+const KILL_SETTLE_MS = 5_000;
 
 export interface VerifyResult {
   ok: boolean;
@@ -160,6 +164,8 @@ export function runVerifyCommand(
     let timedOut = false;
     let settled = false;
     let forceKillTimer: ReturnType<typeof setTimeout> | null = null;
+    let exitTimer: ReturnType<typeof setTimeout> | null = null;
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
 
     const append = (chunk: Buffer) => {
       if (head.length < HEAD_CAPTURE_BYTES) {
@@ -186,14 +192,16 @@ export function runVerifyCommand(
     child.stdout?.on("data", append);
     child.stderr?.on("data", append);
 
-    const onAbort = () => {
+    const kill = () => {
       const nextTimer = killProcessTree(child.pid, (sig) => child.kill(sig));
       if (nextTimer) forceKillTimer = nextTimer;
+      // A tree that does not die (a failed taskkill, a process ignoring its signal) still ends the verification.
+      settleTimer ??= setTimeout(() => finish(null), KILL_SETTLE_MS);
     };
+    const onAbort = kill;
     const timer = setTimeout(() => {
       timedOut = true;
-      const nextTimer = killProcessTree(child.pid, (sig) => child.kill(sig));
-      if (nextTimer) forceKillTimer = nextTimer;
+      kill();
     }, Math.max(1, options.timeoutMs));
     timer.unref();
     options.signal?.addEventListener("abort", onAbort, { once: true });
@@ -203,7 +211,12 @@ export function runVerifyCommand(
       settled = true;
       clearTimeout(timer);
       if (forceKillTimer) clearTimeout(forceKillTimer);
+      if (exitTimer) clearTimeout(exitTimer);
+      if (settleTimer) clearTimeout(settleTimer);
       options.signal?.removeEventListener("abort", onAbort);
+      // Pipes a leftover grandchild still holds open no longer keep this process waiting on them.
+      child.stdout?.destroy();
+      child.stderr?.destroy();
       const combined =
         droppedBytes > 0
           ? `${trimIncompleteTrailingUtf8(head).toString("utf8")}\n\n... (${droppedBytes} bytes omitted) ...\n\n${trimLeadingUtf8Continuations(tail).toString("utf8")}`
@@ -225,6 +238,11 @@ export function runVerifyCommand(
     });
     child.on("close", (code) => {
       finish(code);
+    });
+    // `close` waits for every holder of the output pipes: a background process the command left running would
+    // hold the verification forever. The shell's own exit ends it, once its last output had time to arrive.
+    child.on("exit", (code) => {
+      exitTimer ??= setTimeout(() => finish(code), EXIT_OUTPUT_GRACE_MS);
     });
   });
 }

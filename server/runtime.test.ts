@@ -1838,6 +1838,123 @@ describe("Engine agentic back-and-forth", () => {
     assert.equal(pendingFinal.status, "interrupted");
     assert.equal(pendingFinal.finalReview?.status, "failed");
     assert.equal(canRetry(toRunCard(pendingFinal)), true);
+
+    // 4. All tasks merged and every check the workflow asks for already cleared before reload -> "done", not stuck.
+    await writeFile(
+      join(gitDirAll, "orchestrator", "runs", "rec-checked.json"),
+      JSON.stringify({
+        ...partialRun,
+        id: "rec-checked",
+        repoDir: repoAll,
+        gitDir: gitDirAll,
+        workflow: { ...partialRun.workflow, finalReview: true, integrationVerifyCommand: "npm test" },
+        integration: { workspaceId: "ws-int-checked", branch: "orchestrator/rec-all", directory: repoAll },
+        integrationVerify: { status: "fixed", findings: [] },
+        finalReview: { status: "passed", findings: [] },
+        tasks: [{ ...partialRun.tasks[0], branch: "orchestrator/rec-all-t1", baseSha: baseAll }],
+      }),
+    );
+    const hChecked = makeHarness(repoAll, async () => ({ ok: true, text: "unexpected" }));
+    await hChecked.engine.repoOf(hChecked.paseo, "ws-1");
+    const checked = hChecked.store.get("rec-checked");
+    assert.equal(checked.status, "done");
+    assert.equal(checked.finalReview?.status, "passed");
+    assert.ok(checked.integration?.reviewedTip);
+  });
+
+  it("refuses to retry a run over its token budget until the settings raise it, for a run of any origin", async () => {
+    const repoDir = await initRepo({ "x.txt": "0\n" });
+    const gitDir = await commonDir(repoDir);
+    await mkdir(join(gitDir, "orchestrator", "runs"), { recursive: true });
+    const overBudget: Run = {
+      id: "over-budget",
+      workspaceId: "ws-1",
+      repoDir,
+      gitDir,
+      request: "Over budget",
+      planOnly: false,
+      origin: "orchestrator",
+      locale: "en",
+      status: "failed",
+      roles: { planner: LEGACY_PROFILES[0], implementer: LEGACY_PROFILES[1], reviewer: LEGACY_PROFILES[1] },
+      workflow: workflowOf(orchestratorSettings.schema.parse({}), {
+        pattern: "delegate",
+        delivery: "manual",
+        review: false,
+        maxRunTokens: 700,
+      }),
+      plannerAgentId: null,
+      plan: {
+        goal: "Over budget",
+        decisions: [],
+        tasks: [{ id: "x1", title: "X", files: ["x.txt"], instructions: "edit x", verify: "true", dependsOn: [], acceptance: [] }],
+        acceptance: [],
+        outOfScope: [],
+      },
+      baseRef: "main",
+      integration: null,
+      tasks: [
+        {
+          id: "x1",
+          title: "X",
+          files: ["x.txt"],
+          dependsOn: [],
+          status: "cancelled",
+          round: 0,
+          waitingPermission: false,
+          workspaceId: null,
+          branch: null,
+          implementerAgentId: null,
+          reviewerAgentIds: [],
+          verdict: null,
+          error: null,
+          attempt: 1,
+          previousAttempt: null,
+          tokens: 0,
+          handoff: null,
+          baseSha: null,
+          replayedFiles: [],
+        },
+      ],
+      error: "Run token budget reached (1 k / 700); remaining tasks cancelled.",
+      notes: [],
+      cleanedAt: null,
+      pullRequestUrl: null,
+      mergedAt: null,
+      planReview: null,
+      integrationVerify: null,
+      finalReview: null,
+      usage: { implementer: { promptTokens: 900, cachedTokens: 0, outputTokens: 100 } },
+      dispatchPaused: false,
+      needsReconciliation: false,
+      steering: [],
+      createdAt: "2026-12-11T12:00:00.000Z",
+      updatedAt: "2026-12-11T12:00:00.000Z",
+    };
+    await writeFile(join(gitDir, "orchestrator", "runs", "over-budget.json"), JSON.stringify(overBudget));
+    const behavior = async (_slot: string | undefined, _seq: number, meta?: BehaviorMeta) => {
+      await writeFile(join(meta?.cwd ?? repoDir, "x.txt"), "1\n");
+      return { ok: true, text: "Done x" };
+    };
+
+    // Still over the budget: refused at once, saying what to raise, and the run stays as it was.
+    const same = makeHarness(repoDir, behavior, { maxRunTokens: 700 });
+    await same.engine.repoOf(same.paseo, "ws-1");
+    await assert.rejects(same.engine.retry("over-budget", same.paseo), /raise "Max tokens per run"/);
+    assert.equal(same.store.get("over-budget").status, "failed");
+    assert.equal(same.workerCount(), 0);
+
+    // Raised in the settings since: the retry takes the new budget, though the run stored the old one.
+    const raised = makeHarness(repoDir, behavior, { maxRunTokens: 5_000 });
+    await raised.engine.repoOf(raised.paseo, "ws-1");
+    await raised.engine.retry("over-budget", raised.paseo);
+    assert.equal(raised.store.get("over-budget").workflow?.maxRunTokens, 5_000);
+    const deadline = Date.now() + 15_000;
+    while (raised.store.get("over-budget").status !== "done" && raised.store.get("over-budget").status !== "failed") {
+      if (Date.now() > deadline) throw new Error("Timed out waiting for the retried run");
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    assert.equal(raised.store.get("over-budget").status, "done");
   });
 
   it("reload recovery: graceful dispose sets needsReconciliation without killing live workers, adopts finished & running workers, and preserves leftovers before retryTasks clears branch", async () => {
@@ -2101,7 +2218,9 @@ describe("Engine agentic back-and-forth", () => {
     const liveTurnPromise = new Promise<{ status: "idle" | "error"; lastMessage?: string }>((resolve) => {
       resolveLiveTurn = resolve;
     });
-    hLive.registerAgent("worker-live-1", { wsId: "ws-wt-live", status: "running", finishPromise: liveTurnPromise });
+    const liveWorker = hLive.registerAgent("worker-live-1", { wsId: "ws-wt-live", status: "running", finishPromise: liveTurnPromise });
+    // opencode counts whole conversations: what the worker used before the reload was counted by the old process.
+    liveWorker.lastUsage = { inputTokens: 10_000, cachedInputTokens: 0, outputTokens: 1_000 };
     hLive.registerAgent("worker-err-2", { wsId: "ws-wt-err", status: "error" });
 
     // Simulate two worker-turn callbacks racing on wake-up.
@@ -2116,6 +2235,7 @@ describe("Engine agentic back-and-forth", () => {
       await new Promise((r) => setTimeout(r, 15));
     }
     await writeFile(join(wtLiveDir, "live.txt"), "finished-live-turn\n");
+    liveWorker.lastUsage = { inputTokens: 10_500, cachedInputTokens: 0, outputTokens: 1_100 };
     resolveLiveTurn({ status: "idle", lastMessage: "Live worker finished" });
 
     const liveDeadline = Date.now() + 15_000;
@@ -2135,6 +2255,9 @@ describe("Engine agentic back-and-forth", () => {
       1,
     );
     assert.equal(await readFile(join(intLiveDir, "live.txt"), "utf8"), "finished-live-turn\n");
+    // Only the turn it finished after adoption counts, not its whole conversation.
+    assert.equal(hLive.store.get("adopt-live").tasks[0].tokens, 600);
+    assert.deepEqual(hLive.store.get("adopt-live").usage.implementer, { promptTokens: 500, cachedTokens: 0, outputTokens: 100 });
     // Unmerged non-adopted error branch kept its partial edits via keepLeftovers.
     const leftoverSubject = gitExec(repoLive, "log", "-1", "orchestrator/adopt-live--2", "--format=%s");
     assert.match(leftoverSubject, /chore\(orchestrator\): reload snapshot Error Step/);

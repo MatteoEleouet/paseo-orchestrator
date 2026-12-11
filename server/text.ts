@@ -194,6 +194,8 @@ const en = {
   noteIntegrationVerifyFailed: (reason: string) => `Post-merge integration verification failed (${reason}).`,
   verificationFailed: (command: string, reason: string) => `Verification "${command}" failed: ${reason}`,
   scopeViolation: (files: string) => `Task modified files outside its allowed scope: ${files}.`,
+  noteScopeWarning: (title: string, files: string, more: number) =>
+    `"${title}" changed files outside its declared scope: ${files}${more > 0 ? ` and ${more} more` : ""}. The scope check only warns, so the task goes on.`,
   noteCooldownSkipped: (role: string, from: string, to: string) =>
     `${role} ${from} is cooling down after a rate limit; starting directly with ${to}.`,
   sidekickCooldownNote: (from: string, to: string) => `Skipped ${from} (rate-limit cooldown); used ${to}.`,
@@ -204,6 +206,8 @@ const en = {
   noteCircuitBreakerEscalated: (title: string) =>
     `${title}: fix loop stalled; escalating early to the planner's model.`,
   taskBudgetExceeded: (used: string, limit: string) => `Task token budget reached (${used} / ${limit}).`,
+  retryOverBudget: (used: string, limit: string) =>
+    `This run already used ${used} tokens of its ${limit} budget: raise "Max tokens per run" in the settings to retry it.`,
   runBudgetExceeded: (used: string, limit: string) =>
     `Run token budget reached (${used} / ${limit}); remaining tasks cancelled.`,
   noteRunBudgetPaused: (used: string, limit: string) =>
@@ -398,6 +402,8 @@ const fr: ServerText = {
   noteIntegrationVerifyFailed: (reason) => `La vérification d'intégration post-fusion a échoué (${reason}).`,
   verificationFailed: (command, reason) => `La vérification « ${command} » a échoué : ${reason}`,
   scopeViolation: (files) => `La tâche a modifié des fichiers hors de son périmètre autorisé : ${files}.`,
+  noteScopeWarning: (title, files, more) =>
+    `« ${title} » a modifié des fichiers hors de son périmètre déclaré : ${files}${more > 0 ? ` et ${more} autres` : ""}. Le contrôle du périmètre ne fait qu'avertir : la tâche continue.`,
   noteCooldownSkipped: (role, from, to) =>
     `${role} ${from} est en pause après une limite de débit ; démarrage direct avec ${to}.`,
   sidekickCooldownNote: (from, to) => `${from} ignoré (pause limite de débit) ; ${to} utilisé.`,
@@ -408,6 +414,8 @@ const fr: ServerText = {
   noteCircuitBreakerEscalated: (title) =>
     `${title} : boucle de correction bloquée ; escalade anticipée vers le modèle du planificateur.`,
   taskBudgetExceeded: (used, limit) => `Budget de tokens de la tâche atteint (${used} / ${limit}).`,
+  retryOverBudget: (used, limit) =>
+    `Cette exécution a déjà utilisé ${used} tokens sur un budget de ${limit} : augmente « Budget max par exécution » dans les réglages pour la relancer.`,
   runBudgetExceeded: (used, limit) =>
     `Budget de tokens de l'exécution atteint (${used} / ${limit}) ; tâches restantes annulées.`,
   noteRunBudgetPaused: (used, limit) =>

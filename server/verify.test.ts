@@ -60,6 +60,19 @@ describe("runVerifyCommand", () => {
     assert.equal(res.timedOut, true);
   });
 
+  it("ends when the command exits, even while a process it left running holds the output open", async () => {
+    // Not a directory of its own: the process left running would keep it from being removed on Windows.
+    const res = await runVerifyCommand(
+      tmpdir(),
+      `node -e "require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 8000)'], { stdio: 'inherit', detached: true }).unref(); console.log('parent-done')"`,
+      { timeoutMs: 30_000 },
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.exitCode, 0);
+    assert.match(res.output, /parent-done/);
+    assert.ok(res.durationMs < 5_000, `took ${res.durationMs} ms`);
+  });
+
   it("aborts promptly when AbortSignal fires", async () => {
     const cwd = await tempDir();
     const controller = new AbortController();
