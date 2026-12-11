@@ -171,6 +171,9 @@ const en = {
     `Recovered after reload: "${title}" was already merged into the integration branch.`,
   noteInterruptedResumable: (done: number, total: number) =>
     `Interrupted by reload (${done}/${total} tasks already merged). Click Resume to continue without redoing completed work.`,
+  noteTaskAdoptedRunning: (title: string) => `Resumed live worker for "${title}" without restarting.`,
+  noteTaskAdoptedFinished: (title: string) => `Harvested finished work for "${title}" into review/merge.`,
+  noteAutoResumed: (count: number) => `Automatically resumed after reload with ${count} preserved task(s).`,
   noteFallback: (role: string, from: string, to: string) => `${role}: ${from} hit a quota/rate limit, switched to ${to}.`,
   sidekickFallbackNote: (from: string, to: string) => `Note: ${from} hit a quota/rate limit; switched to ${to}.`,
   noteReviewsSkipped: (reason: string) => `The plan review and the final review are skipped: ${reason}.`,
@@ -372,6 +375,9 @@ const fr: ServerText = {
     `Récupéré après rechargement : « ${title} » était déjà fusionnée dans la branche d'intégration.`,
   noteInterruptedResumable: (done, total) =>
     `Interrompue par un rechargement (${done}/${total} tâches déjà fusionnées). Clique sur Reprendre pour continuer sans refaire le travail terminé.`,
+  noteTaskAdoptedRunning: (title) => `Reprise du worker actif pour « ${title} » sans le relancer.`,
+  noteTaskAdoptedFinished: (title) => `Récolte du travail terminé pour « ${title} » vers la relecture/fusion.`,
+  noteAutoResumed: (count) => `Reprise automatique après rechargement avec ${count} tâche(s) préservée(s).`,
   noteFallback: (role: string, from: string, to: string) => `${role} : ${from} a atteint une limite de quota/débit, bascule vers ${to}.`,
   sidekickFallbackNote: (from: string, to: string) => `Note : ${from} a atteint une limite de quota/débit ; bascule vers ${to}.`,
   noteReviewsSkipped: (reason) => `La revue du plan et la relecture finale sont sautées : ${reason}.`,

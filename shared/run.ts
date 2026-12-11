@@ -80,6 +80,8 @@ export const TaskStateSchema = z.object({
   handoff: TaskHandoffSchema.nullable().default(null),
   /** Commit SHA this task branched from on `integration.branch`, used to verify real post-branch commits on reload. */
   baseSha: z.string().nullable().default(null),
+  /** Files that held conflict markers during `replayOnto`, persisted across reload so markers cannot slip into merge. */
+  replayedFiles: z.array(z.string()).default([]),
 });
 export type TaskState = z.infer<typeof TaskStateSchema>;
 
@@ -167,6 +169,8 @@ export const RunSchema = z.object({
   usage: RunUsageSchema.default({}),
   /** Pauses dispatching new pending tasks while letting in-flight tasks finish and merge. */
   dispatchPaused: z.boolean().default(false),
+  /** True when the plugin stopped mid-run so the next startup reconciles live workers/branches even from "interrupted". */
+  needsReconciliation: z.boolean().default(false),
   /** Live steering constraints injected mid-run for all subsequently dispatched/retried/fixed tasks. */
   steering: z.array(z.string().max(1_000)).max(20).default([]),
   createdAt: z.string(),

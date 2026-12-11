@@ -108,6 +108,7 @@ describe("RunStore history", () => {
     tokens: 0,
     handoff: null,
     baseSha: null,
+    replayedFiles: [],
   });
   const run = (id: string, status: Run["status"], tasks: TaskState[], gitDir = "unused"): Run => ({
     id,
@@ -132,6 +133,7 @@ describe("RunStore history", () => {
     mergedAt: null,
     usage: {}, planReview: null, integrationVerify: null, finalReview: null,
     dispatchPaused: false,
+    needsReconciliation: false,
     steering: [],
     createdAt: `2026-01-0${id.length}T00:00:00.000Z`,
     updatedAt: "2026-01-01T00:00:00.000Z",
@@ -293,6 +295,8 @@ describe("Engine agentic back-and-forth", () => {
       finishPromise?: Promise<{ status: "idle" | "error"; lastMessage?: string; error?: string }>,
       wsId = "ws-1",
       agentModel = { provider: "mistral-vibe", model: "deepseek-v4-1-flash-1017" },
+      initialStatus: "idle" | "running" | "error" | "closed" = finishPromise ? "running" : "idle",
+      timelineEntries: Array<{ item: { type: "assistant_message"; text: string } }> = [],
     ) {
       const cwd = workspaceDirs.get(wsId) ?? repoDir;
       const state = isLead
@@ -303,16 +307,21 @@ describe("Engine agentic back-and-forth", () => {
             cwd,
             provider: agentModel.provider,
             model: agentModel.model,
+            status: initialStatus,
             archivedAt: null as string | null,
             metadata: {},
           };
+      const trackedFinish = finishPromise?.then((result) => {
+        if (!isLead && "status" in state) state.status = result.status;
+        return result;
+      });
       const handle = {
         id,
         lastUsage: null as UsageSnapshot | null,
         pendingPermissions: [],
         refresh: async () => undefined,
         current: () => state,
-        waitForFinish: () => finishPromise ?? Promise.resolve({ status: "idle" as const, lastMessage: "OK" }),
+        waitForFinish: () => trackedFinish ?? Promise.resolve({ status: "idle" as const, lastMessage: "OK" }),
         run: async (text: string) => {
           const res = await behavior("reused", workerCounter, {
             cwd: workspaceDirs.get(wsId) ?? repoDir,
@@ -340,7 +349,7 @@ describe("Engine agentic back-and-forth", () => {
           archivedIds.push(id);
         },
         timeline: {
-          refetch: async () => ({ entries: [] }),
+          refetch: async () => ({ entries: timelineEntries }),
           append: async () => undefined,
         },
       };
@@ -505,6 +514,30 @@ describe("Engine agentic back-and-forth", () => {
         leadMetadata = next;
       },
       workerCount: () => workerCounter,
+      registerWorkspace: (wsId: string, dir: string) => {
+        workspaceDirs.set(wsId, dir);
+      },
+      registerAgent: (
+        id: string,
+        optsAgent?: {
+          wsId?: string;
+          status?: "idle" | "running" | "error" | "closed";
+          finishPromise?: Promise<{ status: "idle" | "error"; lastMessage?: string; error?: string }>;
+          entries?: Array<{ item: { type: "assistant_message"; text: string } }>;
+        },
+      ) => {
+        const handle = makeAgentHandle(
+          id,
+          false,
+          optsAgent?.finishPromise,
+          optsAgent?.wsId ?? "ws-1",
+          undefined,
+          optsAgent?.status,
+          optsAgent?.entries ?? [],
+        );
+        agents.set(id, handle);
+        return handle;
+      },
       waitForWorkerCreated: () =>
         workerCounter > 0
           ? Promise.resolve()
@@ -735,6 +768,7 @@ describe("Engine agentic back-and-forth", () => {
       finalReview: null,
       usage: {},
       dispatchPaused: false,
+      needsReconciliation: false,
       steering: [],
       createdAt: "2026-12-10T10:00:00.000Z",
       updatedAt: "2026-12-10T10:00:00.000Z",
@@ -839,6 +873,7 @@ describe("Engine agentic back-and-forth", () => {
       finalReview: null,
       usage: {},
       dispatchPaused: false,
+      needsReconciliation: false,
       steering: [],
       createdAt: "2026-12-10T10:00:00.000Z",
       updatedAt: "2026-12-10T10:05:00.000Z",
@@ -1682,6 +1717,7 @@ describe("Engine agentic back-and-forth", () => {
           tokens: 0,
           handoff: null,
           baseSha,
+          replayedFiles: [],
         },
         {
           id: "t2",
@@ -1702,6 +1738,7 @@ describe("Engine agentic back-and-forth", () => {
           tokens: 0,
           handoff: null,
           baseSha: null,
+          replayedFiles: [],
         },
       ],
       error: null,
@@ -1714,6 +1751,7 @@ describe("Engine agentic back-and-forth", () => {
       finalReview: null,
       usage: {},
       dispatchPaused: true,
+      needsReconciliation: false,
       steering: [],
       createdAt: "2026-12-11T10:00:00.000Z",
       updatedAt: "2026-12-11T10:00:00.000Z",
@@ -1800,5 +1838,383 @@ describe("Engine agentic back-and-forth", () => {
     assert.equal(pendingFinal.status, "interrupted");
     assert.equal(pendingFinal.finalReview?.status, "failed");
     assert.equal(canRetry(toRunCard(pendingFinal)), true);
+  });
+
+  it("reload recovery: graceful dispose sets needsReconciliation without killing live workers, adopts finished & running workers, and preserves leftovers before retryTasks clears branch", async () => {
+    // 1. Graceful dispose() keeps live worker unarchived and marks needsReconciliation so RunStore re-queues it.
+    const repoDispose = await initRepo({ "a.txt": "0\n" });
+    const gitDirDispose = await commonDir(repoDispose);
+    let releaseWorker!: () => void;
+    const workerGate = new Promise<void>((resolve) => {
+      releaseWorker = resolve;
+    });
+    const hDisp = makeHarness(repoDispose, async (_slot, _seq, meta) => {
+      await workerGate;
+      await writeFile(join(meta?.cwd ?? repoDispose, "a.txt"), "1\n");
+      return { ok: true, text: "done" };
+    });
+    hDisp.setLeadMetadata({
+      "orchestrator.team": {
+        ...((hDisp.getLeadMetadata()["orchestrator.team"] as Record<string, unknown>) ?? {}),
+        locale: "en",
+        workflow: { pattern: "delegate", parallel: 1, autoStart: true, review: false },
+      },
+    });
+    const dispRun = await hDisp.engine.proposePlan(
+      "lead-1",
+      {
+        goal: "Graceful dispose test",
+        decisions: [],
+        tasks: [{ id: "d1", title: "D1", files: ["a.txt"], instructions: "a", verify: "true", dependsOn: [], acceptance: [] }],
+        acceptance: [],
+        outOfScope: [],
+      },
+      hDisp.paseo,
+      true,
+    );
+    await hDisp.waitForWorkerCreated();
+    const implWait = Date.now() + 5_000;
+    while (!hDisp.store.get(dispRun.id).tasks[0].implementerAgentId) {
+      if (Date.now() > implWait) throw new Error("Timed out waiting for worker registration");
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    hDisp.engine.dispose();
+    const dispRunPath = join(gitDirDispose, "orchestrator", "runs", `${dispRun.id}.json`);
+    const dispDeadline = Date.now() + 5_000;
+    for (;;) {
+      const mem = hDisp.store.get(dispRun.id);
+      const raw = await readFile(dispRunPath, "utf8").catch(() => "");
+      if (mem.status === "interrupted" && raw.includes('"status": "interrupted"') && raw.includes('"needsReconciliation": true')) {
+        break;
+      }
+      if (Date.now() > dispDeadline) throw new Error("Timed out waiting for dispose interrupted save on disk");
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    releaseWorker();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(hDisp.archivedIds.length, 0);
+    assert.equal(hDisp.store.get(dispRun.id).needsReconciliation, true);
+
+    const freshStore = new RunStore();
+    await freshStore.load(gitDirDispose);
+    const interruptedAfterDispose = freshStore.takeInterrupted();
+    assert.ok(interruptedAfterDispose.some((r) => r.id === dispRun.id));
+    // Reconciling clears needsReconciliation on disk so subsequent loads do not loop infinitely.
+    const hReconcile = makeHarness(repoDispose, async () => ({ ok: true, text: "unexpected" }));
+    await hReconcile.engine.repoOf(hReconcile.paseo, "ws-1");
+    assert.equal(hReconcile.store.get(dispRun.id).needsReconciliation, false);
+    const thirdStore = new RunStore();
+    await thirdStore.load(gitDirDispose);
+    assert.deepEqual(thirdStore.takeInterrupted(), []);
+
+    // 2. Adopting an idle finished worker on reload: auto-resumes without spawning a duplicate worker for t1.
+    const repoIdle = await initRepo({ "t1.txt": "0\n", "t2.txt": "0\n" });
+    const gitDirIdle = await commonDir(repoIdle);
+    gitExec(repoIdle, "branch", "orchestrator/adopt-idle");
+    const wtRoot = await mkdtemp(join(tmpdir(), "orchestrator-adopt-"));
+    dirs.push(wtRoot);
+    const intDir = join(wtRoot, "int");
+    const wt1Dir = join(wtRoot, "wt1");
+    gitExec(repoIdle, "worktree", "add", intDir, "orchestrator/adopt-idle");
+    gitExec(repoIdle, "worktree", "add", "-b", "orchestrator/adopt-idle--1", wt1Dir, "orchestrator/adopt-idle");
+    const t1BaseSha = gitExec(wt1Dir, "rev-parse", "HEAD");
+    // Simulate finished worker output sitting uncommitted in wt1.
+    await writeFile(join(wt1Dir, "t1.txt"), "finished-offline\n");
+
+    await mkdir(join(gitDirIdle, "orchestrator", "runs"), { recursive: true });
+    const idleRun: Run = {
+      id: "adopt-idle",
+      workspaceId: "ws-1",
+      repoDir: repoIdle,
+      gitDir: gitDirIdle,
+      request: "Adopt finished idle worker",
+      planOnly: false,
+      origin: "orchestrator",
+      locale: "en",
+      status: "interrupted",
+      roles: { planner: LEGACY_PROFILES[0], implementer: LEGACY_PROFILES[1], reviewer: LEGACY_PROFILES[1] },
+      workflow: workflowOf(orchestratorSettings.schema.parse({}), { pattern: "delegate", parallel: 2, autoStart: true, review: false }),
+      plannerAgentId: null,
+      plan: {
+        goal: "Adopt finished idle worker",
+        decisions: [],
+        tasks: [
+          { id: "t1", title: "Task 1", files: ["t1.txt"], instructions: "edit t1", verify: "true", dependsOn: [], acceptance: [] },
+          { id: "t2", title: "Task 2", files: ["t2.txt"], instructions: "edit t2", verify: "true", dependsOn: ["t1"], acceptance: [] },
+        ],
+        acceptance: [],
+        outOfScope: [],
+      },
+      baseRef: "main",
+      integration: { workspaceId: "ws-int-idle", branch: "orchestrator/adopt-idle", directory: intDir },
+      tasks: [
+        {
+          id: "t1",
+          title: "Task 1",
+          files: ["t1.txt"],
+          dependsOn: [],
+          status: "cancelled",
+          round: 0,
+          waitingPermission: false,
+          workspaceId: "ws-wt1",
+          branch: "orchestrator/adopt-idle--1",
+          implementerAgentId: "worker-t1-idle",
+          reviewerAgentIds: [],
+          verdict: null,
+          error: null,
+          attempt: 1,
+          previousAttempt: null,
+          tokens: 0,
+          handoff: null,
+          baseSha: t1BaseSha,
+          replayedFiles: [],
+        },
+        {
+          id: "t2",
+          title: "Task 2",
+          files: ["t2.txt"],
+          dependsOn: ["t1"],
+          status: "cancelled",
+          round: 0,
+          waitingPermission: false,
+          workspaceId: null,
+          branch: null,
+          implementerAgentId: null,
+          reviewerAgentIds: [],
+          verdict: null,
+          error: null,
+          attempt: 1,
+          previousAttempt: null,
+          tokens: 0,
+          handoff: null,
+          baseSha: null,
+          replayedFiles: [],
+        },
+      ],
+      error: "Plugin stopped.",
+      notes: [],
+      cleanedAt: null,
+      pullRequestUrl: null,
+      mergedAt: null,
+      planReview: null,
+      integrationVerify: null,
+      finalReview: null,
+      usage: {},
+      dispatchPaused: false,
+      needsReconciliation: true,
+      steering: [],
+      createdAt: "2026-12-11T11:00:00.000Z",
+      updatedAt: "2026-12-11T11:00:00.000Z",
+    };
+    await writeFile(join(gitDirIdle, "orchestrator", "runs", "adopt-idle.json"), JSON.stringify(idleRun));
+
+    const promptsSeen: string[] = [];
+    const hIdle = makeHarness(repoIdle, async (_slot, _seq, meta) => {
+      promptsSeen.push(meta?.prompt ?? "");
+      await writeFile(join(meta?.cwd ?? repoIdle, "t2.txt"), "t2-updated\n");
+      return { ok: true, text: "Done t2" };
+    });
+    hIdle.registerWorkspace("ws-int-idle", intDir);
+    hIdle.registerWorkspace("ws-wt1", wt1Dir);
+    hIdle.registerAgent("worker-t1-idle", {
+      wsId: "ws-wt1",
+      status: "idle",
+      entries: [{ item: { type: "assistant_message", text: "Finished t1 cleanly while offline" } }],
+    });
+
+    await hIdle.engine.repoOf(hIdle.paseo, "ws-1");
+    const idleDeadline = Date.now() + 15_000;
+    while (hIdle.store.get("adopt-idle").status !== "done" && hIdle.store.get("adopt-idle").status !== "failed") {
+      if (Date.now() > idleDeadline) throw new Error("Timed out waiting for adopted idle run");
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    const doneIdle = hIdle.store.get("adopt-idle");
+    assert.equal(doneIdle.status, "done");
+    assert.equal(doneIdle.needsReconciliation, false);
+    assert.equal(hIdle.workerCount(), 1, "only t2 spawned a new worker; t1 was harvested without re-running");
+    assert.equal(doneIdle.tasks[0].handoff?.summary, "Finished t1 cleanly while offline");
+    assert.match(promptsSeen[0], /Finished t1 cleanly while offline/);
+    assert.equal(await readFile(join(intDir, "t1.txt"), "utf8"), "finished-offline\n");
+
+    // 3. Adopting a still-running live worker + concurrent onWorkerTurnAfter deduplication + keepLeftovers on non-adopted error worker.
+    const repoLive = await initRepo({ "live.txt": "0\n", "err.txt": "0\n" });
+    const gitDirLive = await commonDir(repoLive);
+    gitExec(repoLive, "branch", "orchestrator/adopt-live");
+    const wtLiveRoot = await mkdtemp(join(tmpdir(), "orchestrator-live-"));
+    dirs.push(wtLiveRoot);
+    const intLiveDir = join(wtLiveRoot, "int");
+    const wtLiveDir = join(wtLiveRoot, "wt-live");
+    const wtErrDir = join(wtLiveRoot, "wt-err");
+    gitExec(repoLive, "worktree", "add", intLiveDir, "orchestrator/adopt-live");
+    gitExec(repoLive, "worktree", "add", "-b", "orchestrator/adopt-live--1", wtLiveDir, "orchestrator/adopt-live");
+    gitExec(repoLive, "worktree", "add", "-b", "orchestrator/adopt-live--2", wtErrDir, "orchestrator/adopt-live");
+    const liveBase = gitExec(wtLiveDir, "rev-parse", "HEAD");
+    const errBase = gitExec(wtErrDir, "rev-parse", "HEAD");
+    // Uncommitted partial work in non-adoptable error worker's worktree must still be committed via keepLeftovers.
+    await writeFile(join(wtErrDir, "err.txt"), "partial-error-work\n");
+
+    await mkdir(join(gitDirLive, "orchestrator", "runs"), { recursive: true });
+    await writeFile(
+      join(gitDirLive, "orchestrator", "runs", "adopt-live.json"),
+      JSON.stringify({
+        ...idleRun,
+        id: "adopt-live",
+        repoDir: repoLive,
+        gitDir: gitDirLive,
+        integration: { workspaceId: "ws-int-live", branch: "orchestrator/adopt-live", directory: intLiveDir },
+        tasks: [
+          {
+            ...idleRun.tasks[0],
+            id: "t1",
+            title: "Live Step",
+            files: ["live.txt"],
+            workspaceId: "ws-wt-live",
+            branch: "orchestrator/adopt-live--1",
+            implementerAgentId: "worker-live-1",
+            baseSha: liveBase,
+          },
+          {
+            ...idleRun.tasks[1],
+            id: "t2",
+            title: "Error Step",
+            files: ["err.txt"],
+            dependsOn: ["t1"],
+            status: "failed",
+            workspaceId: "ws-wt-err",
+            branch: "orchestrator/adopt-live--2",
+            implementerAgentId: "worker-err-2",
+            error: "Transient error",
+            baseSha: errBase,
+          },
+        ],
+      }),
+    );
+
+    const hLive = makeHarness(repoLive, async (_slot, _seq, meta) => {
+      await writeFile(join(meta?.cwd ?? repoLive, "err.txt"), "retried-err-step\n");
+      return { ok: true, text: "Finished t2" };
+    });
+    hLive.registerWorkspace("ws-int-live", intLiveDir);
+    hLive.registerWorkspace("ws-wt-live", wtLiveDir);
+    hLive.registerWorkspace("ws-wt-err", wtErrDir);
+    let resolveLiveTurn!: (r: { status: "idle" | "error"; lastMessage?: string }) => void;
+    const liveTurnPromise = new Promise<{ status: "idle" | "error"; lastMessage?: string }>((resolve) => {
+      resolveLiveTurn = resolve;
+    });
+    hLive.registerAgent("worker-live-1", { wsId: "ws-wt-live", status: "running", finishPromise: liveTurnPromise });
+    hLive.registerAgent("worker-err-2", { wsId: "ws-wt-err", status: "error" });
+
+    // Simulate two worker-turn callbacks racing on wake-up.
+    await Promise.all([
+      hLive.engine.onWorkerTurnAfter("adopt-live", "ws-wt-live", hLive.paseo),
+      hLive.engine.onWorkerTurnAfter("adopt-live", "ws-wt-err", hLive.paseo),
+    ]);
+    // The auto-resume runs in the background: the live worker may only finish once it has been adopted.
+    const adoptDeadline = Date.now() + 15_000;
+    while (!hLive.store.get("adopt-live").notes.some((n) => n.includes("Resumed live worker"))) {
+      if (Date.now() > adoptDeadline) throw new Error("Timed out waiting for the live worker adoption");
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    await writeFile(join(wtLiveDir, "live.txt"), "finished-live-turn\n");
+    resolveLiveTurn({ status: "idle", lastMessage: "Live worker finished" });
+
+    const liveDeadline = Date.now() + 15_000;
+    while (hLive.store.get("adopt-live").status !== "done" && hLive.store.get("adopt-live").status !== "failed") {
+      if (Date.now() > liveDeadline) throw new Error("Timed out waiting for live adopted run");
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    assert.equal(hLive.store.get("adopt-live").status, "done");
+    assert.equal(hLive.workerCount(), 1, "live worker-live-1 was adopted; only retried Error Step spawned a new worker");
+    assert.equal(
+      hLive.store.get("adopt-live").notes.filter((n) => n.includes("Resumed live worker")).length,
+      1,
+      "concurrent onWorkerTurnAfter calls must not duplicate adoption notes",
+    );
+    assert.equal(
+      hLive.store.get("adopt-live").notes.filter((n) => n.includes("Automatically resumed after reload")).length,
+      1,
+    );
+    assert.equal(await readFile(join(intLiveDir, "live.txt"), "utf8"), "finished-live-turn\n");
+    // Unmerged non-adopted error branch kept its partial edits via keepLeftovers.
+    const leftoverSubject = gitExec(repoLive, "log", "-1", "orchestrator/adopt-live--2", "--format=%s");
+    assert.match(leftoverSubject, /chore\(orchestrator\): reload snapshot Error Step/);
+
+    // 4. Direct retry of a failed run (without reload snapshot) preserves uncommitted edits via priorBranches before retryTasks clears task.branch.
+    const repoFail = await initRepo({ "f.txt": "0\n" });
+    const hFail = makeHarness(repoFail, async (_slot, _seq, meta) => {
+      if ((meta?.prompt ?? "").includes("Your task (f1)") && hFail.workerCount() === 1) {
+        await writeFile(join(meta?.cwd ?? repoFail, "f.txt"), "partial-before-failure\n");
+        return { ok: false, text: "boom", error: "Temporary failure" };
+      }
+      await writeFile(join(meta?.cwd ?? repoFail, "f.txt"), "fixed-on-retry\n");
+      return { ok: true, text: "Done on retry" };
+    });
+    hFail.setLeadMetadata({
+      "orchestrator.team": {
+        ...((hFail.getLeadMetadata()["orchestrator.team"] as Record<string, unknown>) ?? {}),
+        locale: "en",
+        workflow: { pattern: "delegate", parallel: 1, autoStart: true, review: false },
+      },
+    });
+    const failedRun = await hFail.engine.proposePlan(
+      "lead-1",
+      {
+        goal: "Preserve leftovers on retry",
+        decisions: [],
+        tasks: [{ id: "f1", title: "Fail Step", files: ["f.txt"], instructions: "do f", verify: "true", dependsOn: [], acceptance: [] }],
+        acceptance: [],
+        outOfScope: [],
+      },
+      hFail.paseo,
+      true,
+    );
+    const failDeadline = Date.now() + 10_000;
+    while (hFail.store.get(failedRun.id).status !== "failed") {
+      if (Date.now() > failDeadline) throw new Error("Timed out waiting for failed run");
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    const firstBranch = hFail.store.get(failedRun.id).tasks[0].branch!;
+    await hFail.engine.retry(failedRun.id, hFail.paseo);
+    const retriedDeadline = Date.now() + 10_000;
+    while (hFail.store.get(failedRun.id).status !== "done" && hFail.store.get(failedRun.id).status !== "failed") {
+      if (Date.now() > retriedDeadline) throw new Error("Timed out waiting for retried failed run");
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    assert.equal(hFail.store.get(failedRun.id).status, "done");
+    const retryLeftover = gitExec(repoFail, "log", "-1", firstBranch, "--format=%s");
+    assert.match(retryLeftover, /chore\(orchestrator\): unfinished Fail Step/);
+
+    // 5. Failed save during repoOf preserves needsReconciliation = true and suppresses auto-resume.
+    // Scenario 2 archived wt1, so this one gets its own adoptable worktree: only the failed save may stop the resume.
+    const hSaveFail = makeHarness(repoIdle, async () => ({ ok: true, text: "unexpected" }));
+    const wt1bDir = join(wtRoot, "wt1b");
+    gitExec(repoIdle, "worktree", "add", "-b", "orchestrator/adopt-idle--1b", wt1bDir, "orchestrator/adopt-idle");
+    const t1bBase = gitExec(wt1bDir, "rev-parse", "HEAD");
+    await writeFile(join(wt1bDir, "t1.txt"), "save-fail-edit\n");
+    await writeFile(
+      join(gitDirIdle, "orchestrator", "runs", "adopt-idle.json"),
+      JSON.stringify({
+        ...idleRun,
+        tasks: [{ ...idleRun.tasks[0], branch: "orchestrator/adopt-idle--1b", baseSha: t1bBase }, idleRun.tasks[1]],
+      }),
+    );
+    hSaveFail.registerWorkspace("ws-int-idle", intDir);
+    hSaveFail.registerWorkspace("ws-wt1", wt1bDir);
+    hSaveFail.registerAgent("worker-t1-idle", {
+      wsId: "ws-wt1",
+      status: "idle",
+      entries: [{ item: { type: "assistant_message", text: "Finished t1 while offline" } }],
+    });
+    const origSave = hSaveFail.store.save.bind(hSaveFail.store);
+    hSaveFail.store.save = async () => {
+      throw new Error("Simulated disk full");
+    };
+    await hSaveFail.engine.repoOf(hSaveFail.paseo, "ws-1");
+    // An auto-resume would start in the background: give it the time to show before asserting it did not.
+    await new Promise((r) => setTimeout(r, 1_000));
+    assert.equal(hSaveFail.store.get("adopt-idle").needsReconciliation, true);
+    assert.equal(hSaveFail.store.get("adopt-idle").status, "interrupted");
+    assert.equal(hSaveFail.workerCount(), 0, "no worker starts while the reconciled run could not be saved");
+    hSaveFail.store.save = origSave;
   });
 });

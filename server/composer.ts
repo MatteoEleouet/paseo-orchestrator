@@ -399,6 +399,15 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
   );
 
   server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
+    const workerRunId = typeof agent.metadata?.[WORKER_KEY] === "string" ? agent.metadata[WORKER_KEY] : null;
+    if (workerRunId) {
+      if (workerRunId !== "advisor" && workerRunId !== "reviewer" && workerRunId !== "sidekick" && agent.workspaceId) {
+        void engine
+          .onWorkerTurnAfter(workerRunId, agent.workspaceId, paseo)
+          .catch((error: unknown) => console.error("Orchestrator: worker recovery after turn failed", errorMessage(error)));
+      }
+      return;
+    }
     const team = composerTeamOf(agent.metadata);
     if (outcome.kind !== "completed" || !team) return;
     // An executor hands no plan over: its turn may only be reviewed, beside the conversation.

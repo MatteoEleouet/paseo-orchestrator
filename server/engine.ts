@@ -46,6 +46,7 @@ import {
   agentConfig,
   finishTurn,
   firstUserMessage,
+  turnOutput,
   ADVISOR_KEY,
   COMPANION_REVIEWER_KEY,
   REVIEW_ROUNDS_KEY,
@@ -216,6 +217,17 @@ interface ActiveRun {
   wakeDispatch: (() => void) | null;
 }
 
+/** Live or freshly finished task worker state preserved across a plugin reload. */
+interface AdoptedTask {
+  mode: "running" | "finished";
+  workspace: WorkspaceHandle;
+  directory: string;
+  branch: string;
+  baseSha: string;
+  implementer: AgentHandle | null;
+  summary: string;
+}
+
 /** In-flight delegated sidekick turn, used for wave batching, `wait_delegates`, and `cancel_delegate`. */
 interface ActiveSidekickTask {
   id: string;
@@ -303,20 +315,28 @@ export class Engine {
     if (!workspace) throw new UserError((t) => t.workspaceNotFound());
     const directory = workspace.workspaceDirectory;
     const [root, gitDir] = await Promise.all([repoRoot(directory), commonDir(directory)]);
+    const autoResumeIds: string[] = [];
     let inflight = this.reconciliations.get(gitDir);
     if (!inflight) {
       inflight = (async () => {
         await this.store.load(gitDir);
         for (const run of this.store.takeInterrupted()) {
-          await this.reconcileInterrupted(run, paseo).catch((error: unknown) =>
-            console.error(`Orchestrator: reconciling interrupted run ${run.id} failed`, errorMessage(error)),
-          );
+          const reconciled = await this.reconcileInterrupted(run, paseo).catch((error: unknown) => {
+            console.error(`Orchestrator: reconciling interrupted run ${run.id} failed`, errorMessage(error));
+            return { autoResume: false, adoptedCount: 0 };
+          });
           let saved = false;
           try {
-            await this.save(run, paseo);
+            await this.store.save(run);
             saved = true;
           } catch (error: unknown) {
+            if (run.status === "interrupted") run.needsReconciliation = true;
             console.error(`Orchestrator: saving interrupted run ${run.id} failed`, errorMessage(error));
+          }
+          if (saved) void this.refreshTimelineCard(run, paseo);
+          if (saved && reconciled.autoResume && !this.disposing) {
+            autoResumeIds.push(run.id);
+            continue;
           }
           const recent = Date.now() - Date.parse(run.updatedAt) < RECENT_INTERRUPTED_MS;
           if (saved && recent && !this.disposing && run.origin === "composer" && run.plannerAgentId) {
@@ -331,18 +351,74 @@ export class Engine {
     } finally {
       if (this.reconciliations.get(gitDir) === inflight) this.reconciliations.delete(gitDir);
     }
+    for (const runId of autoResumeIds) {
+      if (this.disposing) break;
+      void this.retry(runId, paseo, undefined, true).catch(async (error: unknown) => {
+        console.error(`Orchestrator: auto-resuming run ${runId} failed`, errorMessage(error));
+        if (this.disposing || this.active.has(runId) || !this.store.has(runId)) return;
+        const failedRun = this.store.get(runId);
+        if (failedRun.status === "interrupted") {
+          failedRun.notes.push(textOf(failedRun).autoStartFailed(messageIn(failedRun.locale, error)));
+          await this.save(failedRun, paseo);
+        }
+      });
+    }
     return { root, gitDir };
+  }
+
+  /**
+   * Probes whether an interrupted task can be seamlessly adopted on its existing branch and worktree without
+   * spawning a fresh worktree: either its implementer is still running/initializing, or it finished cleanly
+   * while the plugin was offline and left real changes since `task.baseSha`.
+   */
+  private async probeAdoptableTask(run: Run, task: TaskState, paseo: PaseoApi): Promise<AdoptedTask | null> {
+    if (!run.integration || task.status === "done" || !task.workspaceId || !task.branch || !task.baseSha || !task.implementerAgentId) {
+      return null;
+    }
+    const workspace = paseo.workspaces.ref(task.workspaceId);
+    const ws = await workspace.refresh().catch(() => null);
+    const directory = ws?.workspaceDirectory;
+    if (!ws || ws.archivingAt || !directory || !existsSync(directory)) return null;
+    const branch = await currentBranch(directory).catch(() => null);
+    if (branch !== task.branch) return null;
+
+    const agent = paseo.agents.ref(task.implementerAgentId);
+    const current = await agent.refresh().then(() => agent.current(), () => null);
+    if (!current || current.archivedAt) return null;
+
+    if (current.status === "running" || current.status === "initializing") {
+      return { mode: "running", workspace, directory, branch, baseSha: task.baseSha, implementer: agent, summary: "" };
+    }
+    if (current.status === "idle" || current.status === "closed") {
+      const [baseTree, afterTree] = await Promise.all([
+        treeOf(directory, task.baseSha).catch(() => null),
+        workingTree(directory).catch(() => null),
+      ]);
+      if (!baseTree || !afterTree || baseTree === afterTree) return null;
+      const output = await turnOutput(agent, null).catch(() => ({ text: "", tools: [] }));
+      if (output.text.trim() === "") return null;
+      return {
+        mode: "finished",
+        workspace,
+        directory,
+        branch,
+        baseSha: task.baseSha,
+        implementer: current.status === "idle" ? agent : null,
+        summary: output.text.trim(),
+      };
+    }
+    return null;
   }
 
   /**
    * Reconciles a run that was interrupted by a plugin reload or daemon restart: promotes any task whose
    * branch already merged into the integration branch (preserving handoff records and archiving leftovers),
-   * saves uncommitted edits from still-stopped workers before retry, and marks the run shippable if every
-   * task was already merged (or resumable if post-merge checks still need to run).
+   * detects adoptable live/finished workers so the run can resume without discarding their work, saves
+   * uncommitted edits from stopped non-adoptable workers, and marks fully merged runs shippable.
    */
-  private async reconcileInterrupted(run: Run, paseo: PaseoApi): Promise<void> {
+  private async reconcileInterrupted(run: Run, paseo: PaseoApi): Promise<{ autoResume: boolean; adoptedCount: number }> {
     run.dispatchPaused = false;
-    const archivePromises: Promise<boolean>[] = [];
+    const archivePromises: Promise<unknown>[] = [];
     if (run.integration && existsSync(run.repoDir)) {
       for (const task of run.tasks) {
         if (task.status === "done" || !task.branch || !task.baseSha) continue;
@@ -351,9 +427,13 @@ export class Engine {
         );
         if (!merged) continue;
         const concreteFiles = await changedFiles(run.repoDir, task.baseSha, `refs/heads/${task.branch}`).catch(() => []);
+        const oldAgentIds = [...(task.implementerAgentId ? [task.implementerAgentId] : []), ...task.reviewerAgentIds];
         task.status = "done";
         task.error = null;
         task.waitingPermission = false;
+        task.replayedFiles = [];
+        task.implementerAgentId = null;
+        task.reviewerAgentIds = [];
         if (!task.handoff) {
           task.handoff = {
             files: (concreteFiles.length > 0 ? concreteFiles : task.files).slice(0, MAX_HANDOFF_FILES),
@@ -361,16 +441,23 @@ export class Engine {
           };
         }
         run.notes.push(textOf(run).noteReconciledMerged(task.title));
+        for (const id of oldAgentIds) archivePromises.push(archiveAgent(paseo.agents.ref(id)).catch(() => undefined));
         archivePromises.push(this.archiveTaskWorkspace(run, task, paseo));
       }
     }
 
+    let adoptedCount = 0;
     for (const task of run.tasks) {
-      if (task.status === "done" || !task.implementerAgentId || task.workspaceId === null) continue;
+      if (task.status === "done") continue;
+      if (await this.probeAdoptableTask(run, task, paseo)) {
+        adoptedCount += 1;
+        continue;
+      }
+      if (!task.implementerAgentId || task.workspaceId === null || !task.branch) continue;
       const agent = paseo.agents.ref(task.implementerAgentId);
       const current = await agent.refresh().then(() => agent.current(), () => null);
       if (!current || current.archivedAt) continue;
-      if (current.status !== "running" && current.status !== "initializing" && task.branch) {
+      if (current.status !== "running" && current.status !== "initializing") {
         const ws = await paseo.workspaces.ref(task.workspaceId).refresh().catch(() => null);
         const dir = ws?.workspaceDirectory;
         if (ws && !ws.archivingAt && dir && existsSync(dir)) {
@@ -395,9 +482,19 @@ export class Engine {
         if (needsFinal && !run.finalReview) run.finalReview = { status: "failed", findings: [] };
         run.notes.push(textOf(run).noteInterruptedResumable(doneCount, run.tasks.length));
       }
-    } else if (doneCount > 0) {
+    } else if (doneCount > 0 && adoptedCount === 0) {
       run.notes.push(textOf(run).noteInterruptedResumable(doneCount, run.tasks.length));
     }
+
+    if (!this.disposing) run.needsReconciliation = false;
+    const autoResume =
+      !this.disposing &&
+      run.status === "interrupted" &&
+      run.integration !== null &&
+      run.plan !== null &&
+      adoptedCount > 0 &&
+      canRetry(toRunCard(run));
+    return { autoResume, adoptedCount };
   }
 
   /** The team a new run in this workspace would get. */
@@ -429,6 +526,7 @@ export class Engine {
       notes: repoConfigPath ? [SERVER_TEXT[input.locale].noteRepoTeam(repoConfigPath)] : [],
     });
     await this.persist(run);
+    if (this.disposing) return run.id;
     this.launch(run, paseo, () => this.plan(run, paseo, settings));
     return run.id;
   }
@@ -446,6 +544,10 @@ export class Engine {
     } catch (error) {
       run.status = "plan_ready";
       throw error;
+    }
+    if (this.disposing) {
+      run.status = "plan_ready";
+      return;
     }
     this.launch(run, paseo, async () => {
       await this.save(run, paseo);
@@ -1901,47 +2003,111 @@ export class Engine {
    * integration branch on a new branch, told why their last attempt failed. A composer run takes the team
    * its planner's composer holds now, so a model that failed can be swapped first.
    */
-  async retry(runId: string, paseo: PaseoApi, workspaceId?: string): Promise<void> {
+  async retry(runId: string, paseo: PaseoApi, workspaceId?: string, autoResumed = false): Promise<void> {
     const run = await this.runOf(runId, paseo, workspaceId);
-    await this.serial.run(run.id, () => this.startRetry(run, paseo));
+    await this.serial.run(run.id, () => this.startRetry(run, paseo, autoResumed));
   }
 
-  private async startRetry(run: Run, paseo: PaseoApi): Promise<void> {
+  /** Wakes and auto-resumes an interrupted run when a preserved worker finishes its turn after reload. */
+  async onWorkerTurnAfter(runId: string, workspaceId: string, paseo: PaseoApi): Promise<void> {
+    if (this.disposing || this.active.has(runId)) return;
+    await this.repoOf(paseo, workspaceId).catch(() => undefined);
+    if (this.disposing || this.active.has(runId) || !this.store.has(runId)) return;
+    const run = this.store.get(runId);
+    if (run.status !== "interrupted" || !canRetry(toRunCard(run))) return;
+    const adoptable = (await Promise.all(run.tasks.map((task) => this.probeAdoptableTask(run, task, paseo)))).some(Boolean);
+    if (this.disposing || this.active.has(runId) || run.status !== "interrupted" || !adoptable) return;
+    await this.retry(run.id, paseo, undefined, true).catch(() => undefined);
+  }
+
+  private async startRetry(run: Run, paseo: PaseoApi, autoResumed = false): Promise<void> {
+    if (this.disposing) return;
     if (this.active.has(run.id)) throw new UserError((t) => t.runStillActive());
+    if (autoResumed && run.status !== "interrupted") return;
     if (!canRetry(toRunCard(run))) throw new UserError((t) => t.nothingToRetry());
     const previous = run.status;
     // Flipped before any await, so a second tap cannot start the run twice.
     run.status = "running";
+    const adopted = new Map<string, AdoptedTask>();
     try {
       await requireIdentity(run.repoDir);
       // A planner that left orchestration since keeps its run on the team it ran with.
       const planner = run.origin === "composer" ? await plannerSnapshot(paseo, requirePlanner(run)).catch(() => null) : null;
       if (planner) await this.prepareComposerTeam(run, paseo, planner);
+      for (const task of run.tasks) {
+        if (task.status === "done") continue;
+        const entry = await this.probeAdoptableTask(run, task, paseo);
+        if (entry) adopted.set(task.id, entry);
+      }
     } catch (error) {
       run.status = previous;
       throw error;
     }
+    if (this.disposing) {
+      run.status = previous;
+      return;
+    }
     run.error = null;
     run.cleanedAt = null;
     run.dispatchPaused = false;
+    run.needsReconciliation = false;
     // A final review or post-merge verification that did not pass runs again; the tasks it judged stay merged.
     if (run.finalReview && run.finalReview.status !== "passed" && run.finalReview.status !== "fixed") run.finalReview = null;
     if (run.integrationVerify && run.integrationVerify.status !== "passed" && run.integrationVerify.status !== "fixed") {
       run.integrationVerify = null;
     }
-    const orphanAgentIds = run.tasks
-      .filter((t) => t.status !== "done")
-      .flatMap((t) => [...(t.implementerAgentId ? [t.implementerAgentId] : []), ...t.reviewerAgentIds]);
-    const retried = retryTasks(run.tasks);
+    const freshCandidates = run.tasks.filter((t) => t.status !== "done" && !adopted.has(t.id));
+    const orphanAgentIds = [
+      ...freshCandidates.flatMap((t) => [...(t.implementerAgentId ? [t.implementerAgentId] : []), ...t.reviewerAgentIds]),
+      ...run.tasks
+        .filter((t) => t.status !== "done" && adopted.has(t.id))
+        .flatMap((t) => [
+          ...(adopted.get(t.id)?.implementer === null && t.implementerAgentId ? [t.implementerAgentId] : []),
+          ...t.reviewerAgentIds,
+        ]),
+    ];
+    // Capture prior branch names before `retryTasks` clears `task.branch = null` so `keepLeftovers` can commit edits.
+    const priorBranches = new Map<string, string>(
+      freshCandidates.flatMap((t) => (t.branch ? [[t.id, t.branch] as const] : [])),
+    );
+    const retried = retryTasks(freshCandidates);
+    for (const task of run.tasks) {
+      const entry = adopted.get(task.id);
+      if (!entry) continue;
+      task.status = "pending";
+      task.round = 0;
+      task.waitingPermission = false;
+      task.reviewerAgentIds = [];
+      task.verdict = null;
+      task.error = null;
+      task.implementerAgentId = entry.implementer?.id ?? null;
+      run.notes.push(
+        entry.mode === "running"
+          ? textOf(run).noteTaskAdoptedRunning(task.title)
+          : textOf(run).noteTaskAdoptedFinished(task.title),
+      );
+    }
+    if (autoResumed && adopted.size > 0) run.notes.push(textOf(run).noteAutoResumed(adopted.size));
     this.launch(run, paseo, async () => {
+      if (this.disposing) {
+        stopUnfinishedTasks(run);
+        run.status = "interrupted";
+        run.needsReconciliation = true;
+        await this.save(run, paseo);
+        return;
+      }
+      const active = this.activeOf(run);
+      for (const entry of adopted.values()) {
+        if (entry.implementer) active.workers.add(entry.implementer);
+      }
       await this.save(run, paseo);
       await Promise.all(orphanAgentIds.map((id) => archiveAgent(paseo.agents.ref(id)).catch(() => undefined)));
-      await Promise.all(retried.map((task) => this.archiveTaskWorkspace(run, task, paseo)));
+      await Promise.all(retried.map((task) => this.archiveTaskWorkspace(run, task, paseo, priorBranches.get(task.id))));
       if (run.integration && existsSync(run.integration.directory)) {
         await discardUncommitted(run.integration.directory).catch(() => undefined);
       }
       const { settings } = await effectiveSettings(await this.readSettings(), run.repoDir);
-      await this.execute(run, paseo, limitsOf(settings, run.workflow));
+      await this.execute(run, paseo, limitsOf(settings, run.workflow), adopted);
     });
   }
 
@@ -2232,14 +2398,15 @@ export class Engine {
     void work()
       .catch(async (error: unknown) => {
         run.status = this.disposing ? "interrupted" : signal.aborted ? "cancelled" : "failed";
+        if (this.disposing) run.needsReconciliation = true;
         run.error = this.disposing ? textOf(run).pluginStopped() : signal.aborted ? null : messageIn(run.locale, error);
         run.dispatchPaused = false;
         stopUnfinishedTasks(run);
         await this.save(run, paseo);
       })
       .finally(async () => {
-        // The critic works in the planner's workspace, which no task cleanup archives.
-        if (entry.critic) await archiveAgent(entry.critic);
+        // The critic works in the planner's workspace, which no task cleanup archives; skip during reload so live workers survive.
+        if (entry.critic && !this.disposing) await archiveAgent(entry.critic);
         if (this.active.get(run.id) !== entry) return;
         this.active.delete(run.id);
         if (!this.disposing && (run.status === "done" || run.status === "failed")) {
@@ -2276,7 +2443,7 @@ export class Engine {
     await this.execute(run, paseo, limitsOf(settings, run.workflow));
   }
 
-  private async execute(run: Run, paseo: PaseoApi, asked: Limits): Promise<void> {
+  private async execute(run: Run, paseo: PaseoApi, asked: Limits, adopted?: Map<string, AdoptedTask>): Promise<void> {
     // The plan's and the whole change's reviews need a read-only model: without one, said at the start, not the end.
     let limits = asked;
     if ((limits.planReview || limits.finalReview) && run.planReview === null && run.finalReview === null) {
@@ -2310,13 +2477,19 @@ export class Engine {
         }
       }
       const budgetPaused = this.noteRunBudgetExceeded(run, limits, budgetState);
-      for (const task of signal.aborted || budgetPaused || run.dispatchPaused ? [] : readyTasks(run.tasks)) {
+      const ready = signal.aborted || budgetPaused || run.dispatchPaused ? [] : readyTasks(run.tasks);
+      if (adopted && ready.length > 1) {
+        ready.sort((a, b) => Number(adopted.has(b.id)) - Number(adopted.has(a.id)));
+      }
+      for (const task of ready) {
         if (running.size >= limits.parallel) break;
         task.status = "implementing";
         const index = run.tasks.indexOf(task);
+        const adoptedTask = adopted?.get(task.id);
+        adopted?.delete(task.id);
         running.set(
           task.id,
-          this.runTask(run, task, index, paseo, limits, budgetState)
+          this.runTask(run, task, index, paseo, limits, budgetState, adoptedTask)
             .catch(async (error: unknown) => {
               task.status = signal.aborted ? "cancelled" : "failed";
               task.error = signal.aborted ? null : messageIn(run.locale, error);
@@ -2347,16 +2520,20 @@ export class Engine {
     run.dispatchPaused = false;
 
     if (signal.aborted && this.disposing) {
-      // Stopped with the plugin: everything stays as it is, to retry once it is back.
+      // Stopped with the plugin: everything stays as it is (live workers untouched), to reconcile/adopt on startup.
       stopUnfinishedTasks(run);
       run.status = "interrupted";
+      run.needsReconciliation = true;
       run.error = textOf(run).pluginStopped();
     } else if (signal.aborted) {
       for (const task of run.tasks) if (task.status === "pending") task.status = "cancelled";
       run.status = "cancelled";
-      await Promise.all(
-        run.tasks.filter((task) => task.status === "cancelled").map((task) => this.archiveTaskWorkspace(run, task, paseo)),
-      );
+      const remainingAdopted = [...(adopted?.values() ?? [])].flatMap((e) => (e.implementer ? [e.implementer] : []));
+      adopted?.clear();
+      await Promise.all([
+        ...remainingAdopted.map((agent) => archiveAgent(agent)),
+        ...run.tasks.filter((task) => task.status === "cancelled").map((task) => this.archiveTaskWorkspace(run, task, paseo)),
+      ]);
     } else {
       const budgetExceeded = this.noteRunBudgetExceeded(run, limits, budgetState) || budgetState.exceeded;
       if (budgetExceeded) {
@@ -2365,6 +2542,9 @@ export class Engine {
             task.status = "cancelled";
           }
         }
+        const remainingAdopted = [...(adopted?.values() ?? [])].flatMap((e) => (e.implementer ? [e.implementer] : []));
+        adopted?.clear();
+        await Promise.all(remainingAdopted.map((agent) => archiveAgent(agent)));
       }
       const unfinished = run.tasks.filter((task) => task.status !== "done").length;
       let integrationOk = true;
@@ -2455,7 +2635,7 @@ export class Engine {
       run.planReview = { status: "failed", findings: run.planReview?.findings ?? [] };
       // The final review starts a reviewer of its own; this critic stops, whether its turn or the correction failed.
       const active = this.active.get(run.id);
-      if (active?.critic) await archiveAgent(active.critic);
+      if (active?.critic && !this.disposing) await archiveAgent(active.critic);
       if (active) active.critic = null;
       this.checkpoint(run);
       run.notes.push(textOf(run).notePlanReviewFailed(messageIn(run.locale, error)));
@@ -2463,7 +2643,7 @@ export class Engine {
       if (!limits.finalReview) {
         const active = this.active.get(run.id);
         if (active?.critic) {
-          await archiveAgent(active.critic);
+          if (!this.disposing) await archiveAgent(active.critic);
           this.active.get(run.id)?.workers.delete(active.critic);
           active.critic = null;
         }
@@ -2745,33 +2925,53 @@ export class Engine {
     paseo: PaseoApi,
     limits: Limits,
     budgetState: BudgetState,
+    adopted?: AdoptedTask,
   ): Promise<void> {
     const plan = requirePlan(run);
     const planTask = plan.tasks[index];
     const integration = run.integration;
     if (!integration) throw new UserError((t) => t.integrationMissing());
-    // A retry works on a new branch: the failed attempt's branch stays as it was, for reading.
-    const part = `${index + 1}${task.attempt > 1 ? `-${task.attempt}` : ""}`;
-    const workspace = await paseo.workspaces.create({
-      source: {
-        kind: "worktree",
-        cwd: run.repoDir,
-        action: "branch-off",
-        refName: integration.branch,
-        branchName: `${integration.branch}--${part}`,
-        worktreeSlug: worktreeSlugOf(run, part),
-      },
-      title: textOf(run).taskTitle(shorten(task.title, 50)),
-      background: limits.backgroundWorkers,
-    });
-    task.workspaceId = workspace.id;
-    await this.save(run, paseo);
-    this.checkpoint(run);
-    const directory = await directoryOf(workspace);
-    // Paseo may rename a branch whose name is taken: the merge must take the branch the task works on.
-    const branch = await currentBranch(directory);
-    task.branch = branch;
-    await this.save(run, paseo);
+    let workspace: WorkspaceHandle;
+    let directory: string;
+    let branch: string;
+    let base: string;
+    if (adopted) {
+      workspace = adopted.workspace;
+      directory = adopted.directory;
+      branch = adopted.branch;
+      base = adopted.baseSha;
+      task.workspaceId = workspace.id;
+      task.branch = branch;
+      task.baseSha = base;
+    } else {
+      // A retry works on a new branch: the failed attempt's branch stays as it was, for reading.
+      const part = `${index + 1}${task.attempt > 1 ? `-${task.attempt}` : ""}`;
+      workspace = await paseo.workspaces.create({
+        source: {
+          kind: "worktree",
+          cwd: run.repoDir,
+          action: "branch-off",
+          refName: integration.branch,
+          branchName: `${integration.branch}--${part}`,
+          worktreeSlug: worktreeSlugOf(run, part),
+        },
+        title: textOf(run).taskTitle(shorten(task.title, 50)),
+        background: limits.backgroundWorkers,
+      });
+      task.workspaceId = workspace.id;
+      await this.save(run, paseo);
+      this.checkpoint(run);
+      directory = await directoryOf(workspace);
+      // Paseo may rename a branch whose name is taken: the merge must take the branch the task works on.
+      branch = await currentBranch(directory);
+      task.branch = branch;
+      await this.save(run, paseo);
+      // Everything after this commit is the task's work, commits the implementer makes on its own included.
+      // Read before the implementer starts, which its creation does.
+      base = await headOf(directory);
+      task.baseSha = base;
+      await this.save(run, paseo);
+    }
 
     const turn = {
       access: ROLE_ACCESS.implementer,
@@ -2781,12 +2981,7 @@ export class Engine {
         await this.save(run, paseo);
       },
     };
-    // Everything after this commit is the task's work, commits the implementer makes on its own included.
-    // Read before the implementer starts, which its creation does.
-    let base = await headOf(directory);
-    task.baseSha = base;
-    await this.save(run, paseo);
-    let replayed: string[] = [];
+    let replayed: string[] = adopted ? [...task.replayedFiles] : [];
     let currentImplementerProfile = run.roles.implementer;
     const primaryImplKey = modelRef(currentImplementerProfile.provider, currentImplementerProfile.model);
     const triedImplementers = new Set<string>([primaryImplKey]);
@@ -2841,7 +3036,12 @@ export class Engine {
       handoffs,
       [...run.steering],
     );
-    let implementer = await startImplementer(initialPrompt, textOf(run).implementationTitle(task.id));
+    let implementer: AgentHandle | null = adopted
+      ? adopted.implementer
+      : await startImplementer(initialPrompt, textOf(run).implementationTitle(task.id));
+    if (implementer && adopted) {
+      this.activeOf(run).workers.add(implementer);
+    }
     let initialReviewerProfile = run.roles.reviewer;
     const primaryRevKey = modelRef(initialReviewerProfile.provider, initialReviewerProfile.model);
     const triedReviewers = new Set<string>([primaryRevKey]);
@@ -2881,20 +3081,32 @@ export class Engine {
       checkTaskBudget();
       checkRunBudget();
     };
-    const runImplementerTurn = async (startTurn: TurnStart, fallbackPrompt: string, step: Message): Promise<string> => {
+    const runImplementerTurn = async (
+      startTurn: TurnStart,
+      fallbackPrompt: string,
+      step: Message,
+      quotaNeeded = true,
+    ): Promise<string> => {
       for (;;) {
         let outcome: TurnOutcome;
         try {
+          if (!implementer) {
+            const next = quotaNeeded
+              ? quotaContinuationPrompt(fallbackPrompt)
+              : `A previous worker stopped after leaving partial work in this worktree. Continue from the files as they are:\n\n${fallbackPrompt}`;
+            implementer = await startImplementer(next, textOf(run).implementationTitle(task.id));
+            startTurn = (ms) => implementer!.waitForFinish(ms);
+          }
           outcome = await this.runWorkerTurn(run, implementer, "implementer", startTurn, turn, currentImplementerProfile.provider, task);
         } catch (error) {
           const msg = messageIn("en", error);
           if (!isQuotaOrRateLimitError(msg)) throw error;
-          await archiveAgent(implementer);
+          if (implementer && !this.disposing) await archiveAgent(implementer);
           outcome = { ok: false, rawError: msg, error: () => messageIn(run.locale, error) };
         }
         if (outcome.ok) return outcome.text;
         const raw = outcome.rawError ?? outcome.error(SERVER_TEXT.en);
-        this.activeOf(run).workers.delete(implementer);
+        if (implementer) this.activeOf(run).workers.delete(implementer);
         if (!isQuotaOrRateLimitError(raw)) {
           throw new UserError((t) => t.stepFailed(step(t), outcome.error(t)));
         }
@@ -2917,13 +3129,31 @@ export class Engine {
         run.notes.push(textOf(run).noteFallback(textOf(run).role.implementer, fromLabel, fallback.label));
         const nextPrompt = quotaContinuationPrompt(fallbackPrompt);
         implementer = await startImplementer(nextPrompt, textOf(run).implementationTitle(task.id));
-        startTurn = (ms) => implementer.waitForFinish(ms);
+        startTurn = (ms) => implementer!.waitForFinish(ms);
       }
+    };
+
+    const runFollowUpTurn = (followUp: string, fallbackPrompt: string, step: Message) => {
+      this.checkpoint(run);
+      return runImplementerTurn(
+        (ms) => (implementer ? implementer.run(followUp, { timeoutMs: ms }) : Promise.reject(new Error("missing"))),
+        fallbackPrompt,
+        step,
+        false,
+      );
     };
 
     try {
       // What the implementer last said: when it changed nothing, the task fails with its reason.
-      let said = await runImplementerTurn((ms) => implementer.waitForFinish(ms), initialPrompt, (t) => t.implementation());
+      let said: string;
+      if (adopted?.mode === "finished") {
+        said = adopted.summary;
+        if (adopted.implementer && task.tokens === 0) {
+          this.recordUsage(run, "implementer", adopted.implementer, currentImplementerProfile.provider, task);
+        }
+      } else {
+        said = await runImplementerTurn((ms) => implementer!.waitForFinish(ms), initialPrompt, (t) => t.implementation());
+      }
       checkTaskBudget();
 
       // Once per attempt, a task its implementer could not get through review goes to the planner's model.
@@ -3023,8 +3253,11 @@ export class Engine {
             escalated = true;
             loopTracker.reset();
             const takeover = await this.escalationProfile(run, paseo);
-            await archiveAgent(implementer);
-            this.activeOf(run).workers.delete(implementer);
+            this.checkpoint(run);
+            if (implementer && !this.disposing) {
+              await archiveAgent(implementer);
+              this.activeOf(run).workers.delete(implementer);
+            }
             implementer = await this.createWorker(
               run,
               workspace,
@@ -3100,8 +3333,8 @@ export class Engine {
             : failedVerify
               ? verifyFixPrompt(failedVerify, [...run.steering])
               : fixPrompt(verdict!, [...run.steering]);
-          said = await runImplementerTurn(
-            (ms) => implementer.run(fix, { timeoutMs: ms }),
+          said = await runFollowUpTurn(
+            fix,
             implementerPrompt(
               plan,
               planTask,
@@ -3149,6 +3382,8 @@ export class Engine {
         task.round = 0;
         loopTracker.reset();
         replayed = replay.redo ? [] : replay.conflicts;
+        task.replayedFiles = replayed;
+        await this.save(run, paseo);
         const prompt = replay.redo
           ? redoPrompt(integration.branch, replay.files)
           : replay.conflicts.length > 0
@@ -3156,8 +3391,8 @@ export class Engine {
             : null;
         changed(
           prompt
-            ? await runImplementerTurn(
-                (ms) => implementer.run(prompt, { timeoutMs: ms }),
+            ? await runFollowUpTurn(
+                prompt,
                 `${implementerPrompt(plan, planTask, null, run.workflow?.instructions.implementer, handoffs, [...run.steering])}\n\n${prompt}`,
                 (t) => t.conflictResolution(),
               )
@@ -3170,14 +3405,17 @@ export class Engine {
         summary: buildHandoffSummary(said, task.verdict),
       };
       task.status = "done";
+      task.replayedFiles = [];
       await this.save(run, paseo);
       // Archiving takes a few seconds; the next task should not wait for it to get this slot.
       void this.archiveTaskWorkspace(run, task, paseo);
     } finally {
-      await archiveAgent(implementer);
-      this.active.get(run.id)?.workers.delete(implementer);
+      if (implementer) {
+        if (!this.disposing) await archiveAgent(implementer);
+        this.active.get(run.id)?.workers.delete(implementer);
+      }
       if (thread.reviewer) {
-        await archiveAgent(thread.reviewer.agent);
+        if (!this.disposing) await archiveAgent(thread.reviewer.agent);
         this.active.get(run.id)?.workers.delete(thread.reviewer.agent);
         thread.reviewer = null;
       }
@@ -3413,7 +3651,7 @@ export class Engine {
       ...options,
     });
     const active = this.activeOf(run);
-    // A cancel that landed while the agent was being created could not archive it.
+    // Unrecorded agents cannot be adopted on reload, so always clean up if creation raced with stop/dispose.
     if (active.controller.signal.aborted) {
       await archiveAgent(agent);
       throw new UserError((t) => t.runCancelled());
@@ -3434,8 +3672,8 @@ export class Engine {
   ): Promise<TurnOutcome> {
     const outcome = await finishTurn(agent, start, { ...options, signal: this.signalOf(run) });
     this.recordUsage(run, role, agent, provider, task);
-    // The planner is never archived by a failed turn: it is the user's conversation, or the run's own planner.
-    if (!outcome.ok && agent !== this.active.get(run.id)?.planner && agent.id !== run.plannerAgentId) {
+    // The planner is never archived by a failed turn or a plugin reload.
+    if (!outcome.ok && !this.disposing && agent !== this.active.get(run.id)?.planner && agent.id !== run.plannerAgentId) {
       await archiveAgent(agent);
     }
     return outcome;
@@ -3504,14 +3742,20 @@ export class Engine {
   }
 
   /** Archives a task's worktree workspace (its branch stays) and forgets it once Paseo confirms. */
-  private async archiveTaskWorkspace(run: Run, task: TaskState, paseo: PaseoApi): Promise<boolean> {
+  private async archiveTaskWorkspace(
+    run: Run,
+    task: TaskState,
+    paseo: PaseoApi,
+    branchOverride?: string | null,
+  ): Promise<boolean> {
     if (task.workspaceId === null) return false;
+    const branch = branchOverride ?? task.branch;
     // An attempt that did not merge keeps its work on its own branch, to read or to start again from.
     if (task.status !== "done") {
       const workspace = await paseo.workspaces.ref(task.workspaceId).refresh().catch(() => null);
       const directory = workspace?.workspaceDirectory;
-      if (directory && existsSync(directory) && task.branch) {
-        await keepLeftovers(directory, task.branch, `chore(orchestrator): unfinished ${task.title}`).catch((error: unknown) =>
+      if (directory && existsSync(directory) && branch) {
+        await keepLeftovers(directory, branch, `chore(orchestrator): unfinished ${task.title}`).catch((error: unknown) =>
           console.error(`Orchestrator: keeping the work of ${task.id} failed`, errorMessage(error)),
         );
       }
@@ -3530,6 +3774,10 @@ export class Engine {
    */
   private async save(run: Run, paseo: PaseoApi): Promise<void> {
     await this.persist(run);
+    await this.refreshTimelineCard(run, paseo);
+  }
+
+  private async refreshTimelineCard(run: Run, paseo: PaseoApi): Promise<void> {
     if (!run.plannerAgentId || run.status === "planning") return;
     await paseo.agents
       .ref(run.plannerAgentId)
@@ -3638,6 +3886,7 @@ async function newRun(
     integrationVerify: null,
     usage: {},
     dispatchPaused: false,
+    needsReconciliation: false,
     steering: [],
     createdAt: now,
     updatedAt: now,
@@ -3764,6 +4013,7 @@ function initialTask(task: PlanTask): TaskState {
     tokens: 0,
     handoff: null,
     baseSha: null,
+    replayedFiles: [],
   };
 }
 
