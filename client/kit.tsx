@@ -31,6 +31,7 @@ export function Chip({ theme, label, value }: { theme: PluginTheme; label: strin
 /** One choice among a few, such as a provider filter or a mode; the danger tone flags a risky one. */
 export function ChoiceChip({
   label,
+  accessibilityLabel,
   selected,
   theme,
   onPress,
@@ -38,6 +39,7 @@ export function ChoiceChip({
   disabled = false,
 }: {
   label: string;
+  accessibilityLabel?: string;
   selected: boolean;
   theme: PluginTheme;
   onPress(): void;
@@ -48,6 +50,7 @@ export function ChoiceChip({
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? label}
       accessibilityState={{ selected, disabled }}
       disabled={disabled}
       onPress={onPress}

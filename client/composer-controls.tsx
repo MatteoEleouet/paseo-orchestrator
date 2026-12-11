@@ -42,6 +42,7 @@ import {
   REPO_CONFIG_PATH,
   sameLabel,
   resolveProfile,
+  SCOPE_ENFORCEMENTS,
   SWITCH_KEY,
   PATTERN_KEY,
   MENU_ACCESS,
@@ -53,9 +54,11 @@ import {
   type Role,
   type RoleChoice,
   type RoleInstructions,
+  type ScopeEnforcement,
   type Workflow,
   type WorkflowPreset,
 } from "../shared/settings";
+import { compactCount } from "../shared/usage";
 import {
   hostQueries,
   useModelCatalog,
@@ -470,6 +473,11 @@ function ComposerWorkflowEditor({
       setSwitchingPattern(false);
     }
   };
+  const scopeChipLabel = (mode: ScopeEnforcement) =>
+    t(mode === "off" ? "workflow.scopeOff" : mode === "warn" ? "workflow.scopeWarn" : "workflow.scopeBlock");
+  const tokenPresets = (presets: readonly number[], current: number) =>
+    [...new Set([...presets, current])].sort((a, b) => a - b);
+  const tokenChipLabel = (count: number) => (count === 0 ? t("settings.unlimited") : compactCount(count));
   const presetName = (preset: WorkflowPreset) => builtInWorkflowText(t, preset.id)?.name ?? preset.label;
   const pick = (preset: WorkflowPreset) => {
     const target = patternOfPreset(preset);
@@ -577,8 +585,50 @@ function ComposerWorkflowEditor({
           <OptionRow {...option("runVerifyCommand")} label={t("workflow.runVerifyCommand")} hint={t("workflow.runVerifyCommandHint")}>
             <OptionSwitch theme={theme} value={workflow.runVerifyCommand} onChange={(value) => set("runVerifyCommand", value)} />
           </OptionRow>
+          <OptionRow {...option("scopeEnforcement")} label={t("workflow.scopeEnforcement")} hint={t("workflow.scopeEnforcementHint")}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+              {SCOPE_ENFORCEMENTS.map((mode) => (
+                <ChoiceChip
+                  key={mode}
+                  theme={theme}
+                  label={scopeChipLabel(mode)}
+                  accessibilityLabel={`${t("workflow.scopeEnforcement")}: ${scopeChipLabel(mode)}`}
+                  selected={workflow.scopeEnforcement === mode}
+                  onPress={() => set("scopeEnforcement", mode)}
+                />
+              ))}
+            </View>
+          </OptionRow>
           <OptionRow {...option("backgroundWorkers")} label={t("workflow.backgroundWorkers")} hint={t("workflow.backgroundWorkersHint")}>
             <OptionSwitch theme={theme} value={workflow.backgroundWorkers} onChange={(value) => set("backgroundWorkers", value)} />
+          </OptionRow>
+          <OptionRow {...option("maxTaskTokens")} label={t("workflow.maxTaskTokens")} hint={t("workflow.maxTaskTokensHint")}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+              {tokenPresets([0, 100_000, 250_000, 500_000, 1_000_000], workflow.maxTaskTokens).map((limit) => (
+                <ChoiceChip
+                  key={limit}
+                  theme={theme}
+                  label={tokenChipLabel(limit)}
+                  accessibilityLabel={`${t("workflow.maxTaskTokens")}: ${tokenChipLabel(limit)}`}
+                  selected={workflow.maxTaskTokens === limit}
+                  onPress={() => set("maxTaskTokens", limit)}
+                />
+              ))}
+            </View>
+          </OptionRow>
+          <OptionRow {...option("maxRunTokens")} label={t("workflow.maxRunTokens")} hint={t("workflow.maxRunTokensHint")}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+              {tokenPresets([0, 500_000, 1_000_000, 2_000_000, 5_000_000], workflow.maxRunTokens).map((limit) => (
+                <ChoiceChip
+                  key={limit}
+                  theme={theme}
+                  label={tokenChipLabel(limit)}
+                  accessibilityLabel={`${t("workflow.maxRunTokens")}: ${tokenChipLabel(limit)}`}
+                  selected={workflow.maxRunTokens === limit}
+                  onPress={() => set("maxRunTokens", limit)}
+                />
+              ))}
+            </View>
           </OptionRow>
           {fallbacksField("implementer")}
           {instructionsField("implementer")}

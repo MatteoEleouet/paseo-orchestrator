@@ -1,6 +1,7 @@
 import { taskAcceptance, type Plan, type PlanTask } from "../shared/plan";
 import type { Run, TaskState } from "../shared/run";
 import type { Finding, Verdict } from "../shared/verdict";
+import type { ScopeCheckResult } from "./schedule";
 import { safeHeadSlice, type VerifyResult } from "./verify";
 
 type PreviousAttempt = NonNullable<TaskState["previousAttempt"]>;
@@ -229,7 +230,9 @@ export function reviewerPrompt(
   earlier: EarlierReview | null = null,
   instructions?: string,
   verifyEvidence?: VerifyEvidence | null,
+  scopeWarning?: ScopeCheckResult | null,
 ): string {
+  const scopeSection = scopeWarning ? `\n\n${scopeWarningSection(scopeWarning)}` : "";
   return `${REVIEWER_RULES}${userInstructions(instructions)}
 ${planCriteriaSection(plan)}
 Task (${task.id}): ${task.title}
@@ -238,7 +241,7 @@ Instructions given to the implementer:
 ${task.instructions}
 Planned verification: ${task.verify}
 ${bulletSection("Acceptance criteria of this task (each one must hold: one that does not is a blocking finding)", taskAcceptance(plan, task))}${earlier ? earlierReviewSection(earlier) : ""}
-${changesSection(stat, diff)}${verifyEvidence ? `\n\n${verifyEvidenceSection(verifyEvidence)}` : ""}
+${changesSection(stat, diff)}${scopeSection}${verifyEvidence ? `\n\n${verifyEvidenceSection(verifyEvidence)}` : ""}
 
 Answer with the json code block described above.`;
 }
@@ -273,6 +276,7 @@ export function reviewFollowUpPrompt(
   summary: string,
   { stat, diff, whole }: { stat: string; diff: string; whole: boolean },
   verifyEvidence?: VerifyEvidence | null,
+  scopeWarning?: ScopeCheckResult | null,
 ): string {
   const shown =
     diff === "" ? " No file changed since your last review." : whole ? " Here is the whole change again." : " Here are the changes since your last review.";
@@ -280,10 +284,11 @@ export function reviewFollowUpPrompt(
     reason === "fix"
       ? `The implementer worked on your findings.${shown}`
       : `Other tasks were merged into the integration branch meanwhile, and this task was replayed on top of it.${shown}`;
+  const scopeSection = scopeWarning ? `\n${scopeWarningSection(scopeWarning)}\n` : "";
   return `${what}
 ${implementerSaid(summary)}
 Check first that each of your blocking findings is resolved, then that each acceptance criterion of the task still holds. Raise a new blocking finding only for a real bug or a criterion that does not hold, not for a detail you could have raised before. Do not modify anything: any change is discarded.
-${diff === "" ? "" : `\n${changesSection(stat, diff)}\n`}${verifyEvidence ? `${verifyEvidenceSection(verifyEvidence)}\n` : ""}
+${diff === "" ? "" : `\n${changesSection(stat, diff)}\n`}${scopeSection}${verifyEvidence ? `${verifyEvidenceSection(verifyEvidence)}\n` : ""}
 Answer only with a json code block of the same shape as before.`;
 }
 
@@ -415,18 +420,85 @@ export function plannerReviewPrompt(
   asked: Finding[],
   summary: string,
   verifyEvidence?: VerifyEvidence | null,
+  scopeWarning?: ScopeCheckResult | null,
 ): string {
+  const scopeSection = scopeWarning ? `\n\n${scopeWarningSection(scopeWarning)}` : "";
   return `Review task ${task.id} (${task.title}) of your plan, as its architect: the implementer reports it done. Judge whether the change does what you meant, meets each acceptance criterion of the task, stays within its files and has no bug. Only a blocking finding justifies CHANGES_REQUESTED; do not invent findings. Do not modify anything, do not propose a new plan and do not call ${PROPOSE_PLAN_TOOL}.
 ${bulletSection("Acceptance criteria of this task (each one must hold)", taskAcceptance(plan, task))}${bulletSection("Last time you asked for", asked.map(describeFinding))}${implementerSaid(summary)}
 
-${changesSection(stat, diff)}${verifyEvidence ? `\n\n${verifyEvidenceSection(verifyEvidence)}` : ""}
+${changesSection(stat, diff)}${scopeSection}${verifyEvidence ? `\n\n${verifyEvidenceSection(verifyEvidence)}` : ""}
 
 Answer only with a json code block of this shape:
 ${VERDICT_SHAPE}`;
 }
 
+function sanitizeInline(text: string): string {
+  return text.replace(/[\r\n\0]+/g, " ").trim();
+}
+
+/** Formats deterministic scope deviations for review warnings without treating paths as instructions. */
+export function scopeWarningSection(scope: ScopeCheckResult): string {
+  const lines = [
+    "Scope warning (detected deterministically from git diff; inspect whether these edits should block the task):",
+  ];
+  for (const entry of scope.outOfScope) {
+    lines.push(
+      `- Out-of-scope file ${inlineCode(sanitizeInline(entry.file))} matches plan outOfScope rule ${inlineCode(sanitizeInline(entry.rule))}.`,
+    );
+  }
+  for (const file of scope.undeclared) {
+    lines.push(`- Undeclared file ${inlineCode(sanitizeInline(file))} is outside this task's declared files.`);
+  }
+  return lines.join("\n");
+}
+
+/** Synthesizes a blocking verdict when deterministic scope enforcement rejects out-of-scope changes before review. */
+export function scopeViolationVerdict(scope: ScopeCheckResult, allowedFiles: readonly string[]): Verdict {
+  const cleanAllowed = allowedFiles.map(sanitizeInline).join(", ");
+  return {
+    verdict: "CHANGES_REQUESTED",
+    findings: [
+      ...scope.outOfScope.map((entry) => {
+        const cleanFile = sanitizeInline(entry.file);
+        const cleanRule = sanitizeInline(entry.rule);
+        return {
+          severity: "blocking" as const,
+          location: cleanFile,
+          problem: `Modified path matches plan outOfScope rule (${cleanRule}).`,
+          fix: `Revert all changes to ${inlineCode(cleanFile)} and keep edits strictly within: ${cleanAllowed}.`,
+        };
+      }),
+      ...scope.undeclared.map((file) => {
+        const cleanFile = sanitizeInline(file);
+        return {
+          severity: "blocking" as const,
+          location: cleanFile,
+          problem: `Modified file is outside the task's allowed files (${cleanAllowed}).`,
+          fix: `Revert or remove changes to ${inlineCode(cleanFile)} unless strictly confined to: ${cleanAllowed}.`,
+        };
+      }),
+    ],
+  };
+}
+
+/** Sent directly to the implementer when deterministic scope enforcement blocks out-of-scope edits. */
+export function scopeFixPrompt(scope: ScopeCheckResult, allowedFiles: readonly string[]): string {
+  const lines: string[] = [
+    ...scope.outOfScope.map(
+      (entry) => `- ${inlineCode(sanitizeInline(entry.file))} (matches outOfScope rule ${inlineCode(sanitizeInline(entry.rule))})`,
+    ),
+    ...scope.undeclared.map((file) => `- ${inlineCode(sanitizeInline(file))} (not in allowed task.files)`),
+  ];
+  return `Deterministic scope check rejected uncommitted/committed edits outside your task boundary:
+${lines.join("\n")}
+
+Allowed files for this task: ${allowedFiles.map((f) => inlineCode(sanitizeInline(f))).join(", ")}.
+Revert the out-of-scope edits back to the task's base state (inspecting both uncommitted changes and any commits on your branch) or delete newly created out-of-scope files while preserving your valid task changes, re-run verification, do not commit, then summarise in one line what you reverted.`;
+}
+
 /** Synthesizes a blocking verdict when deterministic `task.verify` fails before review. */
 export function verifyFailedVerdict(result: VerifyResult): Verdict {
+  const cleanCommand = sanitizeInline(result.command);
   const status = result.timedOut ? "timed out" : `exited with code ${result.exitCode ?? "unknown"}`;
   const raw = result.output.trim().replace(/[`\r\n]+/g, " ");
   const snippet = safeHeadSlice(raw, 400);
@@ -435,9 +507,9 @@ export function verifyFailedVerdict(result: VerifyResult): Verdict {
     findings: [
       {
         severity: "blocking",
-        location: result.command,
+        location: cleanCommand,
         problem: `Verification command ${status}${snippet ? `: ${snippet}` : ""}`,
-        fix: `Fix the failure so ${inlineCode(result.command)} exits 0 cleanly.`,
+        fix: `Fix the failure so ${inlineCode(cleanCommand)} exits 0 cleanly.`,
       },
     ],
   };

@@ -80,3 +80,14 @@ export function compactCount(count: number): string {
 export function cachedShare(usage: RoleUsage): number | null {
   return usage.promptTokens > 0 ? Math.round((100 * Math.min(usage.cachedTokens, usage.promptTokens)) / usage.promptTokens) : null;
 }
+
+/** Total billable tokens for one role (`promptTokens` already includes `cachedTokens`). */
+export function roleTotalTokens(usage: RoleUsage | undefined): number {
+  return usage ? usage.promptTokens + usage.outputTokens : 0;
+}
+
+/** Total tokens recorded across every role in a run. */
+export function runTotalTokens(usage: RunUsage | undefined): number {
+  if (!usage) return 0;
+  return roleTotalTokens(usage.planner) + roleTotalTokens(usage.implementer) + roleTotalTokens(usage.reviewer);
+}

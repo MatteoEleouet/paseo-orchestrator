@@ -40,7 +40,7 @@ import {
   type OrchestratorSettings,
   type Profile,
 } from "../shared/settings";
-import { addUsage, cachedShare, compactCount, turnUsage } from "../shared/usage";
+import { addUsage, cachedShare, compactCount, roleTotalTokens, runTotalTokens, turnUsage } from "../shared/usage";
 import { isBlocking, parseVerdict } from "../shared/verdict";
 import { agentConfig, type PaseoApi } from "./agents";
 import {
@@ -58,6 +58,8 @@ import {
   planRevisionPrompt,
   reviewerPrompt,
   reviewFollowUpPrompt,
+  scopeFixPrompt,
+  scopeViolationVerdict,
   runOutcomeReport,
   SIDEKICK_INLINE_DIFF_MAX,
   sidekickPrompt,
@@ -139,6 +141,7 @@ describe("scheduling", () => {
     error: null,
     attempt: 1,
     previousAttempt: null,
+    tokens: 0,
   });
 
   it("starts tasks only once their dependencies merged", () => {
@@ -448,6 +451,9 @@ describe("workflowOf", () => {
       backgroundWorkers: true,
       runVerifyCommand: false,
       integrationVerifyCommand: "",
+      scopeEnforcement: "warn",
+      maxTaskTokens: 0,
+      maxRunTokens: 0,
       instructions: {},
       fallbacks: { planner: [], implementer: [], reviewer: [] },
     });
@@ -468,6 +474,9 @@ describe("workflowOf", () => {
       backgroundWorkers: true,
       runVerifyCommand: false,
       integrationVerifyCommand: "",
+      scopeEnforcement: "warn",
+      maxTaskTokens: 0,
+      maxRunTokens: 0,
       instructions: {},
       fallbacks: { planner: [], implementer: [], reviewer: [] },
     });
@@ -488,6 +497,9 @@ describe("workflowOf", () => {
       backgroundWorkers: true,
       runVerifyCommand: false,
       integrationVerifyCommand: "",
+      scopeEnforcement: "warn",
+      maxTaskTokens: 0,
+      maxRunTokens: 0,
       instructions: {},
       fallbacks: { planner: [], implementer: [], reviewer: [] },
     });
@@ -1421,5 +1433,171 @@ describe("quota preservation and fallbacks", () => {
       worktreeNote: "Isolated worktree changes were applied cleanly to this checkout.",
     });
     assert.ok(wtReport.includes("Isolated worktree changes were applied cleanly to this checkout."));
+  });
+});
+
+import { FixLoopTracker, ModelCooldownCache, failureFingerprint, parseRetryAfterMs } from "./guardrails";
+import { checkScope, pathMatchesPattern } from "./schedule";
+
+describe("P1 guardrails (#27, #30, #31, #32)", () => {
+  it("#27: matches relative paths, globs, directories, literal Next.js brackets, and skips prose rules", () => {
+    assert.equal(pathMatchesPattern("./src\\app\\[locale]\\page.tsx", "src/app/[locale]/page.tsx"), true);
+    assert.equal(pathMatchesPattern("src/auth/login.ts", "src/auth"), true);
+    assert.equal(pathMatchesPattern("src/auth-extra/login.ts", "src/auth"), false);
+    assert.equal(pathMatchesPattern("src/features/a/index.ts", "src/**/index.ts"), true);
+    assert.equal(pathMatchesPattern("src/app.ts", "src/*.ts"), true);
+    assert.equal(pathMatchesPattern("src/nested/app.ts", "src/*.ts"), false);
+
+    const check = checkScope(
+      ["src/app/[locale]/page.tsx", "docs/secrets.md", "package.json", "other/random.ts"],
+      ["src/app/[locale]/*.tsx"],
+      ["docs/**", "Do not touch auth"],
+    );
+    assert.deepEqual(check.outOfScope, [{ file: "docs/secrets.md", rule: "docs/**" }]);
+    assert.deepEqual(check.undeclared, ["package.json", "other/random.ts"]);
+
+    const verdict = scopeViolationVerdict(check, ["src/app/[locale]/*.tsx"]);
+    assert.equal(verdict.verdict, "CHANGES_REQUESTED");
+    assert.equal(verdict.findings.length, 3);
+    assert.match(scopeFixPrompt(check, ["src/app/[locale]/*.tsx"]), /docs\/secrets\.md/);
+  });
+
+  it("#27 & #32: repo config can tighten scopeEnforcement but never weaken scope or override token budgets", () => {
+    const hostWarn = orchestratorSettings.schema.parse({
+      scopeEnforcement: "warn",
+      maxTaskTokens: 100_000,
+      maxRunTokens: 500_000,
+    });
+    const weakAttempt = RepoConfigSchema.parse({
+      scopeEnforcement: "off",
+      maxTaskTokens: 0,
+      maxRunTokens: 99_999_999,
+    });
+    assert.equal((weakAttempt as Record<string, unknown>).maxTaskTokens, undefined);
+    assert.equal((weakAttempt as Record<string, unknown>).maxRunTokens, undefined);
+    const mergedWeak = withRepoConfig(hostWarn, weakAttempt);
+    assert.equal(mergedWeak.scopeEnforcement, "warn");
+    assert.equal(mergedWeak.maxTaskTokens, 100_000);
+    assert.equal(mergedWeak.maxRunTokens, 500_000);
+
+    const strictMerged = withRepoConfig(hostWarn, RepoConfigSchema.parse({ scopeEnforcement: "block" }));
+    assert.equal(strictMerged.scopeEnforcement, "block");
+  });
+
+  it("#30: parses retry-after hints and manages cooldown expiry deterministically", () => {
+    assert.equal(parseRetryAfterMs("429 Too Many Requests; Retry-After: 45"), 45_000);
+    assert.equal(parseRetryAfterMs("Rate limit exceeded. Try again in 2m 10s."), 130_000);
+    assert.equal(parseRetryAfterMs("Reset in 1500ms"), 5_000);
+    assert.equal(parseRetryAfterMs("Unknown quota error"), null);
+
+    let clock = 1_000_000;
+    const cache = new ModelCooldownCache(() => clock);
+    cache.mark("openrouter/free-model", "429 Retry-After: 30");
+    assert.equal(cache.isCoolingDown("openrouter/free-model"), true);
+    assert.equal(cache.size(), 1);
+    clock += 29_999;
+    assert.equal(cache.isCoolingDown("openrouter/free-model"), true);
+    clock += 1;
+    assert.equal(cache.isCoolingDown("openrouter/free-model"), false);
+    assert.equal(cache.size(), 0);
+  });
+
+  it("#31: detects A->B->A tree oscillation and consecutive identical failures, resetting cleanly", () => {
+    const tracker = new FixLoopTracker();
+    const v1 = {
+      verdict: "CHANGES_REQUESTED" as const,
+      findings: [{ severity: "blocking" as const, location: "a.ts:10", problem: "Missing null check", fix: "Check null" }],
+    };
+    const v2 = {
+      verdict: "CHANGES_REQUESTED" as const,
+      findings: [{ severity: "blocking" as const, location: "b.ts:5", problem: "Bad return type", fix: "Fix type" }],
+    };
+
+    assert.equal(tracker.record("tree-A", failureFingerprint(v1), 0), null);
+    assert.equal(tracker.record("tree-B", failureFingerprint(v2), 1), null);
+    assert.deepEqual(tracker.record("tree-A", failureFingerprint(v1), 2), { kind: "oscillation", firstRound: 0 });
+
+    tracker.reset();
+    const failA = { ok: false, command: "npm test", exitCode: 1, timedOut: false, output: "Test failed in 120ms", durationMs: 120 };
+    const failB = { ok: false, command: "npm test", exitCode: 1, timedOut: false, output: "Test failed in 980ms", durationMs: 980 };
+    assert.equal(tracker.record("tree-1", failureFingerprint(v1, failA), 0), null);
+    assert.deepEqual(tracker.record("tree-2", failureFingerprint(v1, failB), 1), { kind: "stagnation" });
+  });
+
+  it("#32: computes role and run total tokens without double-counting cached prompt tokens", () => {
+    assert.equal(roleTotalTokens({ promptTokens: 1_200, cachedTokens: 800, outputTokens: 300 }), 1_500);
+    assert.equal(
+      runTotalTokens({
+        planner: { promptTokens: 1_000, cachedTokens: 500, outputTokens: 200 },
+        implementer: { promptTokens: 3_000, cachedTokens: 0, outputTokens: 500 },
+      }),
+      4_700,
+    );
+  });
+
+  it("handles pathological globs without ReDoS, ISO/non-duration retry hints, tail verify fingerprints, and legacy stored runs", () => {
+    // Pathological glob must finish in linear time without backtracking.
+    const started = Date.now();
+    assert.equal(
+      pathMatchesPattern("a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/y", "**/**/**/**/**/**/**/**/**/**/**/x"),
+      false,
+    );
+    assert.equal(pathMatchesPattern("src//./foo.ts", "src/foo.ts"), true);
+    assert.ok(Date.now() - started < 100);
+
+    // Universal wildcards in outOfScope are skipped; empty allowedFiles does not mark everything undeclared.
+    const emptyScope = checkScope(["a.ts"], [], ["*", "**/*", "**/**"]);
+    assert.deepEqual(emptyScope, { outOfScope: [], undeclared: [] });
+
+    // retry-after ISO dates, HTTP dates, bare numbers, and non-duration numbers.
+    const now = Date.parse("2026-12-11T12:00:00.000Z");
+    assert.equal(parseRetryAfterMs("Retry-After: 2026-12-11T12:01:00Z", now), 60_000);
+    assert.equal(parseRetryAfterMs("Retry-After: Fri, 11 Dec 2026 12:02:00 GMT", now), 120_000);
+    assert.equal(parseRetryAfterMs("Wait for 1000 tokens please"), null);
+
+    // Monotonic extension and clear() on ModelCooldownCache.
+    let clock = 50_000;
+    const cache = new ModelCooldownCache(() => clock);
+    cache.mark("p/m", "Retry-After: 120");
+    cache.mark("p/m", "Retry-After: 10"); // shorter subsequent hint must not shrink existing cooldown
+    assert.ok((cache.get("p/m")?.remainingMs ?? 0) >= 119_000);
+    cache.clear("p/m");
+    assert.equal(cache.isCoolingDown("p/m"), false);
+
+    // Tail differences beyond 400 chars distinguish verification fingerprints.
+    const boilerplate = "Running suite...\n".repeat(40);
+    const vDummy = { verdict: "CHANGES_REQUESTED" as const, findings: [] };
+    const fpA = failureFingerprint(vDummy, { ok: false, command: "npm test", exitCode: 1, timedOut: false, output: `${boilerplate}ERR_ALPHA`, durationMs: 100 });
+    const fpB = failureFingerprint(vDummy, { ok: false, command: "npm test", exitCode: 1, timedOut: false, output: `${boilerplate}ERR_BETA`, durationMs: 100 });
+    assert.notEqual(fpA, fpB);
+
+    // Pre-P1 stored run without new workflow/task fields parses safely with defaults.
+    const legacy = RunSchema.parse({
+      id: "legacy-1",
+      workspaceId: "ws-1",
+      repoDir: "/repo",
+      gitDir: "/repo/.git",
+      request: "req",
+      planOnly: false,
+      status: "done",
+      roles: {
+        planner: LEGACY_PROFILES[0],
+        implementer: LEGACY_PROFILES[1],
+        reviewer: LEGACY_PROFILES[1],
+      },
+      workflow: { pattern: "delegate", parallel: 2, fixRounds: 1, freshReviewer: false, delivery: "manual", autoStart: true },
+      plannerAgentId: null,
+      plan: null,
+      baseRef: "main",
+      integration: null,
+      tasks: [{ id: "t1", title: "T", files: ["a.ts"], dependsOn: [], status: "done", round: 0, waitingPermission: false, workspaceId: null, branch: null, implementerAgentId: null, verdict: null, error: null }],
+      error: null,
+      notes: [],
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    });
+    assert.equal(legacy.workflow?.scopeEnforcement, "off");
+    assert.equal(legacy.workflow?.maxTaskTokens, 0);
+    assert.equal(legacy.tasks[0].tokens, 0);
   });
 });

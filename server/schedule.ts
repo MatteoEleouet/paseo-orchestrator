@@ -29,17 +29,117 @@ export function readyTasks(tasks: TaskState[]): TaskState[] {
  * the folder before its first wildcard, which then covers everything under it. Only `*` and `?` are wildcards:
  * brackets name real folders, such as the Next.js route `app/[locale]/page.tsx`.
  */
-function fileKey(path: string): string {
-  const plain = path.replace(/\\/g, "/").replace(/^(\.?\/)+/, "").toLowerCase();
+export function fileKey(path: string): string {
+  const plain = normalizeRepoPath(path);
   const wildcard = plain.search(/[*?]/);
   return wildcard === -1 ? plain.replace(/\/+$/, "") : plain.slice(0, plain.lastIndexOf("/", wildcard) + 1);
 }
 
 /** Same file, or one inside the other's folder; an empty key (a glob at the root) covers every path. */
-function overlaps(a: string, b: string): boolean {
+export function overlaps(a: string, b: string): boolean {
   if (a === "" || b === "" || a === b) return true;
   const folder = (key: string) => (key.endsWith("/") ? key : `${key}/`);
   return a.startsWith(folder(b)) || b.startsWith(folder(a));
+}
+
+export function normalizeRepoPath(path: string): string {
+  return path
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^(\.?\/)+/, "")
+    .replace(/\/{2,}/g, "/")
+    .replace(/\/\.\//g, "/")
+    .replace(/\/+$/, "")
+    .toLowerCase();
+}
+
+/** Iterative linear glob match (`*` and `?`) within one path segment (`/` excluded). */
+function segmentMatches(segment: string, pattern: string): boolean {
+  let s = 0;
+  let p = 0;
+  let star = -1;
+  let match = 0;
+  while (s < segment.length) {
+    if (p < pattern.length && (pattern[p] === "?" || pattern[p] === segment[s])) {
+      s += 1;
+      p += 1;
+    } else if (p < pattern.length && pattern[p] === "*") {
+      star = p;
+      match = s;
+      p += 1;
+    } else if (star !== -1) {
+      p = star + 1;
+      match += 1;
+      s = match;
+    } else {
+      return false;
+    }
+  }
+  while (p < pattern.length && pattern[p] === "*") p += 1;
+  return p === pattern.length;
+}
+
+/** Iterative DP over `/` path segments supporting multi-segment `**` without backtracking/ReDoS. */
+function segmentsMatch(actualSegs: readonly string[], patSegs: readonly string[]): boolean {
+  let dp = new Array<boolean>(actualSegs.length + 1).fill(false);
+  dp[0] = true;
+  for (const pat of patSegs) {
+    const next = new Array<boolean>(actualSegs.length + 1).fill(false);
+    if (pat === "**") {
+      let seen = false;
+      for (let i = 0; i <= actualSegs.length; i += 1) {
+        if (dp[i]) seen = true;
+        next[i] = seen;
+      }
+    } else {
+      for (let i = 0; i < actualSegs.length; i += 1) {
+        if (dp[i] && segmentMatches(actualSegs[i]!, pat)) next[i + 1] = true;
+      }
+    }
+    dp = next;
+  }
+  return Boolean(dp[actualSegs.length]);
+}
+
+const UNIVERSAL_WILDCARDS = new Set(["", "*", "**", "**/*", "**/**"]);
+
+/**
+ * Matches an actual changed repo file against a declared task path or glob rule, using the same normalization
+ * and literal-bracket semantics as `fileKey`. Natural-language sentences in `outOfScope` naturally return false.
+ */
+export function pathMatchesPattern(actualPath: string, pattern: string): boolean {
+  const actual = normalizeRepoPath(actualPath);
+  const pat = normalizeRepoPath(pattern);
+  if (!actual || !pat) return false;
+  if (!/[*?]/.test(pat)) return actual === pat || actual.startsWith(`${pat}/`);
+  return segmentsMatch(actual.split("/"), pat.split("/"));
+}
+
+export interface ScopeCheckResult {
+  outOfScope: Array<{ file: string; rule: string }>;
+  undeclared: string[];
+}
+
+/** Checks staged file paths against `plan.outOfScope` and `task.files` before review. */
+export function checkScope(
+  changedFiles: readonly string[],
+  allowedFiles: readonly string[],
+  outOfScopeRules: readonly string[],
+): ScopeCheckResult {
+  const outOfScope: Array<{ file: string; rule: string }> = [];
+  const undeclared: string[] = [];
+  const concreteRules = outOfScopeRules.filter((rule) => !UNIVERSAL_WILDCARDS.has(normalizeRepoPath(rule)));
+  for (const file of changedFiles) {
+    const forbidden = concreteRules.find((rule) => pathMatchesPattern(file, rule));
+    if (forbidden) {
+      outOfScope.push({ file, rule: forbidden });
+      continue;
+    }
+    if (allowedFiles.length > 0 && !allowedFiles.some((allowed) => pathMatchesPattern(file, allowed))) {
+      undeclared.push(file);
+    }
+  }
+  return { outOfScope, undeclared };
 }
 
 /** Pending tasks that can never start because a dependency failed, was blocked or was cancelled. */
@@ -71,6 +171,7 @@ export function retryTasks(tasks: TaskState[]): TaskState[] {
       reviewerAgentIds: [],
       verdict: null,
       error: null,
+      tokens: 0,
     } satisfies Partial<TaskState>);
   }
   return retried;
