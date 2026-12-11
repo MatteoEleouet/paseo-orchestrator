@@ -940,13 +940,52 @@ describe("Engine agentic back-and-forth", () => {
     assert.equal(h2.workerCount(), 2);
   });
 
+  it("hands each sidekick report to the lead exactly once, even to concurrent waits or a wait the lead gave up", async () => {
+    const repoDir = await initRepo({ "a.txt": "0\n" });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // The pooled sidekick is reused for the second brief, so the brief, not the slot, says which one is slow.
+    const { engine, paseo, leadSent, waitForSend } = makeHarness(repoDir, async (_slot, _seq, meta) => {
+      const slow = meta?.prompt?.includes("Slow") ?? false;
+      if (slow) await gate;
+      return { ok: true, text: slow ? "Report of gated" : "Report of quick" };
+    });
+
+    // Two waits at once: the finished report reaches only one of them.
+    await engine.delegate("lead-1", "Quick", paseo, { slot: "quick", wait: false });
+    const [w1, w2] = await Promise.all([engine.waitDelegates("lead-1", paseo), engine.waitDelegates("lead-1", paseo)]);
+    assert.equal([w1, w2].filter((reply) => reply.includes("Report of quick")).length, 1, `${w1}\n---\n${w2}`);
+
+    // A wait whose turn is interrupted hands the report back: it reaches the lead as a message.
+    await engine.delegate("lead-1", "Slow", paseo, { slot: "gated", wait: false });
+    const controller = new AbortController();
+    const waiting = engine.waitDelegates("lead-1", paseo, { signal: controller.signal });
+    controller.abort();
+    await waiting;
+    release();
+    await waitForSend();
+    assert.ok(leadSent.some((message) => message.includes("Report of gated")), leadSent.join("\n---\n"));
+    assert.equal(leadSent.filter((message) => message.includes("Report of quick")).length, 0);
+  });
+
   it("#23: delegate with worktree: true isolates parallel sidekicks, applies clean patches back, preserves conflicts on branch, and cleans up", async () => {
     const repoDir = await initRepo({ "a.txt": "base\n", "b.txt": "base\n" });
     const { engine, paseo, createdWorkspaceReqs, archivedWorkspaceIds, archivedIds } = makeHarness(repoDir, async (slot, _seq, meta) => {
       const target = meta!.cwd;
       if (slot === "wt-a") await writeFile(join(target, "a.txt"), "from wt-a\n");
       if (slot === "wt-b") await writeFile(join(target, "b.txt"), "from wt-b\n");
-      if (slot === "wt-conflict") await writeFile(join(target, "a.txt"), "conflicting edit\n");
+      if (slot === "wt-conflict") {
+        await writeFile(join(target, "a.txt"), "conflicting edit\n");
+        // The lead's checkout moves on while the sidekick works: its patch no longer applies.
+        await writeFile(join(repoDir, "a.txt"), "main diverged meanwhile\n");
+      }
+      if (slot === "wt-sees") {
+        const seen = await readFile(join(target, "a.txt"), "utf8");
+        await writeFile(join(target, "c.txt"), "new\n");
+        return { ok: true, text: `saw ${seen.trim()}` };
+      }
       return { ok: true, text: `Done ${slot}` };
     });
 
@@ -961,12 +1000,20 @@ describe("Engine agentic back-and-forth", () => {
     assert.equal(archivedWorkspaceIds.length, 2);
     assert.equal(archivedIds.length, 2);
 
-    // Dirtying a.txt differently in main checkout causes clean conflict preservation onto wt-conflict branch.
-    await writeFile(join(repoDir, "a.txt"), "main diverged\n");
+    // A worktree slot starts from the lead's checkout as it is, uncommitted edits included, and its patch applies back.
+    await writeFile(join(repoDir, "a.txt"), "lead uncommitted\n");
+    const sees = await engine.delegate("lead-1", "Look at a", paseo, { slot: "wt-sees", wait: true, worktree: true });
+    assert.ok(sees.includes("saw lead uncommitted"), sees);
+    assert.ok(sees.includes("Isolated worktree changes were applied cleanly to this checkout."), sees);
+    assert.equal(await readFile(join(repoDir, "c.txt"), "utf8"), "new\n");
+    assert.equal(await readFile(join(repoDir, "a.txt"), "utf8"), "lead uncommitted\n");
+    assert.equal(gitExec(repoDir, "branch", "--list", "orchestrator/sidekick-base-*"), "", "the snapshot branch is deleted");
+
+    // The lead's checkout diverging during the slot's work keeps the slot's patch on its own branch.
     const conflictRep = await engine.delegate("lead-1", "Conflict in worktree", paseo, { slot: "wt-conflict", wait: true, worktree: true });
     assert.ok(conflictRep.includes("conflicted with this checkout; they were preserved on branch"));
-    assert.equal(await readFile(join(repoDir, "a.txt"), "utf8"), "main diverged\n");
-    assert.equal(archivedWorkspaceIds.length, 3);
+    assert.equal(await readFile(join(repoDir, "a.txt"), "utf8"), "main diverged meanwhile\n");
+    assert.equal(archivedWorkspaceIds.length, 4);
   });
 
   it("#22, #25 & #26: runs deterministic task.verify, eagerly archives workers, and verifies post-merge integration before delivery", async () => {
