@@ -137,15 +137,40 @@ const en = {
   noRunsForConversation: () => "No orchestrator runs found for this conversation yet.",
   runNotOwned: (runId: string) => `Run "${runId}" was not found for this conversation.`,
   runCancelledByPlanner: (runId: string) => `Cancelled orchestrator run ${runId}.`,
+  runPausedByPlanner: (runId: string) => `Paused task dispatch for orchestrator run ${runId}.`,
+  runResumedByPlanner: (runId: string) => `Resumed task dispatch for orchestrator run ${runId}.`,
+  runSteeredByPlanner: (runId: string) => `Added steering instruction to orchestrator run ${runId}.`,
   runRetriedByPlanner: (runId: string) => `Resumed unfinished tasks of orchestrator run ${runId}.`,
   runCleanedByPlanner: (runId: string, archived: number) =>
     `Cleaned up ${archived} leftover workspace(s) of orchestrator run ${runId} (branches kept).`,
-  noRunToManage: (action: "cancel" | "retry" | "cleanup"): string =>
+  noRunToManage: (action: "cancel" | "retry" | "cleanup" | "pause" | "resume" | "steer"): string =>
     action === "cancel"
       ? "No active orchestrator run to cancel for this conversation."
-      : action === "retry"
-        ? "No failed, cancelled, or interrupted orchestrator run to retry for this conversation."
-        : "No finished orchestrator run with uncleaned workspaces for this conversation.",
+      : action === "pause"
+        ? "No running orchestrator run to pause for this conversation."
+        : action === "resume"
+          ? "No paused orchestrator run to resume for this conversation."
+          : action === "steer"
+            ? "No active or editable orchestrator run to steer for this conversation."
+            : action === "retry"
+              ? "No failed, cancelled, or interrupted orchestrator run to retry for this conversation."
+              : "No finished orchestrator run with uncleaned workspaces for this conversation.",
+  runNotRunning: () => "Only a running execution can pause or resume dispatch.",
+  runCannotSteer: () => "Steering instructions cannot be added to a finished or superseded run.",
+  steeringLimitReached: () => "Maximum number of steering instructions reached for this run.",
+  steerTaskNotFound: (taskId: string) => `Task "${taskId}" was not found in this run.`,
+  steerTaskNotEditable: (taskId: string) =>
+    `Task "${taskId}" is already in progress or merged and cannot be edited directly; send a run-wide steering instruction instead.`,
+  steerInstructionRequired: () => "A steering instruction is required.",
+  noteDispatchPaused: () =>
+    "Task dispatch paused: in-flight tasks will finish and merge, no new tasks will start until resumed.",
+  noteDispatchResumed: () => "Task dispatch resumed.",
+  noteRunSteered: (preview: string) => `Live steering added: ${preview}`,
+  noteTaskSteered: (title: string, preview: string) => `Updated task "${title}": ${preview}`,
+  noteReconciledMerged: (title: string) =>
+    `Recovered after reload: "${title}" was already merged into the integration branch.`,
+  noteInterruptedResumable: (done: number, total: number) =>
+    `Interrupted by reload (${done}/${total} tasks already merged). Click Resume to continue without redoing completed work.`,
   noteFallback: (role: string, from: string, to: string) => `${role}: ${from} hit a quota/rate limit, switched to ${to}.`,
   sidekickFallbackNote: (from: string, to: string) => `Note: ${from} hit a quota/rate limit; switched to ${to}.`,
   noteReviewsSkipped: (reason: string) => `The plan review and the final review are skipped: ${reason}.`,
@@ -313,15 +338,40 @@ const fr: ServerText = {
   noRunsForConversation: () => "Aucune exécution d'orchestration trouvée pour cette conversation.",
   runNotOwned: (runId: string) => `Exécution « ${runId} » introuvable pour cette conversation.`,
   runCancelledByPlanner: (runId: string) => `Exécution ${runId} annulée.`,
+  runPausedByPlanner: (runId: string) => `File de tâches de l'exécution ${runId} mise en pause.`,
+  runResumedByPlanner: (runId: string) => `File de tâches de l'exécution ${runId} reprise.`,
+  runSteeredByPlanner: (runId: string) => `Consigne ajoutée à l'exécution ${runId}.`,
   runRetriedByPlanner: (runId: string) => `Tâches inachevées de l'exécution ${runId} relancées.`,
   runCleanedByPlanner: (runId: string, archived: number) =>
     `${archived} espace(s) de travail restants de l'exécution ${runId} rangé(s) (branches conservées).`,
   noRunToManage: (action) =>
     action === "cancel"
       ? "Aucune exécution active à annuler pour cette conversation."
-      : action === "retry"
-        ? "Aucune exécution échouée, annulée ou interrompue à relancer pour cette conversation."
-        : "Aucune exécution terminée avec des espaces à ranger pour cette conversation.",
+      : action === "pause"
+        ? "Aucune exécution en cours à mettre en pause pour cette conversation."
+        : action === "resume"
+          ? "Aucune exécution en pause à reprendre pour cette conversation."
+          : action === "steer"
+            ? "Aucune exécution active ou modifiable à guider pour cette conversation."
+            : action === "retry"
+              ? "Aucune exécution échouée, annulée ou interrompue à relancer pour cette conversation."
+              : "Aucune exécution terminée avec des espaces à ranger pour cette conversation.",
+  runNotRunning: () => "Seule une exécution en cours peut mettre en pause ou reprendre la file.",
+  runCannotSteer: () => "Impossible d'ajouter une consigne à une exécution terminée ou remplacée.",
+  steeringLimitReached: () => "Nombre maximal de consignes atteint pour cette exécution.",
+  steerTaskNotFound: (taskId) => `La tâche « ${taskId} » est introuvable dans cette exécution.`,
+  steerTaskNotEditable: (taskId) =>
+    `La tâche « ${taskId} » est déjà en cours ou fusionnée et ne peut pas être modifiée directement ; envoie plutôt une consigne globale.`,
+  steerInstructionRequired: () => "Une consigne de guidage est requise.",
+  noteDispatchPaused: () =>
+    "Lancement de nouvelles tâches mis en pause : les tâches en cours finissent et fusionnent, aucune nouvelle tâche ne démarre avant reprise.",
+  noteDispatchResumed: () => "Lancement des tâches repris.",
+  noteRunSteered: (preview) => `Consigne ajoutée en cours d'exécution : ${preview}`,
+  noteTaskSteered: (title, preview) => `Tâche « ${title} » mise à jour : ${preview}`,
+  noteReconciledMerged: (title) =>
+    `Récupéré après rechargement : « ${title} » était déjà fusionnée dans la branche d'intégration.`,
+  noteInterruptedResumable: (done, total) =>
+    `Interrompue par un rechargement (${done}/${total} tâches déjà fusionnées). Clique sur Reprendre pour continuer sans refaire le travail terminé.`,
   noteFallback: (role: string, from: string, to: string) => `${role} : ${from} a atteint une limite de quota/débit, bascule vers ${to}.`,
   sidekickFallbackNote: (from: string, to: string) => `Note : ${from} a atteint une limite de quota/débit ; bascule vers ${to}.`,
   noteReviewsSkipped: (reason) => `La revue du plan et la relecture finale sont sautées : ${reason}.`,

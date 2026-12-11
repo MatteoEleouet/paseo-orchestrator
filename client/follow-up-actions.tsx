@@ -40,6 +40,8 @@ export function FollowUpActions({ card, theme }: { card: RunCard; theme: PluginT
   const shippable = canShip(card) && card.baseRef !== undefined;
   if (!retryable && !shippable) return null;
   const label = (action: FollowUp, idle: string) => (act.isPending && act.variables === action ? t("run.working") : idle);
+  const doneCount = card.tasks.filter((task) => task.status === "done").length;
+  const resumable = retryable && card.status === "interrupted" && doneCount > 0;
   const pullRequestUrl = card.pullRequestUrl;
   // A repository with no remote has nowhere to push the branch.
   const canOpen = shippable && !pullRequestUrl && card.remote !== null;
@@ -47,6 +49,11 @@ export function FollowUpActions({ card, theme }: { card: RunCard; theme: PluginT
 
   return (
     <View style={{ gap: 8 }}>
+      {resumable ? (
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>
+          {t("run.resumableHint", { done: doneCount, total: card.tasks.length })}
+        </Text>
+      ) : null}
       {pullRequestUrl ? (
         <Pressable
           accessibilityRole="link"
@@ -61,7 +68,12 @@ export function FollowUpActions({ card, theme }: { card: RunCard; theme: PluginT
       {retryable || canOpen || canMerge ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
           {retryable ? (
-            <Button theme={theme} label={label("retry", t("run.retry"))} disabled={act.isPending} onPress={() => act.mutate("retry")} />
+            <Button
+              theme={theme}
+              label={label("retry", t(card.status === "interrupted" ? "run.resume" : "run.retry"))}
+              disabled={act.isPending}
+              onPress={() => act.mutate("retry")}
+            />
           ) : null}
           {canOpen ? (
             <Button

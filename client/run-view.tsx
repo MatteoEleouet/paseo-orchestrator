@@ -1,8 +1,8 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Markdown, useToast } from "@getpaseo/plugin/client/ui";
+import { Markdown, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { errorMessage } from "../shared/format";
 import { ROLES } from "../shared/settings";
@@ -10,9 +10,13 @@ import { cachedShare, compactCount, runTotalTokens } from "../shared/usage";
 import {
   approveRun,
   cancelRun,
+  canRetry,
   cleanupRun,
   isActive,
+  pauseRunDispatch,
+  resumeRunDispatch,
   roleLabel,
+  steerRun,
   TERMINAL_RUN_STATUSES,
   toRunCard,
   type Run,
@@ -24,7 +28,7 @@ import { useText, type Translate } from "./i18n";
 import { Button, RoleChips, StatusDot } from "./kit";
 import { statusColor, taskStatusLabel } from "./presentation";
 
-type Action = "approve" | "cancel" | "cleanup";
+type Action = "approve" | "cancel" | "cleanup" | "pause" | "resume";
 
 export function RunView({
   run,
@@ -40,17 +44,33 @@ export function RunView({
   const approve = useRpc(approveRun);
   const cancel = useRpc(cancelRun);
   const cleanup = useRpc(cleanupRun);
+  const pause = useRpc(pauseRunDispatch);
+  const resume = useRpc(resumeRunDispatch);
+  const steerRpc = useRpc(steerRun);
   const toast = useToast();
   const { t, locale } = useText();
+  const [steeringDraft, setSteeringDraft] = useState("");
   const act = useMutation({
     mutationFn: async (action: Action) => {
       const ref = { runId: run.id, workspaceId: run.workspaceId, locale };
       if (action === "approve") await approve(ref);
       else if (action === "cancel") await cancel(ref);
+      else if (action === "pause") await pause(ref);
+      else if (action === "resume") await resume(ref);
       else {
         const { archived } = await cleanup(ref);
         toast.show(t("run.cleaned", { count: archived }), { variant: "success" });
       }
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
+  const submitSteering = useMutation({
+    mutationFn: async (instruction: string) => {
+      await steerRpc({ runId: run.id, workspaceId: run.workspaceId, locale, instruction });
+    },
+    onSuccess: () => {
+      setSteeringDraft("");
+      toast.show(t("run.steeredToast"), { variant: "success" });
     },
     onError: (error) => toast.error(errorMessage(error)),
   });
@@ -78,6 +98,8 @@ export function RunView({
   const leftovers = run.integration !== null || run.tasks.some((task) => task.workspaceId !== null);
   const usedTokens = runTotalTokens(run.usage);
   const budgetLimit = run.workflow?.maxRunTokens ?? 0;
+  const card = toRunCard(run);
+  const canSteer = (run.status === "planning" || run.status === "plan_ready" || run.status === "running" || canRetry(card)) && run.steering.length < 20;
 
   return (
     <View style={styles.card}>
@@ -152,8 +174,62 @@ export function RunView({
       {run.finalReview ? (
         <Text style={styles.muted}>{t("workflow.checkLine", { check: t("workflow.checkFinal"), state: t(`check.${run.finalReview.status}`) })}</Text>
       ) : null}
+      {run.status === "running" && run.dispatchPaused ? (
+        <Text style={{ color: theme.colors.statusWarning, fontSize: 13 }}>{t("run.dispatchPausedBadge")}</Text>
+      ) : null}
+      {run.steering.length > 0 ? (
+        <View style={{ gap: 4 }}>
+          <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>{t("run.steeringHeader")}</Text>
+          {run.steering.map((entry, index) => (
+            <Text key={`${index}-${entry}`} style={styles.muted}>
+              • {entry}
+            </Text>
+          ))}
+        </View>
+      ) : null}
       {run.error ? <Text style={styles.danger}>{run.error}</Text> : null}
-      <FollowUpActions card={toRunCard(run)} theme={theme} />
+      <FollowUpActions card={card} theme={theme} />
+      {canSteer ? (
+        <View style={{ gap: 6 }}>
+          <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>{t("run.steerLabel")}</Text>
+          <View style={styles.row}>
+            <TextInput
+              value={steeringDraft}
+              editable={!submitSteering.isPending}
+              onChangeText={setSteeringDraft}
+              onSubmitEditing={() => {
+                const trimmed = steeringDraft.trim();
+                if (trimmed && !submitSteering.isPending) submitSteering.mutate(trimmed);
+              }}
+              placeholder={t("run.steerPlaceholder")}
+              placeholderTextColor={theme.colors.foregroundMuted}
+              accessibilityLabel={t("run.steerLabel")}
+              maxLength={1000}
+              style={{
+                flex: 1,
+                paddingHorizontal: 10,
+                paddingVertical: 7,
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                backgroundColor: theme.colors.surface0,
+                color: theme.colors.foreground,
+                fontSize: 13,
+              }}
+            />
+            <Button
+              theme={theme}
+              tone="secondary"
+              label={t("run.steerSend")}
+              disabled={submitSteering.isPending || steeringDraft.trim() === ""}
+              onPress={() => {
+                const trimmed = steeringDraft.trim();
+                if (trimmed) submitSteering.mutate(trimmed);
+              }}
+            />
+          </View>
+        </View>
+      ) : null}
       <View style={styles.wrap}>
         {run.status === "plan_ready" ? (
           <Button
@@ -161,6 +237,15 @@ export function RunView({
             label={t("run.startImplementation")}
             disabled={act.isPending}
             onPress={() => act.mutate("approve")}
+          />
+        ) : null}
+        {run.status === "running" ? (
+          <Button
+            theme={theme}
+            tone="secondary"
+            label={t(run.dispatchPaused ? "run.resumeDispatch" : "run.pauseDispatch")}
+            disabled={act.isPending}
+            onPress={() => act.mutate(run.dispatchPaused ? "resume" : "pause")}
           />
         ) : null}
         {run.status === "plan_ready" || active ? (

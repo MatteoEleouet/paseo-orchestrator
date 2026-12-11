@@ -183,14 +183,16 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     title: "Manage orchestrator run",
     description: MANAGE_RUN_DESCRIPTION,
     input: z.object({
-      action: z.enum(["cancel", "retry", "cleanup"]),
+      action: z.enum(["cancel", "retry", "cleanup", "pause", "resume", "steer"]),
       runId: z.string().trim().min(1).optional(),
+      instruction: z.string().trim().min(1).max(1_000).optional(),
+      taskId: z.string().trim().min(1).optional(),
     }),
-    async execute({ action, runId }, { agent, paseo }) {
+    async execute({ action, runId, instruction, taskId }, { agent, paseo }) {
       const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
       try {
         if (!agent.workspaceId) throw new UserError((t) => t.plannerWithoutWorkspace());
-        return { text: await engine.managePlannerRun(agent.id, agent.workspaceId, action, paseo, runId) };
+        return { text: await engine.managePlannerRun(agent.id, agent.workspaceId, action, paseo, runId, { instruction, taskId }) };
       } catch (error) {
         return { text: messageIn(locale, error), isError: true };
       }

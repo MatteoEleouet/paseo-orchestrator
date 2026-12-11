@@ -32,6 +32,8 @@ describe("translations", () => {
           tokens: "1 k",
           used: "500",
           limit: "1 k",
+          done: 2,
+          total: 3,
           share: 80,
           steps: "Plan → Code",
           name: "Rapide",

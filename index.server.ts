@@ -6,8 +6,11 @@ import {
   getTeam,
   mergeRun,
   openPullRequest,
+  pauseRunDispatch,
+  resumeRunDispatch,
   retryRun,
   startRun,
+  steerRun,
   syncComposerTeam,
   watchRecentRuns,
   watchRuns,
@@ -60,6 +63,24 @@ export default function contribute(server: PluginServerContext) {
   );
   server.handle(cleanupRun, ({ runId, workspaceId, locale }, { paseo }) =>
     inLocale(locale, async () => ({ runId, archived: await engine.cleanup(runId, paseo, workspaceId) })),
+  );
+  server.handle(pauseRunDispatch, ({ runId, workspaceId, locale }, { paseo }) =>
+    inLocale(locale, async () => {
+      await engine.pauseDispatch(runId, paseo, workspaceId);
+      return { runId };
+    }),
+  );
+  server.handle(resumeRunDispatch, ({ runId, workspaceId, locale }, { paseo }) =>
+    inLocale(locale, async () => {
+      await engine.resumeDispatch(runId, paseo, workspaceId);
+      return { runId };
+    }),
+  );
+  server.handle(steerRun, ({ runId, workspaceId, locale, instruction, taskId }, { paseo }) =>
+    inLocale(locale, async () => {
+      await engine.steer(runId, instruction, paseo, workspaceId, taskId);
+      return { runId };
+    }),
   );
 
   server.handle(watchRuns, async ({ workspaceId }, { paseo, push, signal }) => {
