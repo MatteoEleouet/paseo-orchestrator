@@ -19,7 +19,7 @@ const FETCH_TIMEOUT_MS = 60_000;
  */
 const GIT_ENV = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_OPTIONAL_LOCKS: "0" };
 
-async function git(cwd: string, args: string[], timeout = READ_TIMEOUT_MS, env: Record<string, string> = {}): Promise<string> {
+async function gitRaw(cwd: string, args: string[], timeout = READ_TIMEOUT_MS, env: Record<string, string> = {}): Promise<string> {
   // Paths as they are, not quoted with octal escapes, so a non-ASCII file name reads back as a path.
   const { stdout } = await execCommand("git", ["-c", "core.quotePath=false", ...args], {
     cwd,
@@ -27,7 +27,11 @@ async function git(cwd: string, args: string[], timeout = READ_TIMEOUT_MS, env: 
     timeout,
     env: { ...process.env, ...GIT_ENV, ...env },
   });
-  return stdout.trim();
+  return stdout;
+}
+
+async function git(cwd: string, args: string[], timeout = READ_TIMEOUT_MS, env: Record<string, string> = {}): Promise<string> {
+  return (await gitRaw(cwd, args, timeout, env)).trim();
 }
 
 export function repoRoot(dir: string): Promise<string> {
@@ -77,17 +81,105 @@ export function headOf(dir: string): Promise<string> {
   return git(dir, ["rev-parse", "HEAD"]);
 }
 
+/** Matches `MAX_DIFF_CHARS` in prompts.ts without introducing a circular import. */
+const DEFAULT_DIFF_BUDGET = 120_000;
+
+const NOISY_LOCKFILE_NAMES = new Set([
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+  "go.sum",
+  "cargo.lock",
+  "poetry.lock",
+  "pdm.lock",
+  "uv.lock",
+  "pipfile.lock",
+  "gemfile.lock",
+  "composer.lock",
+  "flake.lock",
+  "mix.lock",
+  "pubspec.lock",
+  "packages.lock.json",
+  "paket.lock",
+  "gradle.lockfile",
+]);
+
+const NOISY_GENERATED_SUFFIXES = [
+  ".min.js",
+  ".min.mjs",
+  ".min.cjs",
+  ".min.css",
+  ".map",
+  ".snap",
+  ".pb.go",
+  "_pb.ts",
+  "_pb.js",
+  ".pb.ts",
+  ".pb.js",
+  ".generated.ts",
+  ".generated.js",
+  ".g.dart",
+  ".freezed.dart",
+];
+
+/** Lockfiles and generated bundles/snapshots whose verbose diffs should not starve real source code reviews. */
+export function isNoisyDiffPath(path: string): boolean {
+  const normalized = path.replace(/\\/g, "/").toLowerCase();
+  const base = normalized.slice(normalized.lastIndexOf("/") + 1);
+  if (!base) return false;
+  if (NOISY_LOCKFILE_NAMES.has(base)) return true;
+  return NOISY_GENERATED_SUFFIXES.some((suffix) => base.endsWith(suffix));
+}
+
+export interface DiffBudgetOptions {
+  maxChars?: number;
+  alwaysInclude?: readonly string[];
+}
+
+interface NumstatEntry {
+  path: string;
+  binary: boolean;
+  lines: number;
+}
+
+function parseNumstatEntries(raw: string): NumstatEntry[] {
+  const entries: NumstatEntry[] = [];
+  for (const token of raw.split("\0")) {
+    if (!token) continue;
+    const first = token.indexOf("\t");
+    const second = first >= 0 ? token.indexOf("\t", first + 1) : -1;
+    if (first < 0 || second < 0) continue;
+    const added = token.slice(0, first);
+    const deleted = token.slice(first + 1, second);
+    const path = token.slice(second + 1);
+    if (!path) continue;
+    const binary = added === "-" && deleted === "-";
+    const lines = binary ? 0 : (Number(added) || 0) + (Number(deleted) || 0);
+    entries.push({ path, binary, lines });
+  }
+  return entries;
+}
+
 /**
- * Stages every change, new files included, and returns the stat and diff of everything since `base`:
+ * Stages every change, new files included, and returns the stat, prioritized diff, and changed paths since `base`:
  * staged work and any commit an implementer made on its own, so none of it reaches the merge unreviewed.
  */
-export async function stagedChanges(dir: string, base = "HEAD"): Promise<{ stat: string; diff: string }> {
+export async function stagedChanges(
+  dir: string,
+  base = "HEAD",
+  options?: DiffBudgetOptions,
+): Promise<{ stat: string; diff: string; files: string[] }> {
   await git(dir, ["add", "-A"]);
-  const [stat, diff] = await Promise.all([
+  const [stat, diff, rawFiles] = await Promise.all([
     git(dir, ["diff", "--cached", "--stat", ...PLAIN_DIFF, base]),
-    readableDiff(dir, ["--cached", base]),
+    readableDiff(dir, ["--cached", base], [], options),
+    gitRaw(dir, ["diff", "--cached", "--name-only", "-z", "--no-renames", base]),
   ]);
-  return { stat, diff };
+  const files = rawFiles.split("\0").filter(Boolean);
+  return { stat, diff, files };
 }
 
 /**
@@ -95,10 +187,10 @@ export async function stagedChanges(dir: string, base = "HEAD"): Promise<{ stat:
  * shown now. Nothing is staged: the second tree is exactly what will be committed.
  */
 function safeLiteralPath(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.includes("\0") || trimmed.startsWith(":") || /^[\\/]|^[a-zA-Z]:/.test(trimmed)) return null;
-  if (trimmed.split(/[\\/]/).includes("..")) return null;
-  return `:(literal)${trimmed}`;
+  const normalized = raw.trim().replace(/\\/g, "/");
+  if (!normalized || normalized.includes("\0") || normalized.startsWith(":") || /^[\\/]|^[a-zA-Z]:/.test(normalized)) return null;
+  if (normalized.split("/").includes("..")) return null;
+  return `:(literal)${normalized}`;
 }
 
 export async function treeChanges(
@@ -106,6 +198,7 @@ export async function treeChanges(
   from: string,
   to: string,
   paths?: readonly string[],
+  options?: DiffBudgetOptions,
 ): Promise<{ stat: string; diff: string }> {
   let literalPaths: string[] = [];
   if (paths && paths.length > 0) {
@@ -115,33 +208,127 @@ export async function treeChanges(
   const pathArgs = literalPaths.length > 0 ? ["--", ...literalPaths] : [];
   const [stat, diff] = await Promise.all([
     git(dir, ["diff", "--stat", ...PLAIN_DIFF, from, to, ...pathArgs]),
-    readableDiff(dir, [from, to], literalPaths),
+    readableDiff(dir, [from, to], literalPaths, options),
   ]);
   return { stat, diff };
 }
 
-/**
- * The diff a reviewer reads. A real binary file shows as one line; a text file that git only calls binary, because
- * `.gitattributes` marks it `-diff` or `binary`, shows its lines, so nothing merges unseen.
- */
-async function readableDiff(dir: string, range: string[], paths: readonly string[] = []): Promise<string> {
-  const pathArgs = paths.length > 0 ? ["--", ...paths] : [];
-  const numstat = await git(dir, ["diff", "--numstat", "-z", "--no-renames", ...PLAIN_DIFF, ...range, ...pathArgs]);
-  const binary = numstat
-    .split("\0")
-    .filter((entry) => entry.startsWith("-\t-\t"))
-    .map((entry) => entry.slice(4));
-  const shown: string[] = [];
-  for (const path of binary) {
-    // Too big to read back is binary enough.
-    const text = await git(dir, ["diff", "--text", "--no-renames", ...PLAIN_DIFF, ...range, "--", `:(literal)${path}`]).catch(() => "\0");
-    if (!text.includes("\0")) shown.push(path);
+/** Returns true if either revision's full blob for `entry.path` contains a NUL byte (real binary, not `-diff` text). */
+async function isBlobBinary(dir: string, range: readonly string[], path: string): Promise<boolean> {
+  const specs = range[0] === "--cached" ? [`:0:${path}`, `${range[1] ?? "HEAD"}:${path}`] : [`${range[0]}:${path}`, `${range[1]}:${path}`];
+  for (const spec of specs) {
+    const content = await gitRaw(dir, ["cat-file", "-p", spec]).catch(() => null);
+    if (content !== null && content.includes("\0")) return true;
   }
-  if (shown.length === 0) return git(dir, ["diff", ...PLAIN_DIFF, ...range, ...pathArgs]);
-  const excluded = shown.map((path) => `:(exclude,literal)${path}`);
-  const rest = await git(dir, ["diff", ...PLAIN_DIFF, ...range, "--", ...(paths.length > 0 ? paths : ["."]), ...excluded]);
-  const texts = await git(dir, ["diff", "--text", "--no-renames", ...PLAIN_DIFF, ...range, "--", ...shown.map((path) => `:(literal)${path}`)]);
+  return false;
+}
+
+async function renderDiffEntries(
+  dir: string,
+  range: string[],
+  paths: readonly string[],
+  entries: readonly NumstatEntry[],
+  excluded: readonly string[],
+): Promise<string> {
+  if (entries.length === 0) return "";
+  if (paths.length === 0 && excluded.length > entries.length && entries.length <= 40) {
+    return renderExplicitEntries(dir, range, entries);
+  }
+  const shownTextBinary: string[] = [];
+  for (const entry of entries) {
+    if (!entry.binary) continue;
+    if (await isBlobBinary(dir, range, entry.path)) continue;
+    const text = await git(dir, ["diff", "--text", "--no-renames", ...PLAIN_DIFF, ...range, "--", `:(top,literal)${entry.path}`]).catch(
+      () => "\0",
+    );
+    if (!text.includes("\0")) shownTextBinary.push(entry.path);
+  }
+  const allExcluded = [...excluded, ...shownTextBinary].map((path) => `:(top,exclude,literal)${path}`);
+  const rest =
+    allExcluded.length > 0
+      ? await git(dir, ["diff", ...PLAIN_DIFF, ...range, "--", ...(paths.length > 0 ? paths : [":(top)"]), ...allExcluded])
+      : await git(dir, ["diff", ...PLAIN_DIFF, ...range, ...(paths.length > 0 ? ["--", ...paths] : [])]);
+  const texts =
+    shownTextBinary.length > 0
+      ? await git(dir, ["diff", "--text", "--no-renames", ...PLAIN_DIFF, ...range, "--", ...shownTextBinary.map((path) => `:(top,literal)${path}`)])
+      : "";
   return [rest, texts].filter(Boolean).join("\n");
+}
+
+async function renderExplicitEntries(dir: string, range: string[], entries: readonly NumstatEntry[]): Promise<string> {
+  if (entries.length === 0) return "";
+  const regular: string[] = [];
+  const shownTextBinary: string[] = [];
+  for (const entry of entries) {
+    if (!entry.binary) {
+      regular.push(entry.path);
+      continue;
+    }
+    if (!(await isBlobBinary(dir, range, entry.path))) {
+      const text = await git(dir, ["diff", "--text", "--no-renames", ...PLAIN_DIFF, ...range, "--", `:(top,literal)${entry.path}`]).catch(
+        () => "\0",
+      );
+      if (!text.includes("\0")) {
+        shownTextBinary.push(entry.path);
+        continue;
+      }
+    }
+    regular.push(entry.path);
+  }
+  const rest =
+    regular.length > 0
+      ? await git(dir, ["diff", ...PLAIN_DIFF, ...range, "--", ...regular.map((path) => `:(top,literal)${path}`)])
+      : "";
+  const texts =
+    shownTextBinary.length > 0
+      ? await git(dir, ["diff", "--text", "--no-renames", ...PLAIN_DIFF, ...range, "--", ...shownTextBinary.map((path) => `:(top,literal)${path}`)])
+      : "";
+  return [rest, texts].filter(Boolean).join("\n");
+}
+
+/**
+ * The diff a reviewer reads. Primary source files are always rendered before lockfiles and generated files so
+ * oversized lockfiles never starve the review budget. Real binary files show as one line; `.gitattributes` text
+ * files marked binary show their lines so nothing merges unseen.
+ */
+async function readableDiff(
+  dir: string,
+  range: string[],
+  paths: readonly string[] = [],
+  options?: DiffBudgetOptions,
+): Promise<string> {
+  const pathArgs = paths.length > 0 ? ["--", ...paths] : [];
+  const rawNumstat = await gitRaw(dir, ["diff", "--numstat", "-z", "--no-renames", ...PLAIN_DIFF, ...range, ...pathArgs]);
+  const entries = parseNumstatEntries(rawNumstat);
+  if (entries.length === 0) return "";
+
+  const maxChars = options?.maxChars ?? DEFAULT_DIFF_BUDGET;
+  const alwaysSet = new Set((options?.alwaysInclude ?? []).map((p) => p.replace(/\\/g, "/")));
+  const primary = entries.filter((e) => !isNoisyDiffPath(e.path) || alwaysSet.has(e.path.replace(/\\/g, "/")));
+  const noisy = entries.filter((e) => isNoisyDiffPath(e.path) && !alwaysSet.has(e.path.replace(/\\/g, "/")));
+
+  const primaryDiff =
+    noisy.length === 0
+      ? await renderDiffEntries(dir, range, paths, primary, [])
+      : await renderDiffEntries(
+          dir,
+          range,
+          paths,
+          primary,
+          noisy.map((e) => e.path),
+        );
+  if (noisy.length === 0) return primaryDiff;
+
+  const noisyLineSum = noisy.reduce((acc, e) => acc + e.lines, 0);
+  const likelyTooBig = primaryDiff.length >= maxChars || noisyLineSum > Math.ceil(maxChars / 20);
+  if (!likelyTooBig) {
+    const noisyDiff = await renderExplicitEntries(dir, range, noisy);
+    const combined = [primaryDiff, noisyDiff].filter(Boolean).join("\n");
+    if (combined.length <= maxChars) return combined;
+  }
+
+  const note = `[Omitted generated/lockfile diffs to preserve review budget (still listed in stat): ${noisy.map((e) => e.path).join(", ")}]`;
+  return primaryDiff ? `${primaryDiff}\n\n${note}` : note;
 }
 
 /** What a reviewer is shown: the branch, its tip and the staged tree, and the git setup that will commit it. */

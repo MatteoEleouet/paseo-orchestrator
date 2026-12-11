@@ -6,7 +6,7 @@ import { useMemo } from "react";
 import { Text, View } from "react-native";
 import { errorMessage } from "../shared/format";
 import { ROLES } from "../shared/settings";
-import { cachedShare, compactCount } from "../shared/usage";
+import { cachedShare, compactCount, runTotalTokens } from "../shared/usage";
 import {
   approveRun,
   cancelRun,
@@ -76,6 +76,8 @@ export function RunView({
   const active = isActive(run.status);
   const finished = TERMINAL_RUN_STATUSES.includes(run.status);
   const leftovers = run.integration !== null || run.tasks.some((task) => task.workspaceId !== null);
+  const usedTokens = runTotalTokens(run.usage);
+  const budgetLimit = run.workflow?.maxRunTokens ?? 0;
 
   return (
     <View style={styles.card}>
@@ -101,8 +103,8 @@ export function RunView({
           <AgentPill agentId={run.plannerAgentId} label={t("role.planner")} theme={theme} navigation={navigation} />
         </View>
       ) : null}
-      {run.notes.map((note) => (
-        <Text key={note} style={styles.muted}>
+      {run.notes.map((note, index) => (
+        <Text key={`${index}-${note}`} style={styles.muted}>
           {note}
         </Text>
       ))}
@@ -125,6 +127,22 @@ export function RunView({
           </Text>
         );
       })}
+      {budgetLimit > 0 ? (
+        <Text
+          style={
+            usedTokens >= budgetLimit
+              ? styles.danger
+              : usedTokens >= budgetLimit * 0.8
+                ? { color: theme.colors.statusWarning, fontSize: 13 }
+                : styles.muted
+          }
+        >
+          {t(usedTokens >= budgetLimit ? "run.budgetExceeded" : "run.budgetUsage", {
+            used: compactCount(usedTokens),
+            limit: compactCount(budgetLimit),
+          })}
+        </Text>
+      ) : null}
       {run.planReview ? (
         <Text style={styles.muted}>{t("workflow.checkLine", { check: t("workflow.checkPlan"), state: t(`check.${run.planReview.status}`) })}</Text>
       ) : null}
@@ -178,7 +196,10 @@ function TaskRow({ task, theme, navigation }: { task: TaskState; theme: PluginTh
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <StatusDot color={statusColor(theme, task.status, task.waitingPermission)} />
         <Text style={{ color: theme.colors.foreground, flexShrink: 1 }}>{task.title}</Text>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13, marginLeft: "auto" }}>{taskStatusLabel(t, task)}</Text>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13, marginLeft: "auto" }}>
+          {taskStatusLabel(t, task)}
+          {task.tokens > 0 ? ` · ${t("run.taskTokens", { tokens: compactCount(task.tokens) })}` : ""}
+        </Text>
       </View>
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, marginLeft: 16 }}>{task.files.join(", ")}</Text>
       {task.implementerAgentId ? (

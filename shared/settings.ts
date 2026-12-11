@@ -106,6 +106,11 @@ export type RoleChoice = z.infer<typeof RoleChoiceSchema>;
 /** At most this many tasks run at once, and this many correction rounds follow a review. */
 export const MAX_PARALLEL = 16;
 export const MAX_FIX_ROUNDS = 10;
+export const MAX_TOKEN_BUDGET = 100_000_000;
+
+export const SCOPE_ENFORCEMENTS = ["off", "warn", "block"] as const;
+export const ScopeEnforcementSchema = z.enum(SCOPE_ENFORCEMENTS);
+export type ScopeEnforcement = z.infer<typeof ScopeEnforcementSchema>;
 
 /** The user's own words for each role, added to what the orchestrator tells it. */
 export const RoleInstructionsSchema = z
@@ -124,6 +129,7 @@ export type RoleInstructions = z.infer<typeof RoleInstructionsSchema>;
 
 const ParallelSchema = z.number().int().min(1).max(MAX_PARALLEL);
 const FixRoundsSchema = z.number().int().min(0).max(MAX_FIX_ROUNDS);
+const TokenBudgetSchema = z.number().int().min(0).max(MAX_TOKEN_BUDGET);
 
 /**
  * What a finished run does with its integration branch: nothing until the user picks on the run card, open a
@@ -171,6 +177,12 @@ export const WorkflowSchema = z.object({
   runVerifyCommand: z.boolean(),
   /** Optional command run on the integration branch after all tasks merge (e.g. typecheck or test suite). */
   integrationVerifyCommand: z.string().max(1_000),
+  /** How modified files outside `task.files` or inside `plan.outOfScope` are handled before review. */
+  scopeEnforcement: ScopeEnforcementSchema,
+  /** Per-task token ceiling (prompt + output); 0 means unlimited. */
+  maxTaskTokens: TokenBudgetSchema,
+  /** Per-run token ceiling across all tasks and reviews (prompt + output); 0 means unlimited. */
+  maxRunTokens: TokenBudgetSchema,
   instructions: RoleInstructionsSchema,
   fallbacks: RoleFallbacksSchema,
 });
@@ -198,6 +210,9 @@ export function workflowOf(settings: OrchestratorSettings, overrides: WorkflowOv
     backgroundWorkers,
     runVerifyCommand,
     integrationVerifyCommand,
+    scopeEnforcement,
+    maxTaskTokens,
+    maxRunTokens,
     instructions,
     fallbacks,
   } = settings;
@@ -218,6 +233,9 @@ export function workflowOf(settings: OrchestratorSettings, overrides: WorkflowOv
     backgroundWorkers,
     runVerifyCommand,
     integrationVerifyCommand,
+    scopeEnforcement,
+    maxTaskTokens,
+    maxRunTokens,
     ...overrides,
     instructions: { ...instructions, ...overrides.instructions },
     fallbacks: {
@@ -543,6 +561,12 @@ export const orchestratorSettings = defineSettings({
     runVerifyCommand: z.boolean().default(false),
     /** Opt-in post-merge command executed on the integration branch before final review or delivery. */
     integrationVerifyCommand: z.string().max(1_000).default(""),
+    /** Enforce task.files and plan.outOfScope boundaries on staged git diffs before review. */
+    scopeEnforcement: ScopeEnforcementSchema.default("warn"),
+    /** Optional per-task token ceiling (prompt + output); 0 disables the cap. */
+    maxTaskTokens: TokenBudgetSchema.default(0),
+    /** Optional per-run token ceiling (prompt + output); 0 disables the cap. */
+    maxRunTokens: TokenBudgetSchema.default(0),
     /** Dedicated reviewer by default, so task reviews do not burn the planner's strong model. */
     reviewBy: z.enum(["reviewer", "planner"]).default("reviewer"),
     /**
@@ -579,9 +603,11 @@ export const RepoConfigSchema = z.object({
   escalate: z.boolean().optional(),
   reviewBy: z.enum(["reviewer", "planner"]).optional(),
   companionReview: z.boolean().optional(),
-  // No `autoStart`, `delivery`, `backgroundWorkers`, `runVerifyCommand`, or `integrationVerifyCommand`: approval gates,
-  // delivery targets, worker visibility, and arbitrary shell verification commands are strictly the user's own host
-  // choices so an untrusted repository someone cloned cannot enable unreviewed shell execution or alter UX.
+  scopeEnforcement: ScopeEnforcementSchema.optional(),
+  // No `autoStart`, `delivery`, `backgroundWorkers`, `runVerifyCommand`, `integrationVerifyCommand`, `maxTaskTokens`,
+  // or `maxRunTokens`: approval gates, delivery targets, worker visibility, shell verification commands, and token
+  // budgets are strictly the user's own host choices so an untrusted repository someone cloned cannot enable
+  // unreviewed shell execution, disable cost ceilings, or alter UX.
   timeoutMinutes: TimeoutsSchema.partial().optional(),
 });
 export type RepoConfig = z.infer<typeof RepoConfigSchema>;
@@ -623,6 +649,14 @@ export function withRepoConfig(host: OrchestratorSettings, repo: RepoConfig): Or
     backgroundWorkers: host.backgroundWorkers,
     runVerifyCommand: host.runVerifyCommand,
     integrationVerifyCommand: host.integrationVerifyCommand,
+    // A repository can tighten scope checks (`off` < `warn` < `block`), never weaken the host's setting.
+    scopeEnforcement:
+      repo.scopeEnforcement &&
+      SCOPE_ENFORCEMENTS.indexOf(repo.scopeEnforcement) > SCOPE_ENFORCEMENTS.indexOf(host.scopeEnforcement)
+        ? repo.scopeEnforcement
+        : host.scopeEnforcement,
+    maxTaskTokens: host.maxTaskTokens,
+    maxRunTokens: host.maxRunTokens,
     escalate: repo.escalate ?? host.escalate,
     reviewBy: repo.reviewBy ?? host.reviewBy,
     pattern: host.pattern,

@@ -165,6 +165,21 @@ const en = {
   integrationVerifyFailed: (command: string) => `Post-merge integration verification failed (${command}).`,
   noteIntegrationVerifyFailed: (reason: string) => `Post-merge integration verification failed (${reason}).`,
   verificationFailed: (command: string, reason: string) => `Verification "${command}" failed: ${reason}`,
+  scopeViolation: (files: string) => `Task modified files outside its allowed scope: ${files}.`,
+  noteCooldownSkipped: (role: string, from: string, to: string) =>
+    `${role} ${from} is cooling down after a rate limit; starting directly with ${to}.`,
+  sidekickCooldownNote: (from: string, to: string) => `Skipped ${from} (rate-limit cooldown); used ${to}.`,
+  fixLoopOscillation: (round: number) =>
+    `Stopped fix loop early: worktree returned to the exact same state as round ${round} (oscillation).`,
+  fixLoopStagnation: () =>
+    "Stopped fix loop early: identical blocking failure repeated on consecutive rounds (stagnation).",
+  noteCircuitBreakerEscalated: (title: string) =>
+    `${title}: fix loop stalled; escalating early to the planner's model.`,
+  taskBudgetExceeded: (used: string, limit: string) => `Task token budget reached (${used} / ${limit}).`,
+  runBudgetExceeded: (used: string, limit: string) =>
+    `Run token budget reached (${used} / ${limit}); remaining tasks cancelled.`,
+  noteRunBudgetPaused: (used: string, limit: string) =>
+    `Token budget reached (${used} / ${limit}): no new tasks will start; completed tasks are preserved.`,
 };
 
 export type ServerText = typeof en;
@@ -326,6 +341,21 @@ const fr: ServerText = {
   integrationVerifyFailed: (command) => `La vérification d'intégration post-fusion a échoué (${command}).`,
   noteIntegrationVerifyFailed: (reason) => `La vérification d'intégration post-fusion a échoué (${reason}).`,
   verificationFailed: (command, reason) => `La vérification « ${command} » a échoué : ${reason}`,
+  scopeViolation: (files) => `La tâche a modifié des fichiers hors de son périmètre autorisé : ${files}.`,
+  noteCooldownSkipped: (role, from, to) =>
+    `${role} ${from} est en pause après une limite de débit ; démarrage direct avec ${to}.`,
+  sidekickCooldownNote: (from, to) => `${from} ignoré (pause limite de débit) ; ${to} utilisé.`,
+  fixLoopOscillation: (round) =>
+    `Boucle de correction arrêtée tôt : le worktree est revenu exactement à l'état du tour ${round} (oscillation).`,
+  fixLoopStagnation: () =>
+    "Boucle de correction arrêtée tôt : la même erreur bloquante s'est répétée sur deux tours consécutifs (stagnation).",
+  noteCircuitBreakerEscalated: (title) =>
+    `${title} : boucle de correction bloquée ; escalade anticipée vers le modèle du planificateur.`,
+  taskBudgetExceeded: (used, limit) => `Budget de tokens de la tâche atteint (${used} / ${limit}).`,
+  runBudgetExceeded: (used, limit) =>
+    `Budget de tokens de l'exécution atteint (${used} / ${limit}) ; tâches restantes annulées.`,
+  noteRunBudgetPaused: (used, limit) =>
+    `Budget de tokens atteint (${used} / ${limit}) : aucune nouvelle tâche ne sera lancée ; les tâches terminées sont conservées.`,
 };
 
 export const SERVER_TEXT: Record<Locale, ServerText> = { en, fr };

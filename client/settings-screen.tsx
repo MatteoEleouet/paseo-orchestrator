@@ -8,6 +8,7 @@ import {
   MAX_PARALLEL,
   orchestratorSettings,
   REPO_CONFIG_PATH,
+  SCOPE_ENFORCEMENTS,
   workflowOf,
   type Delivery,
   type OrchestratorSettings,
@@ -15,7 +16,9 @@ import {
   type Profile,
   type Role,
   type RoleChoice,
+  type ScopeEnforcement,
 } from "../shared/settings";
+import { compactCount } from "../shared/usage";
 import { useModelCatalog } from "./catalog";
 import { CommandField, FallbackEditor, InstructionsField } from "./workflow-editor";
 import { useText, type Translate } from "./i18n";
@@ -64,6 +67,9 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
     ]),
   ]);
   const minutes = (count: number) => t("settings.minutes", { count });
+  const tokenLimitLabel = (count: number) => (count === 0 ? t("settings.unlimited") : compactCount(count));
+  const scopeLabel = (mode: ScopeEnforcement) =>
+    t(mode === "off" ? "workflow.scopeOff" : mode === "warn" ? "workflow.scopeWarn" : "workflow.scopeBlock");
 
   return (
     <View style={{ gap: 24 }}>
@@ -175,6 +181,27 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
               onSave={(integrationVerifyCommand) => save({ ...values, integrationVerifyCommand })}
             />
           </View>
+          <SettingsSelect
+            label={t("settings.scopeEnforcement")}
+            hint={t("settings.scopeEnforcementHint")}
+            value={values.scopeEnforcement}
+            options={SCOPE_ENFORCEMENTS.map((mode) => ({ label: scopeLabel(mode), value: mode }))}
+            onValueChange={(scopeEnforcement) => save({ ...values, scopeEnforcement: scopeEnforcement as ScopeEnforcement })}
+          />
+          <NumberSelect
+            label={t("settings.maxTaskTokens")}
+            format={tokenLimitLabel}
+            value={values.maxTaskTokens}
+            choices={[0, 50_000, 100_000, 250_000, 500_000, 1_000_000, 2_000_000]}
+            onChange={(maxTaskTokens) => save({ ...values, maxTaskTokens })}
+          />
+          <NumberSelect
+            label={t("settings.maxRunTokens")}
+            format={tokenLimitLabel}
+            value={values.maxRunTokens}
+            choices={[0, 200_000, 500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000]}
+            onChange={(maxRunTokens) => save({ ...values, maxRunTokens })}
+          />
           <SettingsSwitch
             label={t("settings.autoStart")}
             hint={t("settings.autoStartHint")}

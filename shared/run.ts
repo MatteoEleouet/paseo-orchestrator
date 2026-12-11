@@ -3,12 +3,14 @@ import { z } from "zod";
 import { LocaleSchema } from "./locale";
 import { PlanSchema } from "./plan";
 import {
+  MAX_TOKEN_BUDGET,
   PatternSchema,
   PerRoleSchema,
   ProfileSchema,
   RoleChoiceSchema,
   RoleFallbacksSchema,
   RoleProfileSchema,
+  ScopeEnforcementSchema,
   WorkflowSchema,
   type Profile,
 } from "./settings";
@@ -65,6 +67,8 @@ export const TaskStateSchema = z.object({
   attempt: z.number().int().default(1),
   /** Why the last attempt did not succeed, told to the next implementer. */
   previousAttempt: z.object({ error: z.string().nullable(), findings: z.array(FindingSchema) }).nullable().default(null),
+  /** Cumulative prompt + output tokens counted for this task across turns. */
+  tokens: z.number().int().nonnegative().default(0),
 });
 export type TaskState = z.infer<typeof TaskStateSchema>;
 
@@ -89,6 +93,9 @@ const StoredWorkflowSchema = WorkflowSchema.extend({
   backgroundWorkers: z.boolean().default(true),
   runVerifyCommand: z.boolean().default(false),
   integrationVerifyCommand: z.string().max(1_000).default(""),
+  scopeEnforcement: ScopeEnforcementSchema.default("off"),
+  maxTaskTokens: z.number().int().min(0).max(MAX_TOKEN_BUDGET).default(0),
+  maxRunTokens: z.number().int().min(0).max(MAX_TOKEN_BUDGET).default(0),
 });
 
 export const RunSchema = z.object({
@@ -345,6 +352,7 @@ export const RunCardSchema = z.object({
       round: z.number(),
       waitingPermission: z.boolean(),
       error: z.string().nullable().optional(),
+      tokens: z.number().int().nonnegative().optional(),
     }),
   ),
   integrationBranch: z.string().nullable(),
@@ -386,13 +394,14 @@ export function toRunCard(run: Run): RunCard {
     },
     workflow: run.workflow,
     goal: run.plan?.goal.slice(0, 1_000) ?? null,
-    tasks: run.tasks.map(({ id, title, status, round, waitingPermission, error }) => ({
+    tasks: run.tasks.map(({ id, title, status, round, waitingPermission, error, tokens }) => ({
       id,
       title,
       status,
       round,
       waitingPermission,
       error: error ? error.slice(0, 300) : null,
+      ...(tokens > 0 ? { tokens } : {}),
     })),
     integrationBranch: run.integration?.branch ?? null,
     baseRef: run.baseRef,

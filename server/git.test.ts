@@ -9,6 +9,7 @@ import {
   applyWorktreeChanges,
   filesWithConflictMarkers,
   freshestBase,
+  isNoisyDiffPath,
   keepLeftovers,
   mergeBranch,
   remoteFor,
@@ -18,6 +19,7 @@ import {
   reviewedState,
   stagedChanges,
   treeChanges,
+  treeOf,
   uncommitSince,
   workingTree,
 } from "./git";
@@ -529,5 +531,62 @@ describe("applyWorktreeChanges", () => {
     assert.equal(conflict.applied, false);
     assert.ok(conflict.error);
     assert.equal(await readFile(join(mainDir, "shared.txt"), "utf8"), "main conflicting edit\n");
+  });
+});
+
+describe("readableDiff prioritization (#28)", () => {
+  it("keeps all files in stat, prioritizes real source files ahead of lockfiles, and omits oversized lockfile diffs cleanly", async () => {
+    assert.equal(isNoisyDiffPath("package-lock.json"), true);
+    assert.equal(isNoisyDiffPath("web/dist/app.min.js"), true);
+    assert.equal(isNoisyDiffPath("src/app.ts"), false);
+
+    const dir = await committedTask({ "app.ts": "export const v = 1;\n", "package-lock.json": "{}\n" });
+    await writeFile(join(dir, "app.ts"), "export const v = 2;\nexport const ok = true;\n");
+    const bigLock = Array.from({ length: 400 }, (_, i) => `  "pkg-${i}": "1.0.${i}"`).join(",\n");
+    await writeFile(join(dir, "package-lock.json"), `{\n${bigLock}\n}\n`);
+
+    const staged = await stagedChanges(dir, "HEAD", { maxChars: 1_500 });
+    assert.match(staged.stat, /app\.ts/);
+    assert.match(staged.stat, /package-lock\.json/);
+    assert.ok(staged.files.includes("app.ts"));
+    assert.ok(staged.files.includes("package-lock.json"));
+    assert.ok(staged.diff.includes("export const ok = true;"));
+    assert.ok(staged.diff.includes("Omitted generated/lockfile diffs"));
+    assert.ok(staged.diff.includes("package-lock.json"));
+    assert.ok(!staged.diff.includes('"pkg-350"'));
+
+    // Even when only a lockfile changes above budget, diff is non-empty (note) so reviewers see something changed.
+    await writeFile(join(dir, "app.ts"), "export const v = 1;\n");
+    const lockOnly = await stagedChanges(dir, "HEAD", { maxChars: 1_500 });
+    assert.notEqual(lockOnly.diff, "");
+    assert.match(lockOnly.diff, /package-lock\.json/);
+
+    // treeChanges also respects maxChars budget.
+    const commitTree = await treeOf(dir, "HEAD");
+    git(dir, "commit", "--quiet", "-m", "lock only");
+    const nextTree = await treeOf(dir, "HEAD");
+    const tc = await treeChanges(dir, commitTree, nextTree, undefined, { maxChars: 1_500 });
+    assert.match(tc.stat, /package-lock\.json/);
+    assert.match(tc.diff, /Omitted generated\/lockfile diffs/);
+
+    // `alwaysInclude` forces a noisy lockfile inline (used when replaying conflict markers in lockfiles).
+    const forced = await treeChanges(dir, commitTree, nextTree, undefined, {
+      maxChars: 100_000,
+      alwaysInclude: ["package-lock.json"],
+    });
+    assert.match(forced.diff, /"pkg-350"/);
+
+    // Monorepo subdirectory cwd still sees changes outside the subdir via :(top) pathspecs.
+    const mono = await committedTask({ "package-lock.json": "{}\n", "shared.txt": "before\n" });
+    await mkdir(join(mono, "packages", "web"), { recursive: true });
+    await writeFile(join(mono, "packages", "web", "page.txt"), "web\n");
+    git(mono, "add", "-A");
+    git(mono, "commit", "--quiet", "-m", "add subdir");
+    await writeFile(join(mono, "shared.txt"), "after\n");
+    const bigMonoLock = Array.from({ length: 400 }, (_, i) => `  "k-${i}": "${i}"`).join(",\n");
+    await writeFile(join(mono, "package-lock.json"), `{\n${bigMonoLock}\n}\n`);
+    const subStaged = await stagedChanges(join(mono, "packages", "web"), "HEAD", { maxChars: 1_500 });
+    assert.ok(subStaged.diff.includes("+after"), subStaged.diff);
+    assert.match(subStaged.diff, /package-lock\.json/);
   });
 });

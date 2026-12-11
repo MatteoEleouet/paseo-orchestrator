@@ -40,7 +40,7 @@ import {
   type Workflow,
 } from "../shared/settings";
 import { isQuotaOrRateLimitError, pickReadOnlyMode } from "../shared/provider";
-import { addUsage, turnUsage, type UsageSnapshot } from "../shared/usage";
+import { addUsage, compactCount, roleTotalTokens, runTotalTokens, turnUsage, type UsageSnapshot } from "../shared/usage";
 import { isBlocking, parseVerdict, type Finding, type Verdict } from "../shared/verdict";
 import {
   agentConfig,
@@ -129,7 +129,10 @@ import {
   redoPrompt,
   reviewerPrompt,
   reviewFollowUpPrompt,
+  scopeFixPrompt,
+  scopeViolationVerdict,
 } from "./prompts";
+import { FixLoopTracker, ModelCooldownCache, failureFingerprint } from "./guardrails";
 import { runVerifyCommand, type VerifyResult } from "./verify";
 import { KeyedQueue } from "./queue";
 import {
@@ -140,7 +143,7 @@ import {
   selectRoles,
   type PlannerSnapshot,
 } from "./roles";
-import { blockedTasks, readyTasks, retryTasks } from "./schedule";
+import { blockedTasks, checkScope, readyTasks, retryTasks, type ScopeCheckResult } from "./schedule";
 import type { RunStore } from "./store";
 import { messageIn, SERVER_TEXT, UserError, type Message, type ServerText } from "./text";
 
@@ -163,10 +166,18 @@ interface Limits
     | "backgroundWorkers"
     | "runVerifyCommand"
     | "integrationVerifyCommand"
+    | "scopeEnforcement"
+    | "maxTaskTokens"
+    | "maxRunTokens"
   > {
   planMs: number;
   implementMs: number;
   reviewMs: number;
+}
+
+interface BudgetState {
+  exceeded: boolean;
+  pausedNoted: boolean;
 }
 
 /** What a task's reviews carry from one round to the next. */
@@ -266,11 +277,16 @@ export class Engine {
   private readonly revisions = new Map<string, { run: Run; resolve(plan: Plan): void }>();
   /** Each agent's usage after its last turn, from which the next turn's own usage is worked out. */
   private readonly usageSeen = new WeakMap<AgentHandle, UsageSnapshot>();
+  /** Shared per-model quota/429 cooldown tracker across parallel tasks and sidekick slots. */
+  private readonly cooldowns: ModelCooldownCache;
 
   constructor(
     private readonly settings: PluginSettings<typeof orchestratorSettings.schema>,
     private readonly store: RunStore,
-  ) {}
+    now: () => number = Date.now,
+  ) {
+    this.cooldowns = new ModelCooldownCache(now);
+  }
 
   /** Resolves the repository a workspace belongs to and loads its run history. */
   async repoOf(paseo: PaseoApi, workspaceId: string): Promise<{ root: string; gitDir: string }> {
@@ -483,6 +499,7 @@ export class Engine {
           if (outcome.ok) return outcome.text;
           const raw = outcome.rawError ?? outcome.error(SERVER_TEXT.en);
           if (!isQuotaOrRateLimitError(raw)) throw new UserError((t) => t.stepFailed(t.advisorTitle(), outcome.error(t)));
+          if (current.provider && current.model) this.cooldowns.mark(modelRef(current.provider, current.model), raw);
           quotaFailedOnKnown = true;
           lastError = outcome.error;
           await archiveAgent(advisor);
@@ -495,16 +512,25 @@ export class Engine {
       const thinking = team.advisor.thinking ?? profile.thinking;
       const advisorFallbacks = workflowOf(settings, team.workflow).fallbacks.planner;
       const primaryAdvisor = { ...profile, ...(thinking ? { thinking } : {}) };
+      const pickedAdvisor = quotaFailedOnKnown
+        ? null
+        : await this.pickAvailableProfile(paseo, settings, "planner", primaryAdvisor, advisorFallbacks, "planner");
+      if (pickedAdvisor?.skippedFrom) {
+        tried.add(modelRef(pickedAdvisor.profile.provider, pickedAdvisor.profile.model));
+      }
+      const advisorCandidate = pickedAdvisor?.profile ?? primaryAdvisor;
       let currentAdvisor: Profile | null = quotaFailedOnKnown
         ? await this.nextFallback(paseo, settings, "planner", tried, "planner", advisorFallbacks)
         : await prepareRoles(
             paseo,
-            { planner: primaryAdvisor, implementer: primaryAdvisor, reviewer: primaryAdvisor },
+            { planner: advisorCandidate, implementer: advisorCandidate, reviewer: advisorCandidate },
             ["planner"],
           )
             .then((prepared) => prepared.planner)
             .catch(async (error) => {
-              if (!isQuotaOrRateLimitError(messageIn("en", error))) throw error;
+              const raw = messageIn("en", error);
+              if (!isQuotaOrRateLimitError(raw)) throw error;
+              this.cooldowns.mark(modelRef(advisorCandidate.provider, advisorCandidate.model), raw);
               lastError = (t) => messageIn(team.locale, error) || t.agentFailed();
               return this.nextFallback(paseo, settings, "planner", tried, "planner", advisorFallbacks);
             });
@@ -540,6 +566,7 @@ export class Engine {
         const raw = outcome.rawError ?? outcome.error(SERVER_TEXT.en);
         await archiveAgent(advisor);
         if (!isQuotaOrRateLimitError(raw)) throw new UserError((t) => t.stepFailed(t.advisorTitle(), outcome.error(t)));
+        this.cooldowns.mark(modelRef(currentAdvisor.provider, currentAdvisor.model), raw);
         lastError = outcome.error;
         currentAdvisor = await this.nextFallback(paseo, settings, "planner", tried, "planner", advisorFallbacks);
       }
@@ -630,6 +657,7 @@ export class Engine {
               );
             } catch (error) {
               if (!(error instanceof QuotaError)) throw error;
+              if (current.provider && current.model) this.cooldowns.mark(modelRef(current.provider, current.model), error.raw);
               quotaFailedOnKnown = true;
               lastError = error.describe;
               await archiveAgent(reviewer);
@@ -640,17 +668,26 @@ export class Engine {
         }
       }
 
+      const pickedReviewer = quotaFailedOnKnown
+        ? null
+        : await this.pickAvailableProfile(paseo, settings, "reviewer", reviewerProfile, workflow.fallbacks.reviewer, "planner");
+      if (pickedReviewer?.skippedFrom) {
+        tried.add(modelRef(pickedReviewer.profile.provider, pickedReviewer.profile.model));
+      }
+      const reviewerCandidate = pickedReviewer?.profile ?? reviewerProfile;
       // Read-only, as a planner: it reads the user's own checkout (or ephemeral worktree).
       let currentReviewer: Profile | null = quotaFailedOnKnown
         ? await this.nextFallback(paseo, settings, "reviewer", tried, "planner", workflow.fallbacks.reviewer)
         : await prepareRoles(
             paseo,
-            { planner: reviewerProfile, implementer: reviewerProfile, reviewer: reviewerProfile },
+            { planner: reviewerCandidate, implementer: reviewerCandidate, reviewer: reviewerCandidate },
             ["planner"],
           )
             .then((prepared) => prepared.planner)
             .catch(async (error) => {
-              if (!isQuotaOrRateLimitError(messageIn("en", error))) throw error;
+              const raw = messageIn("en", error);
+              if (!isQuotaOrRateLimitError(raw)) throw error;
+              this.cooldowns.mark(modelRef(reviewerCandidate.provider, reviewerCandidate.model), raw);
               lastError = (t) => messageIn(team.locale, error) || t.agentFailed();
               return this.nextFallback(paseo, settings, "reviewer", tried, "planner", workflow.fallbacks.reviewer);
             });
@@ -680,6 +717,7 @@ export class Engine {
         } catch (error) {
           await archiveAgent(reviewer);
           if (!(error instanceof QuotaError)) throw error;
+          this.cooldowns.mark(modelRef(currentReviewer.provider, currentReviewer.model), error.raw);
           lastError = error.describe;
           currentReviewer = await this.nextFallback(paseo, settings, "reviewer", tried, "planner", workflow.fallbacks.reviewer);
         }
@@ -736,14 +774,14 @@ export class Engine {
       } else {
         const storedMap = SidekicksMapSchema.safeParse(snapshot.metadata?.[SIDEKICKS_KEY]).data ?? {};
         const legacy = AdvisorRefSchema.safeParse(snapshot.metadata?.[SIDEKICK_KEY]).data;
-        const rawMap: Record<string, { id: string; choice: string }> = {
+        const rawMap: Record<string, SidekickPoolEntry> = {
           ...storedMap,
           ...(legacy && !storedMap.default ? { default: legacy } : {}),
         };
         const poolKeys = Array.from({ length: maxSlots }, (_, idx) => `pool-${idx + 1}`);
         const validPoolSet = new Set(poolKeys);
-        const livePool: Record<string, { id: string; choice: string }> = {};
-        const legacyEntries: Array<[string, { id: string; choice: string }]> = [];
+        const livePool: Record<string, SidekickPoolEntry> = {};
+        const legacyEntries: Array<[string, SidekickPoolEntry]> = [];
         const excessToArchive: AgentHandle[] = [];
         let needsPersist = Boolean(legacy);
 
@@ -823,8 +861,8 @@ export class Engine {
       const mode = picked.mode;
       const chosen = { ...profile, ...(thinking ? { thinking } : {}), ...(mode ? { writeMode: mode } : {}) };
       const prepared = await prepareRoles(paseo, { planner: chosen, implementer: chosen, reviewer: chosen }, ["implementer"]);
-      const activeProfile = prepared.implementer;
-      const initialLabel = modelLabels.get(poolKey) ?? activeProfile.label;
+      const primaryProfile = prepared.implementer;
+      const initialLabel = modelLabels.get(poolKey) ?? primaryProfile.label;
 
       const abortController = new AbortController();
       let resolveDone!: (report: string) => void;
@@ -880,6 +918,20 @@ export class Engine {
         let worktreeHandled = false;
         try {
           if (slotTask.cancelled) return;
+
+          const latestSettings = await this.readSettings();
+          const latestWorkflow = workflowOf(latestSettings, team.workflow);
+          const availProfile = await this.pickAvailableProfile(
+            paseo,
+            latestSettings,
+            "implementer",
+            primaryProfile,
+            latestWorkflow.fallbacks.implementer,
+            "implementer",
+          );
+          const activeProfile = availProfile.profile;
+          const skippedCooldownFrom = availProfile.skippedFrom;
+          slotTask.modelLabel = activeProfile.label;
 
           let workWorkspaceId = workspaceId;
           let workDir = checkout;
@@ -941,7 +993,18 @@ export class Engine {
               if (existingEntry) {
                 const existing = paseo.agents.ref(existingEntry.id);
                 const current = await existing.refresh().then(() => existing.current(), () => null);
-                if (current && !current.archivedAt && existingEntry.choice === choice) {
+                const existingKey = current?.provider && current.model ? modelRef(current.provider, current.model) : null;
+                const activeKey = modelRef(activeProfile.provider, activeProfile.model);
+                const coolingExisting = existingKey ? this.cooldowns.isCoolingDown(existingKey) : false;
+                const fallbackStale = Boolean(existingEntry.fallback && !skippedCooldownFrom);
+                const canReuse =
+                  current &&
+                  !current.archivedAt &&
+                  existingEntry.choice === choice &&
+                  !fallbackStale &&
+                  (!coolingExisting || !skippedCooldownFrom) &&
+                  (!skippedCooldownFrom || existingKey === activeKey);
+                if (canReuse) {
                   return { existing, current };
                 }
                 if (current && !current.archivedAt) await archiveAgent(existing);
@@ -992,9 +1055,9 @@ export class Engine {
                 }
                 await lead.refresh().catch(() => null);
                 const latestStored = SidekicksMapSchema.safeParse(lead.current()?.metadata?.[SIDEKICKS_KEY]).data ?? {};
-                const latestMap: Record<string, { id: string; choice: string }> = {
+                const latestMap: Record<string, { id: string; choice: string; fallback?: boolean }> = {
                   ...latestStored,
-                  [poolKey]: { id: created.id, choice },
+                  [poolKey]: { id: created.id, choice, ...(skippedCooldownFrom ? { fallback: true } : {}) },
                 };
                 try {
                   await saveSidekickPoolOrThrow(lead, latestMap);
@@ -1014,11 +1077,16 @@ export class Engine {
               (error: unknown): TurnOutcome => ({ ok: false, rawError: errorMessage(error), error: () => messageIn(team.locale, error) }),
             );
           let outcome = await turn(worker, start);
-          let fallbackNote: string | undefined;
+          let fallbackNote: string | undefined = skippedCooldownFrom
+            ? text.sidekickCooldownNote(skippedCooldownFrom.label, activeProfile.label)
+            : undefined;
           let reportLabel = activeLabel;
 
           if (!slotTask.cancelled && !outcome.ok && isQuotaOrRateLimitError(outcome.rawError ?? outcome.error(SERVER_TEXT.en))) {
+            const firstRaw = outcome.rawError ?? outcome.error(SERVER_TEXT.en);
+            this.cooldowns.mark(modelRef(currentProvider, currentModel), firstRaw);
             const tried = new Set<string>([
+              modelRef(prepared.implementer.provider, prepared.implementer.model),
               modelRef(activeProfile.provider, activeProfile.model),
               modelRef(currentProvider, currentModel),
             ]);
@@ -1027,6 +1095,8 @@ export class Engine {
             const firstFailedLabel = activeLabel;
             let fallback = await this.nextFallback(paseo, settings, "implementer", tried, "implementer", workflow.fallbacks.implementer);
             while (fallback && !slotTask.cancelled) {
+              currentProvider = fallback.provider;
+              currentModel = fallback.model;
               const replacement = await paseo.workspaces
                 .ref(workWorkspaceId)
                 .agents.create({
@@ -1064,7 +1134,7 @@ export class Engine {
                     if (slotTask.cancelled) return;
                     await lead.refresh().catch(() => null);
                     const latestMap = SidekicksMapSchema.safeParse(lead.current()?.metadata?.[SIDEKICKS_KEY]).data ?? {};
-                    latestMap[poolKey] = { id: replacement.id, choice: latestChoice };
+                    latestMap[poolKey] = { id: replacement.id, choice: latestChoice, fallback: true };
                     await saveSidekickPoolOrThrow(lead, latestMap);
                   })
                   .catch(() => undefined);
@@ -1079,6 +1149,7 @@ export class Engine {
               await archiveAgent(worker);
               slotTask.agent = null;
               if (!isQuotaOrRateLimitError(nextRaw)) break;
+              this.cooldowns.mark(modelRef(fallback.provider, fallback.model), nextRaw);
               fallback = await this.nextFallback(paseo, settings, "implementer", tried, "implementer", workflow.fallbacks.implementer);
             }
           } else if (!slotTask.cancelled && !outcome.ok) {
@@ -1486,8 +1557,15 @@ export class Engine {
   ): Promise<string> {
     const checkout = target?.cwd ?? ((await worker.refresh().then(() => worker.current()?.cwd, () => undefined)) ?? "");
     try {
+      let previousTree: string | null = null;
       for (let round = 0; ; round += 1) {
         const after = await workingTree(checkout);
+        if (round > 0 && previousTree !== null && after === previousTree) {
+          return companionReviewNote(false, [
+            { severity: "blocking", location: "", problem: text.fixLoopStagnation(), fix: "" },
+          ]);
+        }
+        previousTree = after;
         const verdict = await this.reviewCompanion(paseo, leadId, {
           what: "The lead's brief",
           asked: brief,
@@ -1567,7 +1645,23 @@ export class Engine {
     return profile.label !== profile.model ? `${profile.label} (${ref})` : ref;
   }
 
-  /** Resolves the next available, untried fallback profile for `role` when the current model hit a quota/rate limit. */
+  /** Picks `primary` unless it is currently cooling down after a 429/quota limit and a fallback is ready. */
+  private async pickAvailableProfile(
+    paseo: PaseoApi,
+    settings: OrchestratorSettings,
+    role: Role,
+    primary: Profile,
+    refs: readonly string[],
+    accessRole: Role = role,
+  ): Promise<{ profile: Profile; skippedFrom: Profile | null }> {
+    const primaryKey = modelRef(primary.provider, primary.model);
+    if (!this.cooldowns.isCoolingDown(primaryKey)) return { profile: primary, skippedFrom: null };
+    const tried = new Set<string>([primaryKey]);
+    const fallback = await this.nextFallback(paseo, settings, role, tried, accessRole, refs);
+    return fallback ? { profile: fallback, skippedFrom: primary } : { profile: primary, skippedFrom: null };
+  }
+
+  /** Resolves the next available, untried, non-cooling fallback profile for `role`. */
   private async nextFallback(
     paseo: PaseoApi,
     settings: OrchestratorSettings,
@@ -1580,7 +1674,7 @@ export class Engine {
       const profile = resolveProfile(settings.profiles, ref);
       if (!profile) continue;
       const key = modelRef(profile.provider, profile.model);
-      if (tried.has(key)) continue;
+      if (tried.has(key) || this.cooldowns.isCoolingDown(key)) continue;
       tried.add(key);
       const prepared = await prepareRoles(paseo, { planner: profile, implementer: profile, reviewer: profile }, [accessRole]).catch(
         (error: unknown) => {
@@ -2022,6 +2116,7 @@ export class Engine {
     this.checkpoint(run);
 
     const signal = this.signalOf(run);
+    const budgetState: BudgetState = { exceeded: false, pausedNoted: false };
     const running = new Map<string, Promise<void>>();
     for (;;) {
       for (let blocked = blockedTasks(run.tasks); blocked.length > 0; blocked = blockedTasks(run.tasks)) {
@@ -2030,13 +2125,14 @@ export class Engine {
           task.error = textOf(run).dependencyFailed();
         }
       }
-      for (const task of signal.aborted ? [] : readyTasks(run.tasks)) {
+      const budgetPaused = this.noteRunBudgetExceeded(run, limits, budgetState);
+      for (const task of signal.aborted || budgetPaused ? [] : readyTasks(run.tasks)) {
         if (running.size >= limits.parallel) break;
         task.status = "implementing";
         const index = run.tasks.indexOf(task);
         running.set(
           task.id,
-          this.runTask(run, task, index, paseo, limits)
+          this.runTask(run, task, index, paseo, limits, budgetState)
             .catch(async (error: unknown) => {
               task.status = signal.aborted ? "cancelled" : "failed";
               task.error = signal.aborted ? null : messageIn(run.locale, error);
@@ -2063,25 +2159,51 @@ export class Engine {
         run.tasks.filter((task) => task.status === "cancelled").map((task) => this.archiveTaskWorkspace(run, task, paseo)),
       );
     } else {
+      const budgetExceeded = this.noteRunBudgetExceeded(run, limits, budgetState) || budgetState.exceeded;
+      if (budgetExceeded) {
+        for (const task of run.tasks) {
+          if (task.status === "pending" || task.status === "blocked") {
+            task.status = "cancelled";
+          }
+        }
+      }
       const unfinished = run.tasks.filter((task) => task.status !== "done").length;
       let integrationOk = true;
       if (unfinished === 0 && limits.integrationVerifyCommand.trim() !== "") {
-        integrationOk = await this.verifyIntegration(run, paseo, limits);
+        if (budgetExceeded) {
+          run.integrationVerify = { status: "failed", findings: [] };
+          integrationOk = false;
+        } else {
+          integrationOk = await this.verifyIntegration(run, paseo, limits);
+        }
       }
-      if (unfinished === 0 && integrationOk && limits.finalReview) await this.reviewWhole(run, paseo, limits);
-      run.status = unfinished === 0 && integrationOk ? "done" : "failed";
+      const budgetAfterVerify = budgetExceeded || this.noteRunBudgetExceeded(run, limits, budgetState);
+      if (unfinished === 0 && integrationOk && limits.finalReview) {
+        if (budgetAfterVerify) {
+          run.finalReview = { status: "failed", findings: [] };
+        } else {
+          await this.reviewWhole(run, paseo, limits);
+        }
+      }
+      const finalBudgetExceeded = budgetAfterVerify || this.noteRunBudgetExceeded(run, limits, budgetState);
+      const budgetBlockedCheck =
+        finalBudgetExceeded && (run.integrationVerify?.status === "failed" || run.finalReview?.status === "failed");
+      const allCompletedCleanly = unfinished === 0 && integrationOk && !budgetBlockedCheck;
+      run.status = allCompletedCleanly ? "done" : "failed";
       // The commit everything was reviewed up to: delivery ships exactly this, never what was added after.
-      if (unfinished === 0 && integrationOk && run.integration) {
+      if (run.status === "done" && run.integration) {
         run.integration.reviewedTip = await headOf(run.integration.directory).catch(() => undefined);
       }
       run.error =
-        unfinished > 0
-          ? textOf(run).tasksUnfinished(unfinished)
-          : !integrationOk
-            ? textOf(run).integrationVerifyFailed(limits.integrationVerifyCommand.trim())
-            : null;
+        run.status === "done"
+          ? null
+          : finalBudgetExceeded
+            ? textOf(run).runBudgetExceeded(compactCount(runTotalTokens(run.usage)), compactCount(limits.maxRunTokens))
+            : unfinished > 0
+              ? textOf(run).tasksUnfinished(unfinished)
+              : textOf(run).integrationVerifyFailed(limits.integrationVerifyCommand.trim());
       // Whether a pull request can be offered: a repository with no remote has nowhere to push.
-      if (unfinished === 0 && integrationOk) run.remote = await remoteFor(run.repoDir, run.baseRef).catch(() => undefined);
+      if (run.status === "done") run.remote = await remoteFor(run.repoDir, run.baseRef).catch(() => undefined);
     }
     await this.save(run, paseo);
     // A change the final review or post-merge verification did not clear waits for the user on the card.
@@ -2416,7 +2538,14 @@ export class Engine {
     await this.save(run, paseo);
   }
 
-  private async runTask(run: Run, task: TaskState, index: number, paseo: PaseoApi, limits: Limits): Promise<void> {
+  private async runTask(
+    run: Run,
+    task: TaskState,
+    index: number,
+    paseo: PaseoApi,
+    limits: Limits,
+    budgetState: BudgetState,
+  ): Promise<void> {
     const plan = requirePlan(run);
     const planTask = plan.tasks[index];
     const integration = run.integration;
@@ -2457,7 +2586,23 @@ export class Engine {
     let base = await headOf(directory);
     let replayed: string[] = [];
     let currentImplementerProfile = run.roles.implementer;
-    const triedImplementers = new Set<string>([modelRef(currentImplementerProfile.provider, currentImplementerProfile.model)]);
+    const primaryImplKey = modelRef(currentImplementerProfile.provider, currentImplementerProfile.model);
+    const triedImplementers = new Set<string>([primaryImplKey]);
+    if (this.cooldowns.isCoolingDown(primaryImplKey)) {
+      const { settings } = await effectiveSettings(await this.readSettings(), run.repoDir);
+      const avail = await this.pickAvailableProfile(
+        paseo,
+        settings,
+        "implementer",
+        currentImplementerProfile,
+        run.workflow?.fallbacks.implementer ?? settings.fallbacks.implementer,
+      );
+      if (avail.skippedFrom) {
+        run.notes.push(textOf(run).noteCooldownSkipped(textOf(run).role.implementer, avail.skippedFrom.label, avail.profile.label));
+        currentImplementerProfile = avail.profile;
+        triedImplementers.add(modelRef(avail.profile.provider, avail.profile.model));
+      }
+    }
     const startImplementer = async (prompt: string, title: string): Promise<AgentHandle> => {
       for (;;) {
         try {
@@ -2466,7 +2611,9 @@ export class Engine {
           await this.save(run, paseo);
           return worker;
         } catch (error) {
-          if (!isQuotaOrRateLimitError(messageIn("en", error))) throw error;
+          const msg = messageIn("en", error);
+          if (!isQuotaOrRateLimitError(msg)) throw error;
+          this.cooldowns.mark(modelRef(currentImplementerProfile.provider, currentImplementerProfile.model), msg);
           const { settings } = await effectiveSettings(await this.readSettings(), run.repoDir);
           const fallback = await this.nextFallback(
             paseo,
@@ -2485,18 +2632,50 @@ export class Engine {
     };
     const initialPrompt = implementerPrompt(plan, planTask, task.previousAttempt, run.workflow?.instructions.implementer);
     let implementer = await startImplementer(initialPrompt, textOf(run).implementationTitle(task.id));
+    let initialReviewerProfile = run.roles.reviewer;
+    const primaryRevKey = modelRef(initialReviewerProfile.provider, initialReviewerProfile.model);
+    const triedReviewers = new Set<string>([primaryRevKey]);
+    if (limits.review && limits.reviewBy !== "planner" && this.cooldowns.isCoolingDown(primaryRevKey)) {
+      const { settings } = await effectiveSettings(await this.readSettings(), run.repoDir);
+      const avail = await this.pickAvailableProfile(
+        paseo,
+        settings,
+        "reviewer",
+        initialReviewerProfile,
+        run.workflow?.fallbacks.reviewer ?? settings.fallbacks.reviewer,
+      );
+      if (avail.skippedFrom) {
+        run.notes.push(textOf(run).noteCooldownSkipped(textOf(run).role.reviewer, avail.skippedFrom.label, avail.profile.label));
+        initialReviewerProfile = avail.profile;
+        triedReviewers.add(modelRef(avail.profile.provider, avail.profile.model));
+      }
+    }
     const thread: ReviewThread = {
       reviewer: null,
       since: null,
       verdict: null,
-      tried: new Set([modelRef(run.roles.reviewer.provider, run.roles.reviewer.model)]),
-      profile: run.roles.reviewer,
+      tried: triedReviewers,
+      profile: initialReviewerProfile,
+    };
+    const checkTaskBudget = () => {
+      if (limits.maxTaskTokens > 0 && task.tokens >= limits.maxTaskTokens) {
+        throw new UserError((t) => t.taskBudgetExceeded(compactCount(task.tokens), compactCount(limits.maxTaskTokens)));
+      }
+    };
+    const checkRunBudget = () => {
+      if (this.noteRunBudgetExceeded(run, limits, budgetState)) {
+        throw new UserError((t) => t.runBudgetExceeded(compactCount(runTotalTokens(run.usage)), compactCount(limits.maxRunTokens)));
+      }
+    };
+    const checkBudgets = () => {
+      checkTaskBudget();
+      checkRunBudget();
     };
     const runImplementerTurn = async (startTurn: TurnStart, fallbackPrompt: string, step: Message): Promise<string> => {
       for (;;) {
         let outcome: TurnOutcome;
         try {
-          outcome = await this.runWorkerTurn(run, implementer, "implementer", startTurn, turn, currentImplementerProfile.provider);
+          outcome = await this.runWorkerTurn(run, implementer, "implementer", startTurn, turn, currentImplementerProfile.provider, task);
         } catch (error) {
           const msg = messageIn("en", error);
           if (!isQuotaOrRateLimitError(msg)) throw error;
@@ -2509,6 +2688,8 @@ export class Engine {
         if (!isQuotaOrRateLimitError(raw)) {
           throw new UserError((t) => t.stepFailed(step(t), outcome.error(t)));
         }
+        this.cooldowns.mark(modelRef(currentImplementerProfile.provider, currentImplementerProfile.model), raw);
+        checkBudgets();
         const { settings } = await effectiveSettings(await this.readSettings(), run.repoDir);
         const fallback = await this.nextFallback(
           paseo,
@@ -2533,9 +2714,11 @@ export class Engine {
     try {
       // What the implementer last said: when it changed nothing, the task fails with its reason.
       let said = await runImplementerTurn((ms) => implementer.waitForFinish(ms), initialPrompt, (t) => t.implementation());
+      checkTaskBudget();
 
       // Once per attempt, a task its implementer could not get through review goes to the planner's model.
       let escalated = false;
+      const loopTracker = new FixLoopTracker();
       // A review can end without a reviewer (markers left, nothing changed): summaries add up until one reads them.
       const changed = (summary: string) => {
         thread.since = { summary: [thread.since?.summary, summary].filter(Boolean).join("\n") };
@@ -2543,11 +2726,13 @@ export class Engine {
       for (let replays = 0; ; replays += 1) {
         for (;;) {
           this.checkpoint(run);
+          thread.shownTree = undefined;
           // The verification and review must judge the branch that merges.
           await requireBranch(directory, branch);
-          const staged = await stagedChanges(directory, base);
+          const staged = await stagedChanges(directory, base, { alwaysInclude: replayed });
           let verdict: Verdict;
           let failedVerify: VerifyResult | null = null;
+          let failedScope: ScopeCheckResult | null = null;
           if (staged.diff === "") {
             verdict = NO_CHANGES_VERDICT;
           } else {
@@ -2555,58 +2740,76 @@ export class Engine {
             if (marked.length > 0) {
               verdict = conflictMarkersVerdict(marked);
             } else {
-              let verifyEvidence: VerifyEvidence | null = null;
-              if (limits.runVerifyCommand && planTask.verify.trim() !== "") {
-                const shownBeforeVerify = await reviewedState(directory);
-                thread.shownTree = shownBeforeVerify.tree;
-                task.status = "verifying";
-                await this.save(run, paseo);
-                const verifyResult = await runVerifyCommand(directory, planTask.verify, {
-                  timeoutMs: limits.reviewMs,
-                  signal: this.signalOf(run),
-                });
-                await restoreReviewedState(directory, shownBeforeVerify, "verification");
-                this.checkpoint(run);
-                if (!verifyResult.ok) {
-                  verdict = verifyFailedVerdict(verifyResult);
-                  failedVerify = verifyResult;
-                } else {
-                  verifyEvidence = {
-                    command: verifyResult.command,
-                    durationMs: verifyResult.durationMs,
-                    output: verifyResult.output,
-                  };
-                }
-              }
-              if (!failedVerify) {
-                if (!limits.review) {
-                  verdict = { verdict: "OK", findings: [] };
-                } else {
-                  task.status = "reviewing";
+              const scopeCheck =
+                limits.scopeEnforcement === "off"
+                  ? null
+                  : checkScope(staged.files, planTask.files, plan.outOfScope);
+              const scopeViolated =
+                scopeCheck !== null && (scopeCheck.outOfScope.length > 0 || scopeCheck.undeclared.length > 0);
+              if (scopeViolated && limits.scopeEnforcement === "block") {
+                verdict = scopeViolationVerdict(scopeCheck, planTask.files);
+                failedScope = scopeCheck;
+              } else {
+                const scopeWarning = scopeViolated && limits.scopeEnforcement === "warn" ? scopeCheck : null;
+                let verifyEvidence: VerifyEvidence | null = null;
+                if (limits.runVerifyCommand && planTask.verify.trim() !== "") {
+                  const shownBeforeVerify = await reviewedState(directory);
+                  thread.shownTree = shownBeforeVerify.tree;
+                  task.status = "verifying";
                   await this.save(run, paseo);
-                  verdict = await this.review(
-                    run,
-                    task,
-                    planTask,
-                    workspace,
-                    directory,
-                    limits,
-                    { base, replayed },
-                    thread,
-                    paseo,
-                    staged,
-                    verifyEvidence,
-                  );
+                  const verifyResult = await runVerifyCommand(directory, planTask.verify, {
+                    timeoutMs: limits.reviewMs,
+                    signal: this.signalOf(run),
+                  });
+                  await restoreReviewedState(directory, shownBeforeVerify, "verification");
+                  this.checkpoint(run);
+                  if (!verifyResult.ok) {
+                    verdict = verifyFailedVerdict(verifyResult);
+                    failedVerify = verifyResult;
+                  } else {
+                    verifyEvidence = {
+                      command: verifyResult.command,
+                      durationMs: verifyResult.durationMs,
+                      output: verifyResult.output,
+                    };
+                  }
+                }
+                if (!failedVerify) {
+                  if (!limits.review) {
+                    verdict = { verdict: "OK", findings: [] };
+                  } else {
+                    checkBudgets();
+                    task.status = "reviewing";
+                    await this.save(run, paseo);
+                    verdict = await this.review(
+                      run,
+                      task,
+                      planTask,
+                      workspace,
+                      directory,
+                      limits,
+                      { base, replayed },
+                      thread,
+                      paseo,
+                      staged,
+                      verifyEvidence,
+                      scopeWarning,
+                    );
+                    checkTaskBudget();
+                  }
                 }
               }
             }
           }
           task.verdict = verdict!;
           if (!isBlocking(verdict!)) break;
-          if (task.round >= limits.fixRounds && limits.escalate && !escalated) {
-            // As Devin Fusion's lead takes work back: the stronger model goes on from the work in this worktree.
+
+          const currentTree = thread.shownTree ?? (await reviewedState(directory)).tree;
+          const loopBreak = loopTracker.record(currentTree, failureFingerprint(verdict!, failedVerify), task.round);
+          const triggerEscalate = async (earlyNote: boolean) => {
+            checkBudgets();
             escalated = true;
-            // The planner's model is checked first: if it cannot take over, the implementer still holds the task.
+            loopTracker.reset();
             const takeover = await this.escalationProfile(run, paseo);
             await archiveAgent(implementer);
             this.activeOf(run).workers.delete(implementer);
@@ -2622,29 +2825,67 @@ export class Engine {
             );
             task.implementerAgentId = implementer.id;
             task.status = "fixing";
-            run.notes.push(textOf(run).noteEscalated(task.title));
+            run.notes.push(
+              earlyNote ? textOf(run).noteCircuitBreakerEscalated(task.title) : textOf(run).noteEscalated(task.title),
+            );
             await this.save(run, paseo);
             const escalation = implementer;
-            said = await this.turn(run, escalation, "implementer", (ms) => escalation.waitForFinish(ms), turn, (t) => t.escalation());
+            said = await this.turn(
+              run,
+              escalation,
+              "implementer",
+              (ms) => escalation.waitForFinish(ms),
+              turn,
+              (t) => t.escalation(),
+              takeover.provider,
+              task,
+            );
+            checkTaskBudget();
             changed(said);
+          };
+
+          if (loopBreak && task.round < limits.fixRounds) {
+            if (limits.escalate && !escalated) {
+              await triggerEscalate(true);
+              continue;
+            }
+            throw new UserError(
+              loopBreak.kind === "oscillation"
+                ? (t) => t.fixLoopOscillation(loopBreak.firstRound)
+                : (t) => t.fixLoopStagnation(),
+            );
+          }
+
+          if (task.round >= limits.fixRounds && limits.escalate && !escalated) {
+            await triggerEscalate(false);
             continue;
           }
           if (task.round >= limits.fixRounds) {
             // An implementer that changed nothing has said why, as its rules ask: that is the task's failure.
             const reason = said.trim().slice(0, 1_000);
             if (verdict! === NO_CHANGES_VERDICT && reason) throw new UserError((t) => t.implementerStopped(reason));
+            if (failedScope) {
+              const badFiles = [...failedScope.outOfScope.map((e) => e.file), ...failedScope.undeclared];
+              throw new UserError((t) => t.scopeViolation(badFiles.join(", ")));
+            }
             if (failedVerify) throw new UserError((t) => t.verificationFailed(failedVerify!.command, failedVerify!.output.slice(0, 500)));
             throw new UserError((t) => t.findingsRemain());
           }
+          checkBudgets();
           task.round += 1;
           task.status = "fixing";
           await this.save(run, paseo);
-          const fix = failedVerify ? verifyFixPrompt(failedVerify) : fixPrompt(verdict!);
+          const fix = failedScope
+            ? scopeFixPrompt(failedScope, planTask.files)
+            : failedVerify
+              ? verifyFixPrompt(failedVerify)
+              : fixPrompt(verdict!);
           said = await runImplementerTurn(
             (ms) => implementer.run(fix, { timeoutMs: ms }),
             implementerPrompt(plan, planTask, { error: null, findings: verdict!.findings }, run.workflow?.instructions.implementer),
             (t) => t.fix(),
           );
+          checkTaskBudget();
           changed(said);
         }
 
@@ -2667,6 +2908,7 @@ export class Engine {
         );
         if (conflicts.length === 0) break;
         if (replays >= MAX_REPLAYS) throw new UserError((t) => t.mergeConflict(integration.branch, conflicts));
+        checkBudgets();
         // Another task merged first and changed the same lines: the implementer reconciles, then a fresh review.
         task.status = "resolving";
         await this.save(run, paseo);
@@ -2674,6 +2916,7 @@ export class Engine {
         base = await headOf(directory);
         // The replayed task is new work to review: it gets its own fix rounds.
         task.round = 0;
+        loopTracker.reset();
         replayed = replay.redo ? [] : replay.conflicts;
         const prompt = replay.redo
           ? redoPrompt(integration.branch, replay.files)
@@ -2689,6 +2932,7 @@ export class Engine {
               )
             : "",
         );
+        checkTaskBudget();
       }
       task.status = "done";
       await this.save(run, paseo);
@@ -2753,8 +2997,9 @@ export class Engine {
     paseo: PaseoApi,
     preStaged?: { stat: string; diff: string },
     verifyEvidence?: VerifyEvidence | null,
+    scopeWarning?: ScopeCheckResult | null,
   ): Promise<Verdict> {
-    const { stat, diff } = preStaged ?? (await stagedChanges(directory, scope.base));
+    const { stat, diff } = preStaged ?? (await stagedChanges(directory, scope.base, { alwaysInclude: scope.replayed }));
     if (diff === "") return NO_CHANGES_VERDICT;
     // Elsewhere, a line that looks like a marker may be the task's content, such as docs about git.
     const marked = filesWithConflictMarkers(diff).filter((file) => scope.replayed.includes(file));
@@ -2776,7 +3021,7 @@ export class Engine {
       // what it meant. One review at a time in its conversation, sent as the implementer's message so it waits
       // for the planner's current turn instead of cutting it off.
       const asked = thread.verdict && isBlocking(thread.verdict) ? thread.verdict.findings : [];
-      const prompt = plannerReviewPrompt(requirePlan(run), planTask, stat, diff, asked, since?.summary ?? "", verifyEvidence);
+      const prompt = plannerReviewPrompt(requirePlan(run), planTask, stat, diff, asked, since?.summary ?? "", verifyEvidence, scopeWarning);
       const send = { sourceAgentId: task.implementerAgentId ?? undefined, activeTurnBehavior: "queue" as const };
       verdict = await this.plannerReviews.run(plannerId, async () => {
         // A review still queued when the run was cancelled is not posted into the planner's conversation.
@@ -2784,10 +3029,25 @@ export class Engine {
         const planner = this.plannerHandle(paseo, run, plannerId);
         // Sent only once the conversation is free: a permission the user is answering is never the review's to refuse.
         await this.idle(run, planner, limits.reviewMs);
-        return this.askJson(run, planner, "planner", (ms) => planner.run(prompt, { timeoutMs: ms, ...send }), parseVerdict, answer, send);
+        return this.askJson(run, planner, "planner", (ms) => planner.run(prompt, { timeoutMs: ms, ...send }), parseVerdict, answer, send, undefined, task);
       });
     } else {
       for (;;) {
+        if (!thread.reviewer && this.cooldowns.isCoolingDown(modelRef(thread.profile.provider, thread.profile.model))) {
+          const { settings } = await effectiveSettings(await this.readSettings(), run.repoDir);
+          const avail = await this.pickAvailableProfile(
+            paseo,
+            settings,
+            "reviewer",
+            thread.profile,
+            run.workflow?.fallbacks.reviewer ?? settings.fallbacks.reviewer,
+          );
+          if (avail.skippedFrom) {
+            run.notes.push(textOf(run).noteCooldownSkipped(textOf(run).role.reviewer, avail.skippedFrom.label, avail.profile.label));
+            thread.profile = avail.profile;
+            thread.tried.add(modelRef(avail.profile.provider, avail.profile.model));
+          }
+        }
         const currentReviewer = thread.reviewer;
         let createdReviewer: AgentHandle | null = null;
         try {
@@ -2797,7 +3057,7 @@ export class Engine {
             const replayed = currentReviewer.base !== scope.base;
             const delta = replayed ? null : await treeChanges(directory, currentReviewer.tree, shown.tree).catch(() => null);
             const changes = delta && delta.diff.length < diff.length ? { ...delta, whole: false } : { stat, diff, whole: true };
-            const prompt = reviewFollowUpPrompt(replayed ? "replay" : "fix", since.summary, changes, verifyEvidence);
+            const prompt = reviewFollowUpPrompt(replayed ? "replay" : "fix", since.summary, changes, verifyEvidence, scopeWarning);
             verdict = await this.askJson(
               run,
               currentReviewer.agent,
@@ -2807,6 +3067,7 @@ export class Engine {
               answer,
               {},
               thread.profile.provider,
+              task,
             );
             Object.assign(currentReviewer, { tree: shown.tree, base: scope.base });
           } else {
@@ -2827,6 +3088,7 @@ export class Engine {
                   earlier,
                   run.workflow?.instructions.reviewer,
                   verifyEvidence,
+                  scopeWarning,
                 ),
               },
               thread.profile,
@@ -2843,6 +3105,7 @@ export class Engine {
               answer,
               {},
               thread.profile.provider,
+              task,
             );
             if (limits.freshReviewer) {
               thread.reviewer = null;
@@ -2861,6 +3124,7 @@ export class Engine {
             }
             throw error;
           }
+          this.cooldowns.mark(modelRef(thread.profile.provider, thread.profile.model), msg);
           const failedReviewer = createdReviewer ?? currentReviewer?.agent ?? null;
           if (failedReviewer) {
             await archiveAgent(failedReviewer);
@@ -2930,9 +3194,10 @@ export class Engine {
     start: TurnStart,
     options: Omit<TurnOptions, "signal">,
     provider?: string,
+    task?: TaskState,
   ): Promise<TurnOutcome> {
     const outcome = await finishTurn(agent, start, { ...options, signal: this.signalOf(run) });
-    this.recordUsage(run, role, agent, provider);
+    this.recordUsage(run, role, agent, provider, task);
     // The planner is never archived by a failed turn: it is the user's conversation, or the run's own planner.
     if (!outcome.ok && agent !== this.active.get(run.id)?.planner && agent.id !== run.plannerAgentId) {
       await archiveAgent(agent);
@@ -2949,18 +3214,34 @@ export class Engine {
     options: Omit<TurnOptions, "signal">,
     step: Message,
     provider?: string,
+    task?: TaskState,
   ): Promise<string> {
-    const outcome = await this.runWorkerTurn(run, agent, role, start, options, provider);
+    const outcome = await this.runWorkerTurn(run, agent, role, start, options, provider, task);
     if (outcome.ok) return outcome.text;
     throw new UserError((t) => t.stepFailed(step(t), outcome.error(t)));
   }
 
-  /** Adds what the agent's last turn sent to its role's total; the next save keeps it. */
-  private recordUsage(run: Run, role: Role, agent: AgentHandle, provider = run.roles[role].provider): void {
+  /** Adds what the agent's last turn sent to its role's total (and task total when given); the next save keeps it. */
+  private recordUsage(run: Run, role: Role, agent: AgentHandle, provider = run.roles[role].provider, task?: TaskState): void {
     const current = agent.lastUsage;
     const turn = turnUsage(provider, this.usageSeen.get(agent) ?? null, current);
     if (current) this.usageSeen.set(agent, current);
-    if (turn) run.usage[role] = addUsage(run.usage[role], turn);
+    if (turn) {
+      run.usage[role] = addUsage(run.usage[role], turn);
+      if (task) task.tokens = (task.tokens ?? 0) + Math.round(roleTotalTokens(turn));
+    }
+  }
+
+  private noteRunBudgetExceeded(run: Run, limits: Limits, budgetState: BudgetState): boolean {
+    if (limits.maxRunTokens <= 0) return false;
+    const used = runTotalTokens(run.usage);
+    if (used < limits.maxRunTokens) return false;
+    budgetState.exceeded = true;
+    if (!budgetState.pausedNoted) {
+      budgetState.pausedNoted = true;
+      run.notes.push(textOf(run).noteRunBudgetPaused(compactCount(used), compactCount(limits.maxRunTokens)));
+    }
+    return true;
   }
 
   /** Runs a turn that must answer with JSON, and gives the agent one chance to fix an unreadable answer. */
@@ -2973,13 +3254,14 @@ export class Engine {
     options: Omit<TurnOptions, "signal" | "access">,
     send: { sourceAgentId?: string; activeTurnBehavior?: "queue" } = {},
     provider?: string,
+    task?: TaskState,
   ): Promise<T> {
     const turn = { ...options, access: ROLE_ACCESS[role] };
-    const first = parse(await this.turn(run, agent, role, firstTurn, turn, (t) => t.answer(), provider));
+    const first = parse(await this.turn(run, agent, role, firstTurn, turn, (t) => t.answer(), provider, task));
     if (first.ok) return first.value;
     const correction = jsonCorrectionPrompt(first.error);
     const second = parse(
-      await this.turn(run, agent, role, (ms) => agent.run(correction, { timeoutMs: ms, ...send }), turn, (t) => t.correctedAnswer(), provider),
+      await this.turn(run, agent, role, (ms) => agent.run(correction, { timeoutMs: ms, ...send }), turn, (t) => t.correctedAnswer(), provider, task),
     );
     if (!second.ok) throw new UserError((t) => t.unusableAnswer(second.error));
     return second.value;
@@ -3052,11 +3334,11 @@ export class Engine {
   }
 }
 
-function saveSidekickPool(lead: AgentHandle, pool: Record<string, { id: string; choice: string }>): Promise<void> {
+function saveSidekickPool(lead: AgentHandle, pool: Record<string, SidekickPoolEntry>): Promise<void> {
   return saveSidekickPoolOrThrow(lead, pool).catch(() => undefined);
 }
 
-function saveSidekickPoolOrThrow(lead: AgentHandle, pool: Record<string, { id: string; choice: string }>): Promise<void> {
+function saveSidekickPoolOrThrow(lead: AgentHandle, pool: Record<string, SidekickPoolEntry>): Promise<void> {
   return lead.setMetadata({ [SIDEKICKS_KEY]: pool, [SIDEKICK_KEY]: null });
 }
 
@@ -3155,7 +3437,8 @@ function waitWithinBudget(promise: Promise<unknown>, timeoutMs: number, signal?:
 }
 
 /** What an executor keeps of its advisor: its id, and the model it was started with. */
-const AdvisorRefSchema = z.object({ id: z.string(), choice: z.string() });
+const AdvisorRefSchema = z.object({ id: z.string(), choice: z.string(), fallback: z.boolean().optional() });
+type SidekickPoolEntry = z.infer<typeof AdvisorRefSchema>;
 const SidekicksMapSchema = z.record(z.string(), AdvisorRefSchema);
 
 /** Internal signal used by `reviewCompanion` so quota errors can trigger a fallback reviewer. */
@@ -3240,6 +3523,7 @@ function initialTask(task: PlanTask): TaskState {
     error: null,
     attempt: 1,
     previousAttempt: null,
+    tokens: 0,
   };
 }
 
@@ -3258,6 +3542,9 @@ function limitsOf(settings: OrchestratorSettings, workflow: Workflow = workflowO
     backgroundWorkers: workflow.backgroundWorkers,
     runVerifyCommand: workflow.runVerifyCommand,
     integrationVerifyCommand: workflow.integrationVerifyCommand,
+    scopeEnforcement: workflow.scopeEnforcement,
+    maxTaskTokens: workflow.maxTaskTokens,
+    maxRunTokens: workflow.maxRunTokens,
     planMs: minutes(settings.timeoutMinutes.plan),
     implementMs: minutes(settings.timeoutMinutes.implement),
     reviewMs: minutes(settings.timeoutMinutes.review),

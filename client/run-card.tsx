@@ -6,7 +6,7 @@ import { Text, View } from "react-native";
 import { errorMessage } from "../shared/format";
 import { approveRun, cancelRun, isActive, syncComposerTeam, type RunCard } from "../shared/run";
 import { COMPOSER_TEAM_KEY, ROLES } from "../shared/settings";
-import { cachedShare, compactCount } from "../shared/usage";
+import { cachedShare, compactCount, runTotalTokens } from "../shared/usage";
 import { useText } from "./i18n";
 import { FollowUpActions } from "./follow-up-actions";
 import { Button, RoleChips, StatusDot } from "./kit";
@@ -59,6 +59,8 @@ export function RunCardView({ agentId, item, theme, layout }: PluginTimelineItem
     [theme, layout.compact, card.status],
   );
   const cancellable = waiting || isActive(card.status);
+  const usedTokens = runTotalTokens(card.usage);
+  const budgetLimit = card.workflow?.maxRunTokens ?? 0;
 
   return (
     <View style={styles.card}>
@@ -79,7 +81,10 @@ export function RunCardView({ agentId, item, theme, layout }: PluginTimelineItem
             <Text style={styles.taskTitle} numberOfLines={1}>
               {task.title}
             </Text>
-            <Text style={styles.muted}>{taskStatusLabel(t, task)}</Text>
+            <Text style={styles.muted}>
+              {taskStatusLabel(t, task)}
+              {task.tokens ? ` · ${t("run.taskTokens", { tokens: compactCount(task.tokens) })}` : ""}
+            </Text>
           </View>
           {task.error && (task.status === "failed" || task.status === "blocked") ? (
             <Text style={[styles.error, { paddingLeft: 16, fontSize: 12 }]} numberOfLines={2}>
@@ -101,6 +106,22 @@ export function RunCardView({ agentId, item, theme, layout }: PluginTimelineItem
             );
           })
         : null}
+      {budgetLimit > 0 ? (
+        <Text
+          style={
+            usedTokens >= budgetLimit
+              ? styles.error
+              : usedTokens >= budgetLimit * 0.8
+                ? { color: theme.colors.statusWarning, fontSize: 13 }
+                : styles.muted
+          }
+        >
+          {t(usedTokens >= budgetLimit ? "run.budgetExceeded" : "run.budgetUsage", {
+            used: compactCount(usedTokens),
+            limit: compactCount(budgetLimit),
+          })}
+        </Text>
+      ) : null}
       {card.error ? <Text style={styles.error}>{card.error}</Text> : null}
       {card.checks?.plan ? (
         <Text style={styles.muted}>{t("workflow.checkLine", { check: t("workflow.checkPlan"), state: t(`check.${card.checks.plan}`) })}</Text>
