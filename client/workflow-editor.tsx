@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Modal as NativeModal, Pressable, ScrollView, Switch, Text, View } from "react-native";
 import { DELIVERIES, type Delivery } from "../shared/settings";
 import type { ModelCatalog } from "./catalog";
@@ -332,6 +332,77 @@ export function InstructionsField({
           textAlignVertical: "top",
         }}
       />
+    </View>
+  );
+}
+
+/** Single-line command input that normalizes whitespace and commits once per change on blur/submit. */
+export function CommandField({
+  theme,
+  value,
+  placeholder,
+  label,
+  hint,
+  isDefault = true,
+  onReset,
+  onSave,
+}: {
+  theme: PluginTheme;
+  value: string;
+  placeholder: string;
+  label?: string;
+  hint?: string;
+  isDefault?: boolean;
+  onReset?: () => void;
+  onSave(text: string): void;
+}) {
+  const { t } = useText();
+  const [text, setText] = useState(value);
+  const [shown, setShown] = useState(value);
+  const committed = useRef(value);
+  if (value !== shown) {
+    setShown(value);
+    setText(value);
+    committed.current = value;
+  }
+  const commit = () => {
+    const trimmed = text.trim();
+    if (trimmed !== text) setText(trimmed);
+    if (trimmed === committed.current) return;
+    committed.current = trimmed;
+    onSave(trimmed);
+  };
+  return (
+    <View style={{ gap: 6 }}>
+      {label ? <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>{label}</Text> : null}
+      <TextInput
+        value={text}
+        onChangeText={setText}
+        onBlur={commit}
+        onSubmitEditing={commit}
+        placeholder={placeholder}
+        placeholderTextColor={theme.colors.foregroundMuted}
+        accessibilityLabel={label ?? placeholder}
+        maxLength={1000}
+        autoCapitalize="none"
+        autoCorrect={false}
+        style={{
+          paddingHorizontal: 10,
+          paddingVertical: 8,
+          borderRadius: 10,
+          borderWidth: 1,
+          borderColor: theme.colors.border,
+          backgroundColor: theme.colors.surface0,
+          color: theme.colors.foreground,
+          fontSize: 13,
+        }}
+      />
+      {hint ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{hint}</Text> : null}
+      {isDefault || !onReset ? null : (
+        <Pressable accessibilityRole="button" onPress={onReset} style={{ alignSelf: "flex-start" }}>
+          <Text style={{ color: theme.colors.accent, fontSize: 11, fontWeight: "600" }}>{t("workflow.reset")}</Text>
+        </Pressable>
+      )}
     </View>
   );
 }

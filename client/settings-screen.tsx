@@ -17,7 +17,7 @@ import {
   type RoleChoice,
 } from "../shared/settings";
 import { useModelCatalog } from "./catalog";
-import { FallbackEditor, InstructionsField } from "./workflow-editor";
+import { CommandField, FallbackEditor, InstructionsField } from "./workflow-editor";
 import { useText, type Translate } from "./i18n";
 import { deliveryLabel, workflowSteps } from "./presentation";
 import { ProfileForm } from "./profile-form";
@@ -153,6 +153,28 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
             value={values.companionReview}
             onValueChange={(companionReview) => save({ ...values, companionReview })}
           />
+          <SettingsSwitch
+            label={t("settings.backgroundWorkers")}
+            hint={t("settings.backgroundWorkersHint")}
+            value={values.backgroundWorkers}
+            onValueChange={(backgroundWorkers) => save({ ...values, backgroundWorkers })}
+          />
+          <SettingsSwitch
+            label={t("settings.runVerifyCommand")}
+            hint={t("settings.runVerifyCommandHint")}
+            value={values.runVerifyCommand}
+            onValueChange={(runVerifyCommand) => save({ ...values, runVerifyCommand })}
+          />
+          <View style={{ padding: 12 }}>
+            <CommandField
+              theme={theme}
+              label={t("settings.integrationVerifyCommand")}
+              hint={t("settings.integrationVerifyCommandHint")}
+              placeholder={t("settings.integrationVerifyCommandPlaceholder")}
+              value={values.integrationVerifyCommand}
+              onSave={(integrationVerifyCommand) => save({ ...values, integrationVerifyCommand })}
+            />
+          </View>
           <SettingsSwitch
             label={t("settings.autoStart")}
             hint={t("settings.autoStartHint")}

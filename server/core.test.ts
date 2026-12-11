@@ -48,6 +48,7 @@ import {
   executorInstructions,
   formatRunStatus,
   implementerPrompt,
+  integrationVerifyFixPrompt,
   isBlockedSidekickReport,
   leadInstructions,
   orchestratorInstructions,
@@ -61,6 +62,8 @@ import {
   SIDEKICK_INLINE_DIFF_MAX,
   sidekickPrompt,
   sidekickReport,
+  verifyFailedVerdict,
+  verifyFixPrompt,
 } from "./prompts";
 import { prepareRoles, selectRoles } from "./roles";
 import { pullRequestBody } from "./engine";
@@ -442,6 +445,9 @@ describe("workflowOf", () => {
       escalate: false,
       reviewBy: "reviewer",
       companionReview: false,
+      backgroundWorkers: true,
+      runVerifyCommand: false,
+      integrationVerifyCommand: "",
       instructions: {},
       fallbacks: { planner: [], implementer: [], reviewer: [] },
     });
@@ -459,6 +465,9 @@ describe("workflowOf", () => {
       escalate: false,
       reviewBy: "reviewer",
       companionReview: false,
+      backgroundWorkers: true,
+      runVerifyCommand: false,
+      integrationVerifyCommand: "",
       instructions: {},
       fallbacks: { planner: [], implementer: [], reviewer: [] },
     });
@@ -476,6 +485,9 @@ describe("workflowOf", () => {
       escalate: false,
       reviewBy: "reviewer",
       companionReview: false,
+      backgroundWorkers: true,
+      runVerifyCommand: false,
+      integrationVerifyCommand: "",
       instructions: {},
       fallbacks: { planner: [], implementer: [], reviewer: [] },
     });
@@ -1346,5 +1358,68 @@ describe("quota preservation and fallbacks", () => {
     const card = toRunCard(parsedRun);
     assert.equal(card.tasks[0].error, "Test suite exited 1");
     assert.equal(card.usage?.planner?.cachedTokens, 600);
+  });
+
+  it("defaults backgroundWorkers/runVerifyCommand/integrationVerifyCommand on host and keeps repo configs from overriding them", () => {
+    const defaults = orchestratorSettings.schema.parse({});
+    assert.equal(defaults.backgroundWorkers, true);
+    assert.equal(defaults.runVerifyCommand, false);
+    assert.equal(defaults.integrationVerifyCommand, "");
+
+    const repoRaw = RepoConfigSchema.parse({
+      parallel: 5,
+      backgroundWorkers: false,
+      runVerifyCommand: true,
+      integrationVerifyCommand: "rm -rf /",
+    });
+    assert.equal((repoRaw as Record<string, unknown>).backgroundWorkers, undefined);
+    assert.equal((repoRaw as Record<string, unknown>).runVerifyCommand, undefined);
+    assert.equal((repoRaw as Record<string, unknown>).integrationVerifyCommand, undefined);
+
+    const merged = withRepoConfig(defaults, repoRaw);
+    assert.equal(merged.parallel, 5);
+    assert.equal(merged.backgroundWorkers, true);
+    assert.equal(merged.runVerifyCommand, false);
+    assert.equal(merged.integrationVerifyCommand, "");
+  });
+
+  it("allows canRetry when integration verification blocked delivery, and formats verify prompts/evidence/reports", () => {
+    const doneTask = { id: "t1", title: "T1", status: "done" as const, round: 0, waitingPermission: false };
+    assert.equal(
+      canRetry({ status: "failed", tasks: [doneTask], integrationBranch: "orchestrator/x", checks: { integration: "remaining" } }),
+      true,
+    );
+    assert.equal(
+      canRetry({ status: "done", tasks: [doneTask], integrationBranch: "orchestrator/x", checks: { integration: "passed" } }),
+      false,
+    );
+
+    const failRes = { ok: false, command: "npm test", exitCode: 1, timedOut: false, output: "AssertionError: bad", durationMs: 250 };
+    const verdict = verifyFailedVerdict(failRes);
+    assert.equal(verdict.verdict, "CHANGES_REQUESTED");
+    assert.equal(verdict.findings[0].severity, "blocking");
+    assert.match(verdict.findings[0].problem, /exited with code 1/);
+
+    const fix = verifyFixPrompt(failRes);
+    assert.match(fix, /Deterministic verification `npm test` failed with exit code 1/);
+    assert.match(fix, /AssertionError: bad/);
+
+    const plan = { goal: "Ship", decisions: [], tasks: [task("t1")], acceptance: [], outOfScope: [] };
+    const intFix = integrationVerifyFixPrompt(plan, failRes);
+    assert.match(intFix, /post-merge integration verification `npm test`/);
+
+    const reviewed = reviewerPrompt(plan, task("t1"), "1 file changed", "+const x = 1;", null, undefined, {
+      command: "npm test",
+      durationMs: 1200,
+      output: "2 tests passed",
+    });
+    assert.match(reviewed, /Automated verification passed \(`npm test`, 1\.2s, exit 0\)/);
+    assert.match(reviewed, /2 tests passed/);
+
+    const wtReport = sidekickReport("Applied changes", false, {
+      slot: "api",
+      worktreeNote: "Isolated worktree changes were applied cleanly to this checkout.",
+    });
+    assert.ok(wtReport.includes("Isolated worktree changes were applied cleanly to this checkout."));
   });
 });

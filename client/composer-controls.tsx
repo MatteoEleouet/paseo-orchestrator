@@ -73,6 +73,7 @@ import type { TeamRow } from "./team-editor";
 import { builtInWorkflowText, deliveryHint, deliveryLabel, workflowSteps } from "./presentation";
 import { WorkflowPicker } from "./workflow-picker";
 import {
+  CommandField,
   DeliveryChoice,
   FallbackEditor,
   InstructionsField,
@@ -573,6 +574,12 @@ function ComposerWorkflowEditor({
           <OptionRow {...option("escalate")} label={t("workflow.escalate")} hint={t("workflow.escalateHint")}>
             <OptionSwitch theme={theme} value={workflow.escalate} onChange={(value) => set("escalate", value)} />
           </OptionRow>
+          <OptionRow {...option("runVerifyCommand")} label={t("workflow.runVerifyCommand")} hint={t("workflow.runVerifyCommandHint")}>
+            <OptionSwitch theme={theme} value={workflow.runVerifyCommand} onChange={(value) => set("runVerifyCommand", value)} />
+          </OptionRow>
+          <OptionRow {...option("backgroundWorkers")} label={t("workflow.backgroundWorkers")} hint={t("workflow.backgroundWorkersHint")}>
+            <OptionSwitch theme={theme} value={workflow.backgroundWorkers} onChange={(value) => set("backgroundWorkers", value)} />
+          </OptionRow>
           {fallbacksField("implementer")}
           {instructionsField("implementer")}
         </>
@@ -649,6 +656,21 @@ function ComposerWorkflowEditor({
           <OptionRow {...option("finalReview")} label={t("workflow.finalReview")} hint={t("workflow.finalReviewHint")}>
             <OptionSwitch theme={theme} value={workflow.finalReview} onChange={(value) => set("finalReview", value)} />
           </OptionRow>
+          <CommandField
+            key={`${team.preset ?? "custom"}-${defaults.integrationVerifyCommand}`}
+            theme={theme}
+            label={t("workflow.integrationVerifyCommand")}
+            hint={t("workflow.integrationVerifyCommandHint")}
+            placeholder={t("workflow.integrationVerifyCommandPlaceholder")}
+            value={workflow.integrationVerifyCommand}
+            isDefault={team.workflow.integrationVerifyCommand === undefined}
+            onReset={() => reset("integrationVerifyCommand")}
+            onSave={(value) =>
+              value === defaults.integrationVerifyCommand
+                ? reset("integrationVerifyCommand")
+                : set("integrationVerifyCommand", value)
+            }
+          />
         </>
       ),
     },
@@ -737,6 +759,9 @@ function ComposerWorkflowEditor({
               onChange={(value) => set("parallel", value)}
             />
           </OptionRow>
+          <OptionRow {...option("backgroundWorkers")} label={t("workflow.backgroundWorkers")} hint={t("workflow.backgroundWorkersHint")}>
+            <OptionSwitch theme={theme} value={workflow.backgroundWorkers} onChange={(value) => set("backgroundWorkers", value)} />
+          </OptionRow>
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.sidekickNote")}</Text>
           {fallbacksField("implementer")}
           {instructionsField("sidekick")}
@@ -779,6 +804,9 @@ function ComposerWorkflowEditor({
       options: (
         <>
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.advisorNote")}</Text>
+          <OptionRow {...option("backgroundWorkers")} label={t("workflow.backgroundWorkers")} hint={t("workflow.backgroundWorkersHint")}>
+            <OptionSwitch theme={theme} value={workflow.backgroundWorkers} onChange={(value) => set("backgroundWorkers", value)} />
+          </OptionRow>
           {fallbacksField("planner")}
           {instructionsField("advisor")}
         </>

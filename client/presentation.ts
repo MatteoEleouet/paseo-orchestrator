@@ -110,7 +110,11 @@ export function workflowChips(t: Translate, workflow: Workflow): Record<"planner
   const fixes = workflow.fixRounds === 0 ? t("workflow.chipNoFix") : t("workflow.chipFixRounds", { count: workflow.fixRounds });
   return {
     planner: [t(workflow.autoStart ? "workflow.chipPlanDirect" : "workflow.chipPlanApproval"), ...(workflow.planReview ? [t("workflow.chipPlanReviewed")] : [])].join(" · "),
-    implementer: [t("workflow.chipParallel", { count: workflow.parallel }), ...(workflow.escalate ? [t("workflow.chipEscalate")] : [])].join(" · "),
+    implementer: [
+      t("workflow.chipParallel", { count: workflow.parallel }),
+      ...(workflow.runVerifyCommand ? [t("workflow.chipVerify")] : []),
+      ...(workflow.escalate ? [t("workflow.chipEscalate")] : []),
+    ].join(" · "),
     reviewer: !workflow.review
       ? t("workflow.chipNoReview")
       : workflow.reviewBy === "planner"
