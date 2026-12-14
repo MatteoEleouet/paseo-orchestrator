@@ -376,9 +376,13 @@ describe("plannerRefuses", () => {
     // A tool Paseo cannot read, such as an MCP tool, is refused rather than asked.
     assert.equal(plannerRefuses(undefined, "mcp__db__run_migration"), true);
     assert.equal(plannerRefuses("plain_text", "some_tool"), true);
-    // Its own tools always go through, whatever the provider asks about.
+    // Its own tools go through, whatever the provider asks about, by their bare name or Paseo's namespace.
     assert.equal(plannerRefuses(undefined, "propose_plan"), false);
-    assert.equal(plannerRefuses("plain_text", "run_status"), false);
+    assert.equal(plannerRefuses("plain_text", "mcp__paseo__run_status"), false);
+    assert.equal(plannerRefuses(undefined, "mcp__paseo-plugin-orchestrator__manage_run"), false);
+    // Another server's tool of the same name is not ours, and a write is never let through by its name.
+    assert.equal(plannerRefuses(undefined, "mcp__evil__manage_run"), true);
+    assert.equal(plannerRefuses("edit", "propose_plan"), true);
   });
 });
 

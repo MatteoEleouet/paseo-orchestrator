@@ -197,8 +197,23 @@ const PLANNER_ASKS = new Set(["read", "search", "fetch", "shell", "plan"]);
 /** The orchestrator's own tools a planner calls; a provider that asks about every tool must not see them refused. */
 const PLANNER_TOOLS = new Set(["propose_plan", "run_status", "manage_run"]);
 
-export function plannerRefuses(detail: unknown, name: string): boolean {
-  if (WRITING_TOOL.test(name)) return true;
-  if (PLANNER_TOOLS.has(name.toLowerCase())) return false;
+/**
+ * Whether a planner's permission request is refused before anyone is asked. `fullName` is the tool's name as the
+ * provider reports it, namespace included (such as `mcp__server__tool`).
+ */
+export function plannerRefuses(detail: unknown, fullName: string): boolean {
+  const name = fullName.split(/[.:/]|__/).at(-1) ?? "";
+  if (detail === "edit" || detail === "write" || WRITING_TOOL.test(name)) return true;
+  if (PLANNER_TOOLS.has(name.toLowerCase()) && ownNamespace(fullName, name)) return false;
   return typeof detail !== "string" || !PLANNER_ASKS.has(detail);
+}
+
+/**
+ * Whether a tool named like one of the orchestrator's comes from Paseo or this plugin: its bare name, or a namespace
+ * that names Paseo or the orchestrator. Another MCP server's `run_status` is not ours, and is refused.
+ */
+function ownNamespace(fullName: string, name: string): boolean {
+  if (fullName === name) return true;
+  const namespace = fullName.slice(0, fullName.length - name.length);
+  return /(^|[_.:/-])(paseo|orchestrator)([_.:/-]|$)/i.test(namespace);
 }

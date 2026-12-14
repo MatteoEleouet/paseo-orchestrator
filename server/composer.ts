@@ -351,7 +351,7 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     let denial: string | null = null;
     if (detail === "sub_agent" || SUBAGENT_TOOL.test(name)) {
       denial = pattern === "delegate" ? PLANNER_SUBAGENT_DENIAL : LEAD_SUBAGENT_DENIAL;
-    } else if (pattern === "delegate" && plannerRefuses(detail, name)) {
+    } else if (pattern === "delegate" && plannerRefuses(detail, request.name)) {
       denial = PLANNER_WRITE_DENIAL;
     }
     if (!denial) return;
