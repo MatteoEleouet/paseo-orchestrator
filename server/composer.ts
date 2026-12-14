@@ -11,6 +11,8 @@ import type { Engine } from "./engine";
 import {
   ASK_ADVISOR_DESCRIPTION,
   ASK_ADVISOR_TOOL,
+  ASK_PLANNER_DESCRIPTION,
+  ASK_PLANNER_TOOL,
   CANCEL_DELEGATE_DESCRIPTION,
   CANCEL_DELEGATE_TOOL,
   DELEGATE_DESCRIPTION,
@@ -28,6 +30,7 @@ import {
   PROPOSE_PLAN_TOOL,
   RUN_STATUS_DESCRIPTION,
   RUN_STATUS_TOOL,
+  teamStatusLine,
   WAIT_DELEGATES_DESCRIPTION,
   WAIT_DELEGATES_TOOL,
 } from "./prompts";
@@ -171,7 +174,12 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
       const locale = composerTeamOf(agent.metadata)?.locale ?? "en";
       try {
         if (!agent.workspaceId) throw new UserError((t) => t.plannerWithoutWorkspace());
-        return { text: await engine.plannerRunStatus(agent.id, agent.workspaceId, paseo, runId, locale) };
+        const team = composerTeamOf(agent.metadata);
+        const [status, ctx] = await Promise.all([
+          engine.plannerRunStatus(agent.id, agent.workspaceId, paseo, runId, locale),
+          team ? engine.plannerPromptContext(team).catch(() => null) : Promise.resolve(null),
+        ]);
+        return { text: ctx ? `${teamStatusLine(ctx)}\n\n${status}` : status };
       } catch (error) {
         return { text: messageIn(locale, error), isError: true };
       }
@@ -215,6 +223,24 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     },
   });
 
+  // An implementer of a run asks its planner: the run is the one its worker mark names.
+  const askPlanner = defineAgentTool({
+    name: ASK_PLANNER_TOOL,
+    title: "Ask the planner",
+    description: ASK_PLANNER_DESCRIPTION,
+    input: z.object({ question: z.string().trim().min(1).max(4_000) }),
+    async execute({ question }, { agent, paseo, signal }) {
+      const runId = typeof agent.metadata?.[WORKER_KEY] === "string" ? agent.metadata[WORKER_KEY] : "";
+      const locale = engine.runLocale(runId);
+      try {
+        return { text: await inLocale(locale, () => engine.askPlanner(agent.id, runId, question, paseo, signal)) };
+      } catch (error) {
+        // The implementer decides alone, told why.
+        return { text: messageIn(locale, error), isError: true };
+      }
+    },
+  });
+
   const instructionsForPattern = async (
     team: ComposerTeam,
     pattern: ReturnType<typeof patternOf>,
@@ -234,11 +260,8 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
       ]);
       return executorInstructions(advisor) + userInstructions(own);
     }
-    const [ctx, planner] = await Promise.all([
-      engine.plannerPromptContext(team).catch(() => undefined),
-      engine.plannerInstructions(team).catch(() => undefined),
-    ]);
-    return orchestratorInstructions(ctx) + userInstructions(planner);
+    const planner = await engine.plannerInstructions(team).catch(() => undefined);
+    return orchestratorInstructions() + userInstructions(planner);
   };
 
   server.addHook("agent.create.before", async ({ request }, { paseo }) => {
@@ -346,6 +369,10 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
   });
 
   server.addHook("agent.open.before", async ({ request }) => {
+    // A run's implementer, and only it, may ask the run's planner.
+    if (typeof request.metadata[WORKER_KEY] === "string" && request.labels["orchestrator.role"] === "implementer") {
+      return { ...request, tools: [...request.tools, askPlanner] };
+    }
     const team = composerTeamOf(request.metadata);
     if (!team) return undefined;
     const pattern = patternOf(request.metadata);

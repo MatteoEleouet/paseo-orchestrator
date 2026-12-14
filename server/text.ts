@@ -180,6 +180,13 @@ const en = {
   noReadOnlyCritic: () => "neither the reviewer's nor the planner's provider has a read-only mode, which this review needs",
   executorWithoutWorkspace: () => "This conversation belongs to no workspace: its advisor has nowhere to start.",
   noAdvisor: () => "No advisor is set for this conversation: pick one in the Workflow dialog, or carry on alone.",
+  noPlannerToAsk: () =>
+    "No planner can answer this run's questions: decide yourself, conservatively and within your task's files, and say what you assumed in your summary.",
+  questionsExhausted: (max: number) =>
+    `You already asked the planner ${max} questions for this task: decide yourself, conservatively, and say what you assumed in your summary.`,
+  notAnImplementer: () => "Only an implementer of a running task can ask the planner.",
+  clarification: () => "Clarification",
+  noteAskedPlanner: (task: string) => `Task ${task} asked the planner a question and went on with its answer.`,
   finalReviewTitle: () => "Final review",
   finalFixTitle: () => "Final fixes",
   planNotRevised: () => "the planner sent no corrected plan",
@@ -391,6 +398,13 @@ const fr: ServerText = {
   noReadOnlyCritic: () => "ni le fournisseur du relecteur ni celui du planificateur n'a de mode lecture seule, dont cette relecture a besoin",
   executorWithoutWorkspace: () => "Cette conversation n'appartient à aucun espace de travail : son conseiller ne peut pas démarrer.",
   noAdvisor: () => "Aucun conseiller n'est choisi pour cette conversation : choisis-en un dans le dialogue Workflow, ou continue seul.",
+  noPlannerToAsk: () =>
+    "Aucun planificateur ne peut répondre aux questions de cette exécution : décide toi-même, prudemment et dans les fichiers de ta tâche, et dis dans ton résumé ce que tu as supposé.",
+  questionsExhausted: (max: number) =>
+    `Tu as déjà posé ${max} questions au planificateur pour cette tâche : décide toi-même, prudemment, et dis dans ton résumé ce que tu as supposé.`,
+  notAnImplementer: () => "Seul l'implémenteur d'une tâche en cours peut interroger le planificateur.",
+  clarification: () => "Clarification",
+  noteAskedPlanner: (task: string) => `La tâche ${task} a posé une question au planificateur et a continué avec sa réponse.`,
   finalReviewTitle: () => "Relecture finale",
   finalFixTitle: () => "Corrections finales",
   planNotRevised: () => "le planificateur n'a pas envoyé de plan corrigé",

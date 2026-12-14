@@ -25,6 +25,8 @@ export const PlanSchema = z.object({
    * to run. The user's ceiling, when set, still caps it.
    */
   parallelism: z.number().int().min(1).max(MAX_PARALLEL).optional(),
+  /** Why that many, in one short sentence the run card shows the user. */
+  parallelismReason: z.string().max(300).optional(),
 });
 export type Plan = z.infer<typeof PlanSchema>;
 

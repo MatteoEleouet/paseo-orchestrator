@@ -3,6 +3,8 @@ import { z } from "zod";
 import { LocaleSchema } from "./locale";
 import { PlanSchema } from "./plan";
 import {
+  AUTO_PARALLEL,
+  effectiveParallel,
   MAX_TOKEN_BUDGET,
   PatternSchema,
   PerRoleSchema,
@@ -82,6 +84,8 @@ export const TaskStateSchema = z.object({
   baseSha: z.string().nullable().default(null),
   /** Files that held conflict markers during `replayOnto`, persisted across reload so markers cannot slip into merge. */
   replayedFiles: z.array(z.string()).default([]),
+  /** Questions this attempt's implementer asked the planner, with `ask_planner` or a `BLOCKED:` line. */
+  questions: z.number().int().nonnegative().default(0),
 });
 export type TaskState = z.infer<typeof TaskStateSchema>;
 
@@ -428,6 +432,8 @@ export const RunCardSchema = z.object({
   dispatchPaused: z.boolean().optional(),
   /** Count of live steering instructions active on this run. */
   steeringCount: z.number().int().nonnegative().optional(),
+  /** How many tasks run at once, as the plan asked under the user's ceiling, and the planner's reason. */
+  parallelism: z.object({ count: z.number().int().positive(), reason: z.string().optional() }).optional(),
 });
 export type RunCard = z.infer<typeof RunCardSchema>;
 export const RUN_CARD_KIND = "orchestrator-run";
@@ -467,7 +473,16 @@ export function toRunCard(run: Run): RunCard {
     usage: Object.keys(run.usage).length > 0 ? run.usage : undefined,
     ...(run.status === "running" && run.dispatchPaused ? { dispatchPaused: true } : {}),
     ...(run.steering.length > 0 ? { steeringCount: run.steering.length } : {}),
+    ...(run.plan ? { parallelism: runParallelism(run) } : {}),
   };
+}
+
+/** How many tasks of a planned run go at once, and why, for the run's card and view. */
+export function runParallelism(run: Run): { count: number; reason?: string } | undefined {
+  if (!run.plan) return undefined;
+  const count = effectiveParallel(run.workflow?.parallel ?? AUTO_PARALLEL, run.plan.parallelism);
+  const reason = run.plan.parallelismReason?.trim().slice(0, 300);
+  return reason ? { count, reason } : { count };
 }
 
 /** A role as people read it: the profile, and its reasoning level when one is set. */

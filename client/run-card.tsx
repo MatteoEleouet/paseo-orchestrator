@@ -74,7 +74,7 @@ export function RunCardView({ agentId, item, theme, layout }: PluginTimelineItem
       <Text style={styles.request} numberOfLines={3}>
         {card.request}
       </Text>
-      <RoleChips theme={theme} roles={card.roles} workflow={card.workflow} />
+      <RoleChips theme={theme} roles={card.roles} workflow={card.workflow} parallelism={card.parallelism} />
       {card.goal ? <Text style={styles.muted}>{card.goal}</Text> : null}
       {card.tasks.map((task) => (
         <View key={task.id} style={{ gap: 2 }}>

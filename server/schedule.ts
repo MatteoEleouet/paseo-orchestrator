@@ -175,6 +175,7 @@ export function retryTasks(tasks: TaskState[]): TaskState[] {
       handoff: null,
       baseSha: null,
       replayedFiles: [],
+      questions: 0,
     } satisfies Partial<TaskState>);
   }
   return retried;

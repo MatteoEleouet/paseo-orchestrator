@@ -14,6 +14,7 @@ import {
   pauseRunDispatch,
   resumeRunDispatch,
   roleLabel,
+  runParallelism,
   steerRun,
   TERMINAL_RUN_STATUSES,
   toRunCard,
@@ -119,6 +120,7 @@ export function RunView({
           reviewer: roleLabel(run.roles.reviewer),
         }}
         workflow={run.workflow}
+        parallelism={runParallelism(run)}
       />
       {run.plannerAgentId ? (
         <View style={styles.wrap}>

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parsePlan, taskAcceptance } from "../shared/plan";
-import { canRetry, canShip, RunCardSchema, RunSchema, steerRun, toRunCard, type RunStatus, type TaskState, type TaskStatus } from "../shared/run";
+import { canRetry, canShip, RunCardSchema, RunSchema, runParallelism, steerRun, toRunCard, type RunStatus, type TaskState, type TaskStatus } from "../shared/run";
 import {
   askingModeOf,
   defaultModeOf,
@@ -74,6 +74,11 @@ import {
   upstreamHandoffsSection,
   verifyFailedVerdict,
   verifyFixPrompt,
+  blockedQuestion,
+  plannerAnswerPrompt,
+  plannerQuestionPrompt,
+  taskFailedReport,
+  teamStatusLine,
 } from "./prompts";
 import { prepareRoles, selectRoles } from "./roles";
 import { pullRequestBody } from "./engine";
@@ -153,6 +158,7 @@ describe("scheduling", () => {
     handoff: null,
     baseSha: null,
     replayedFiles: [],
+    questions: 0,
   });
 
   it("starts tasks only once their dependencies merged", () => {
@@ -1159,16 +1165,16 @@ describe("quota preservation and fallbacks", () => {
     const exec = executorInstructions("Gemini 4 Neon (antigravity/gemini-4-neon)");
     assert.ok(exec.includes("Gemini 4 Neon (antigravity/gemini-4-neon)"));
     assert.ok(exec.includes("Do not spawn native subagents"));
-    const orch = orchestratorInstructions({
-      implementer: "DeepSeek V4.1 Flash (Vibe) (mistral-vibe/deepseek-v4-1-flash-1017)",
-      reviewer: "DeepSeek V4.1 Flash (Vibe) (mistral-vibe/deepseek-v4-1-flash-1017)",
-      reviewBy: "reviewer",
-      parallel: 3,
-    });
-    assert.ok(orch.includes("DeepSeek V4.1 Flash (Vibe) (mistral-vibe/deepseek-v4-1-flash-1017)"));
-    assert.ok(orch.includes("as your plan's `parallelism` says"));
-    assert.ok(orch.includes("The user caps it at 3 tasks at once."));
+    const orch = orchestratorInstructions();
+    // The planner's instructions name no model, so they stay the same, cached, when the team changes.
+    assert.ok(!orch.includes("DeepSeek"));
+    assert.ok(orch.includes("call run_status"));
     assert.ok(orch.includes("Choose the plan's `parallelism`"));
+    const team = teamStatusLine({ implementer: "DeepSeek (Vibe)", reviewer: "GLM", reviewBy: "reviewer", parallel: 3 });
+    assert.ok(team.includes("Executor: DeepSeek (Vibe)."));
+    assert.ok(team.includes("Reviewer: GLM."));
+    assert.ok(team.includes("caps tasks at once at 3"));
+    assert.ok(teamStatusLine({ implementer: null, reviewer: null, reviewBy: "planner", parallel: 0 }).includes("your plan's `parallelism`"));
     assert.ok(orch.includes("NEVER spawn native subagents"));
     assert.ok(orch.includes("propose_plan"));
   });
@@ -1237,7 +1243,7 @@ describe("quota preservation and fallbacks", () => {
     const sidekick = sidekickPrompt("Implement auth");
     assert.ok(sidekick.includes("BLOCKED:"));
 
-    const orch = orchestratorInstructions({ implementer: "DeepSeek", reviewer: "DeepSeek", parallel: 2 });
+    const orch = orchestratorInstructions();
     assert.ok(orch.includes("run_status"));
     assert.ok(orch.includes("manage_run"));
   });
@@ -1808,5 +1814,78 @@ describe("P1 guardrails (#27, #30, #31, #32)", () => {
       ["Use Map here"],
     );
     assert.match(revPrompt, /Use Map here/);
+  });
+});
+
+describe("implementer questions to the planner", () => {
+  it("reads the question of a BLOCKED line, and nothing from a status line", () => {
+    assert.equal(blockedQuestion("I read the code.\nBLOCKED: should the cache be per user or global?"), "should the cache be per user or global?");
+    assert.equal(blockedQuestion("Done.\n- BLOCKED: none"), null);
+    assert.equal(blockedQuestion("All good, verification passes."), null);
+  });
+
+  it("frames the question as data for the planner and the answer for the implementer", () => {
+    const asked = plannerQuestionPrompt({ id: "api", title: "Add the endpoint" }, "Use ```v1``` or v2?");
+    assert.ok(asked.includes("task api (Add the endpoint)"));
+    assert.ok(asked.includes("````text"));
+    assert.ok(asked.includes("do not call propose_plan"));
+    const answered = plannerAnswerPrompt("Use v2.");
+    assert.ok(answered.includes("Use v2."));
+    assert.ok(answered.includes("run its verification"));
+  });
+
+  it("tells the implementer to ask instead of guessing", () => {
+    const plan = { goal: "G", decisions: [], tasks: [{ id: "t", title: "T", files: ["a.ts"], instructions: "Do it", verify: "npm test", dependsOn: [], acceptance: [] }], acceptance: [], outOfScope: [] };
+    const prompt = implementerPrompt(plan, plan.tasks[0]!);
+    assert.ok(prompt.includes("`ask_planner`"));
+    assert.ok(prompt.includes("BLOCKED: <your question>"));
+  });
+
+  it("reports a failed task to the planner with what it can do", () => {
+    const text = taskFailedReport({ id: "12345678-aaaa" }, { id: "db", title: "Migrate", error: "verification failed" }, 2);
+    assert.ok(text.startsWith("Run 12345678: task db (Migrate) failed: verification failed."));
+    assert.ok(text.includes("2 other task(s)"));
+    assert.ok(text.includes("manage_run"));
+  });
+});
+
+describe("run parallelism on the card", () => {
+  const runWith = (parallel: number) =>
+    RunSchema.parse({
+      id: "12345678-aaaa-bbbb-cccc-000000000009",
+      workspaceId: "ws-1",
+      repoDir: "/repo",
+      gitDir: "/repo/.git",
+      request: "Pages",
+      planOnly: false,
+      origin: "composer",
+      locale: "en",
+      status: "running",
+      roles: {
+        planner: { id: "p", label: "P", provider: "claude", model: "m" },
+        implementer: { id: "i", label: "I", provider: "claude", model: "m" },
+        reviewer: { id: "r", label: "R", provider: "claude", model: "m" },
+      },
+      plannerAgentId: "planner-1",
+      plan: {
+        goal: "G",
+        tasks: [{ id: "t", title: "T", files: ["a.ts"], instructions: "i", verify: "v" }],
+        parallelism: 6,
+        parallelismReason: "Six separate pages.",
+      },
+      workflow: { ...workflowOf(orchestratorSettings.schema.parse({})), parallel },
+      baseRef: "main",
+      integration: null,
+      tasks: [],
+      error: null,
+      notes: [],
+      createdAt: "2026-12-10T10:00:00.000Z",
+      updatedAt: "2026-12-10T10:01:00.000Z",
+    });
+
+  it("shows the planner's choice and reason, under the user's ceiling", () => {
+    assert.deepEqual(runParallelism(runWith(AUTO_PARALLEL)), { count: 6, reason: "Six separate pages." });
+    assert.equal(runParallelism(runWith(2))?.count, 2);
+    assert.deepEqual(toRunCard(runWith(AUTO_PARALLEL)).parallelism, { count: 6, reason: "Six separate pages." });
   });
 });

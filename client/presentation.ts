@@ -129,12 +129,20 @@ export function workflowSteps(t: Translate, workflow: Workflow): string {
 }
 
 /** What each step of a run does, beside the model of its role, as the run card shows it. */
-export function workflowChips(t: Translate, workflow: Workflow): Record<"planner" | "implementer" | "reviewer" | "delivery", string> {
+export function workflowChips(
+  t: Translate,
+  workflow: Workflow,
+  parallelism?: { count: number },
+): Record<"planner" | "implementer" | "reviewer" | "delivery", string> {
   const fixes = workflow.fixRounds === 0 ? t("workflow.chipNoFix") : t("workflow.chipFixRounds", { count: workflow.fixRounds });
   return {
     planner: [t(workflow.autoStart ? "workflow.chipPlanDirect" : "workflow.chipPlanApproval"), ...(workflow.planReview ? [t("workflow.chipPlanReviewed")] : [])].join(" · "),
     implementer: [
-      workflow.parallel === AUTO_PARALLEL ? t("workflow.chipParallelAuto") : t("workflow.chipParallel", { count: workflow.parallel }),
+      parallelism
+        ? t("workflow.chipParallel", { count: parallelism.count })
+        : workflow.parallel === AUTO_PARALLEL
+          ? t("workflow.chipParallelAuto")
+          : t("workflow.chipParallel", { count: workflow.parallel }),
       ...(workflow.runVerifyCommand ? [t("workflow.chipVerify")] : []),
       ...(workflow.escalate ? [t("workflow.chipEscalate")] : []),
     ].join(" · "),
