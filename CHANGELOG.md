@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1
+
+- **The planner decides how many tasks run at once.** A plan carries its own `parallelism`, chosen from how independent its tasks are, how likely they are to conflict at merge and how heavy they are to build and test; the planning instructions say how to choose it, and a plan review flags a value that runs conflicting tasks together. A lead decides the same way how many sidekick slots to open. The setting becomes **Auto** by default (settings version 7 moves the old default of 3 to Auto); a number set in the settings or in `.agents/orchestrator.json` is now a ceiling on the planner's choice, not a fixed count.
+- **A shorter Workflow dialog.** The **Tasks in parallel** stepper, the **Delivery** step and the **Run** card leave the composer's dialog: how many tasks run is the plan's call, and verification and conventions come from the repository's own rules (`AGENTS.md`, `CLAUDE.md`), which the planner already follows when it writes each task's `verify`. A finished run waits on its card, which offers to open a pull request or merge. The final review moves to the review step. Delivery, token budgets, the integration command and hidden workers stay in the plugin settings.
+
 ## 0.5.0
 
 - **Cheaper by default.** **Plan and delegate** is the default way of working again, a dedicated reviewer judges each task (`reviewBy: reviewer`) and a stuck task is no longer handed to the planner's model (`escalate` off), so the expensive model writes the plan and little else. Settings left on the old defaults move to the new ones (settings version 6). No model is ever picked for you.

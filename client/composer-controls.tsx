@@ -34,7 +34,6 @@ import {
   DEFAULT_WORKFLOW,
   holdsPreset,
   MAX_FIX_ROUNDS,
-  MAX_PARALLEL,
   modelRef,
   orchestratorSettings,
   presetFrom,
@@ -73,11 +72,9 @@ import { useText, type Translate } from "./i18n";
 import { Button, ChoiceChip } from "./kit";
 import { ROLE_ICONS, useRoleRow } from "./role-row";
 import type { TeamRow } from "./team-editor";
-import { builtInWorkflowText, deliveryHint, deliveryLabel, localCount, workflowSteps } from "./presentation";
+import { builtInWorkflowText, localCount, workflowSteps } from "./presentation";
 import { WorkflowPicker } from "./workflow-picker";
 import {
-  CommandField,
-  DeliveryChoice,
   FallbackEditor,
   InstructionsField,
   OptionRow,
@@ -571,17 +568,12 @@ function ComposerWorkflowEditor({
   const overridden = (...keys: (keyof Workflow)[]) => keys.some((key) => team.workflow[key] !== undefined);
   const ownFallbacks = (role: Role) => team.workflow.fallbacks?.[role] !== undefined;
   const ownInstructions = (role: keyof RoleInstructions) => Boolean(team.workflow.instructions?.[role]);
-  const switchOption = (key: "autoStart" | "planReview" | "escalate" | "runVerifyCommand" | "freshReviewer" | "finalReview" | "backgroundWorkers", label: string, hint: string) => (
+  const switchOption = (key: "autoStart" | "planReview" | "escalate" | "runVerifyCommand" | "freshReviewer" | "finalReview", label: string, hint: string) => (
     <OptionRow {...option(key)} label={label} hint={hint}>
       <OptionSwitch theme={theme} label={label} value={workflow[key]} onChange={(value) => set(key, value)} />
     </OptionRow>
   );
-  const parallelOption = (
-    <OptionRow {...option("parallel")} label={t("workflow.parallel")}>
-      <Stepper theme={theme} label={t("workflow.parallel")} value={workflow.parallel} min={1} max={MAX_PARALLEL} onChange={(value) => set("parallel", value)} />
-    </OptionRow>
-  );
-  const tokenOption = (key: "maxTaskTokens" | "maxRunTokens", choices: readonly number[], hint: string) => (
+  const tokenOption = (key: "maxTaskTokens", choices: readonly number[], hint: string) => (
     <OptionRow {...option(key)} label={t(`workflow.${key}`)} hint={hint} stacked>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
         {tokenPresets(choices, workflow[key]).map((limit) => (
@@ -597,21 +589,6 @@ function ComposerWorkflowEditor({
       </View>
     </OptionRow>
   );
-  // What applies to the whole run rather than to one step: its token budget, and whether its agents show as tabs.
-  const executionStep = (withBudget: boolean): WorkflowStep => ({
-    key: "execution",
-    title: t("workflow.execution"),
-    hint: t("workflow.executionHint"),
-    icon: "Gauge",
-    unnumbered: true,
-    options: (
-      <>
-        {withBudget ? tokenOption("maxRunTokens", [0, 500_000, 1_000_000, 2_000_000, 5_000_000], t("workflow.maxRunTokensHint")) : null}
-        {switchOption("backgroundWorkers", t("workflow.backgroundWorkers"), t("workflow.backgroundWorkersHint"))}
-      </>
-    ),
-  });
-
   const steps: WorkflowStep[] = [
     {
       key: "planner",
@@ -641,7 +618,7 @@ function ComposerWorkflowEditor({
       options: (
         <>
           {implementerSameAsPlanner ? quotaWarning(t("workflow.sameModelWarning")) : null}
-          {parallelOption}
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.parallelAuto")}</Text>
         </>
       ),
       advanced: (
@@ -720,6 +697,7 @@ function ComposerWorkflowEditor({
           </OptionRow>
           {/* The planner reviewing goes on in its own conversation: a fresh reviewer each round does not apply. */}
           {workflow.reviewBy === "planner" ? null : switchOption("freshReviewer", t("workflow.freshReviewer"), t("workflow.freshReviewerHint"))}
+          {switchOption("finalReview", t("workflow.finalReview"), t("workflow.finalReviewHint"))}
         </>
       ),
       advanced: (
@@ -730,43 +708,6 @@ function ComposerWorkflowEditor({
       ),
       advancedChanged: ownFallbacks("reviewer") || ownInstructions("reviewer"),
     },
-    {
-      key: "delivery",
-      title: t("workflow.delivery"),
-      hint: t("workflow.deliveryHint"),
-      icon: "Send",
-      // The choices, then what the picked one does.
-      options: (
-        <>
-          <DeliveryChoice theme={theme} value={workflow.delivery} onChange={(value) => set("delivery", value)} />
-          <OptionRow {...option("delivery")} label={deliveryLabel(t, workflow.delivery)} hint={deliveryHint(t, workflow.delivery)}>
-            {null}
-          </OptionRow>
-          {switchOption("finalReview", t("workflow.finalReview"), t("workflow.finalReviewHint"))}
-        </>
-      ),
-      advancedChanged: overridden("integrationVerifyCommand"),
-      advanced: (
-        <>
-          <CommandField
-            key={`${team.preset ?? "custom"}-${defaults.integrationVerifyCommand}`}
-            theme={theme}
-            label={t("workflow.integrationVerifyCommand")}
-            hint={t("workflow.integrationVerifyCommandHint")}
-            placeholder={t("workflow.integrationVerifyCommandPlaceholder")}
-            value={workflow.integrationVerifyCommand}
-            isDefault={team.workflow.integrationVerifyCommand === undefined}
-            onReset={() => reset("integrationVerifyCommand")}
-            onSave={(value) =>
-              value === defaults.integrationVerifyCommand
-                ? reset("integrationVerifyCommand")
-                : set("integrationVerifyCommand", value)
-            }
-          />
-        </>
-      ),
-    },
-    executionStep(true),
   ];
   // The other ways of working's review: off by default, a read-only reviewer when on, its rounds and instructions.
   const companionReviewStep = (who: "lead" | "executor"): WorkflowStep => ({
@@ -855,7 +796,6 @@ function ComposerWorkflowEditor({
       options: (
         <>
           {sidekickSameAsLead ? quotaWarning(t("workflow.sameSidekickWarning")) : null}
-          {parallelOption}
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.sidekickNote")}</Text>
         </>
       ),
@@ -868,7 +808,6 @@ function ComposerWorkflowEditor({
       advancedChanged: ownFallbacks("implementer") || ownInstructions("sidekick"),
     },
     companionReviewStep("lead"),
-    executionStep(false),
   ];
   // The advisor pattern: two cards, the executor that does the work and the advisor it asks.
   const advisorSteps: WorkflowStep[] = [
@@ -918,7 +857,6 @@ function ComposerWorkflowEditor({
       advancedChanged: ownFallbacks("planner") || ownInstructions("advisor"),
     },
     companionReviewStep("executor"),
-    executionStep(false),
   ];
   return (
     <>

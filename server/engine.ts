@@ -38,6 +38,9 @@ import {
   type Delivery,
   type ComposerTeam,
   type Workflow,
+  AUTO_PARALLEL,
+  MAX_PARALLEL,
+  effectiveParallel,
 } from "../shared/settings";
 import { isQuotaOrRateLimitError, pickReadOnlyMode } from "../shared/provider";
 import { addUsage, compactCount, roleTotalTokens, runTotalTokens, turnUsage, type UsageSnapshot } from "../shared/usage";
@@ -975,7 +978,8 @@ export class Engine {
       if (!picked.profile) throw new UserError((t) => t.noSidekick());
       const choice = JSON.stringify([picked.profile, picked.thinking, picked.mode]);
       const workflow = workflowOf(settings, team.workflow);
-      const maxSlots = Math.max(1, workflow.parallel);
+      // Auto: the lead decides how many slots it opens, within the hard maximum.
+      const maxSlots = workflow.parallel === AUTO_PARALLEL ? MAX_PARALLEL : Math.max(1, workflow.parallel);
       const requested = normalizeSlot(opts?.slot);
       const isWorktree = Boolean(opts?.worktree);
       const reviewing = workflow.companionReview;
@@ -2701,7 +2705,7 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
         ready.sort((a, b) => Number(adopted.has(b.id)) - Number(adopted.has(a.id)));
       }
       for (const task of ready) {
-        if (running.size >= limits.parallel) break;
+        if (running.size >= effectiveParallel(limits.parallel, run.plan?.parallelism)) break;
         task.status = "implementing";
         const index = run.tasks.indexOf(task);
         const adoptedTask = adopted?.get(task.id);

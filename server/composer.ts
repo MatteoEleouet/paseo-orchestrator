@@ -222,7 +222,7 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
   ): Promise<string> => {
     if (pattern === "lead") {
       const [{ sidekick, parallel }, own] = await Promise.all([
-        engine.leadPromptContext(team, ownerConfig).catch(() => ({ sidekick: null, parallel: 3 })),
+        engine.leadPromptContext(team, ownerConfig).catch(() => ({ sidekick: null, parallel: 0 })),
         engine.roleInstructions(team, "lead").catch(() => undefined),
       ]);
       return leadInstructions(sidekick, parallel) + userInstructions(own);

@@ -6,6 +6,7 @@ import { Pressable, Text, View } from "react-native";
 import {
   DELIVERIES,
   MAX_FIX_ROUNDS,
+  AUTO_PARALLEL,
   MAX_PARALLEL,
   orchestratorSettings,
   REPO_CONFIG_PATH,
@@ -153,7 +154,13 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
             onValueChange={(pattern) => set("pattern", pattern as Pattern)}
           />
           {/* A sidekick works in parallel slots too. */}
-          <NumberSelect label={t("settings.parallel")} value={values.parallel} choices={range(1, MAX_PARALLEL)} onChange={(parallel) => set("parallel", parallel)} />
+          <NumberSelect
+            label={t("settings.parallel")}
+            value={values.parallel}
+            choices={range(AUTO_PARALLEL, MAX_PARALLEL)}
+            format={(value) => (value === AUTO_PARALLEL ? t("settings.parallelAuto") : String(value))}
+            onChange={(parallel) => set("parallel", parallel)}
+          />
           {delegateRows ? (
             <SettingsSwitch
               label={t("settings.autoStart")}

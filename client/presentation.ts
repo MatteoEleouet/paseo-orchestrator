@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { Locale } from "../shared/locale";
 import { needsAttention, TERMINAL_RUN_STATUSES, type Run, type RunStatus, type TaskStatus } from "../shared/run";
-import type { Delivery, Workflow } from "../shared/settings";
+import { AUTO_PARALLEL, type Delivery, type Workflow } from "../shared/settings";
 import { compactCount } from "../shared/usage";
 import type { Translate } from "./i18n";
 
@@ -134,7 +134,7 @@ export function workflowChips(t: Translate, workflow: Workflow): Record<"planner
   return {
     planner: [t(workflow.autoStart ? "workflow.chipPlanDirect" : "workflow.chipPlanApproval"), ...(workflow.planReview ? [t("workflow.chipPlanReviewed")] : [])].join(" · "),
     implementer: [
-      t("workflow.chipParallel", { count: workflow.parallel }),
+      workflow.parallel === AUTO_PARALLEL ? t("workflow.chipParallelAuto") : t("workflow.chipParallel", { count: workflow.parallel }),
       ...(workflow.runVerifyCommand ? [t("workflow.chipVerify")] : []),
       ...(workflow.escalate ? [t("workflow.chipEscalate")] : []),
     ].join(" · "),

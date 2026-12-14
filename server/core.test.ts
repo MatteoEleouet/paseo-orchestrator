@@ -22,6 +22,9 @@ import {
   composerTeamOf,
   LEGACY_PROFILES,
   migrateSettings,
+  AUTO_PARALLEL,
+  AUTO_PARALLEL_FALLBACK,
+  effectiveParallel,
   orchestratorSettings,
   parseModelRef,
   RepoConfigSchema,
@@ -713,7 +716,20 @@ describe("migrateSettings", () => {
 
   it("leaves settings of the current version alone", () => {
     const saved = { profiles: [] };
-    assert.equal(migrateSettings(saved, 6), saved);
+    assert.equal(migrateSettings(saved, 7), saved);
+  });
+
+  it("moves the old default of 3 tasks at once to auto, and keeps a ceiling the user picked", () => {
+    assert.equal((migrateSettings({ parallel: 3 }, 6) as { parallel: number }).parallel, AUTO_PARALLEL);
+    assert.equal((migrateSettings({ parallel: 5 }, 6) as { parallel: number }).parallel, 5);
+  });
+
+  it("lets the planner pick how many tasks run at once, under the user's ceiling", () => {
+    assert.equal(effectiveParallel(AUTO_PARALLEL, 6), 6);
+    assert.equal(effectiveParallel(AUTO_PARALLEL, undefined), AUTO_PARALLEL_FALLBACK);
+    assert.equal(effectiveParallel(2, 6), 2);
+    assert.equal(effectiveParallel(5, 1), 1);
+    assert.equal(effectiveParallel(5, undefined), 5);
   });
 
   it("moves v3 settings to economical v6 defaults while preserving advisor and user choices", () => {
@@ -1138,6 +1154,7 @@ describe("quota preservation and fallbacks", () => {
     const lead = leadInstructions("DeepSeek V4.1 Flash (mistral-vibe/deepseek-v4-1-flash-1017)", 4);
     assert.ok(lead.includes("DeepSeek V4.1 Flash (mistral-vibe/deepseek-v4-1-flash-1017)"));
     assert.ok(lead.includes("up to 4 parallel sidekick tasks"));
+    assert.ok(leadInstructions(null).includes("as many at once as the work truly splits into"));
     assert.ok(lead.includes("NEVER spawn native subagents"));
     const exec = executorInstructions("Gemini 4 Neon (antigravity/gemini-4-neon)");
     assert.ok(exec.includes("Gemini 4 Neon (antigravity/gemini-4-neon)"));
@@ -1149,7 +1166,9 @@ describe("quota preservation and fallbacks", () => {
       parallel: 3,
     });
     assert.ok(orch.includes("DeepSeek V4.1 Flash (Vibe) (mistral-vibe/deepseek-v4-1-flash-1017)"));
-    assert.ok(orch.includes("up to 3 tasks in parallel worktrees"));
+    assert.ok(orch.includes("as your plan's `parallelism` says"));
+    assert.ok(orch.includes("The user caps it at 3 tasks at once."));
+    assert.ok(orch.includes("Choose the plan's `parallelism`"));
     assert.ok(orch.includes("NEVER spawn native subagents"));
     assert.ok(orch.includes("propose_plan"));
   });
