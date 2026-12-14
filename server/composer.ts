@@ -3,7 +3,7 @@ import { errorMessage } from "../shared/format";
 import { jsonCandidates } from "../shared/json";
 import { parsePlan, PlanSchema } from "../shared/plan";
 import { z } from "zod";
-import { pickWritingMode, plannerModeOf } from "../shared/provider";
+import { pickWritingMode, plannerModeOf, plannerRefuses } from "../shared/provider";
 import { forkConversation, switchPattern } from "../shared/run";
 import { COMPOSER_TEAM_KEY, composerTeamOf, CREATED_PATTERN_KEY, modelRef, PATTERN_KEY, PatternSchema, patternOf, SWITCH_KEY, type ComposerTeam } from "../shared/settings";
 import { ADVISOR_KEY, COMPANION_REVIEWER_KEY, SIDEKICK_KEY, SIDEKICKS_KEY, turnOutput, WORKER_KEY, type PaseoApi } from "./agents";
@@ -45,9 +45,6 @@ function advises(metadata: Readonly<Record<string, unknown>> | null | undefined)
   return patternOf(metadata) !== "delegate";
 }
 
-/** Tools that change files, which a planner is refused whatever its mode. */
-const WRITING_TOOL =
-  /^(write|edit|multiedit|multi_edit|notebookedit|notebook_edit|str_replace|str_replace_editor|apply_patch|apply_diff|patch|create_file|write_file|edit_file|delete_file)$/i;
 const SUBAGENT_TOOL = /^(invoke_subagent|define_subagent|create_agent|mcp_paseo_create_agent|spawn_agent|agent|task|swarm)$/i;
 const PLANNER_WRITE_DENIAL = "You are the planner: you do not modify files. Put this change in the plan instead.";
 const PLANNER_SUBAGENT_DENIAL = "You are the planner: do not start subagents yourself. Put the work in propose_plan instead.";
@@ -354,7 +351,7 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     let denial: string | null = null;
     if (detail === "sub_agent" || SUBAGENT_TOOL.test(name)) {
       denial = pattern === "delegate" ? PLANNER_SUBAGENT_DENIAL : LEAD_SUBAGENT_DENIAL;
-    } else if (pattern === "delegate" && (detail === "edit" || detail === "write" || WRITING_TOOL.test(name))) {
+    } else if (pattern === "delegate" && plannerRefuses(detail, name)) {
       denial = PLANNER_WRITE_DENIAL;
     }
     if (!denial) return;

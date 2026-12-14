@@ -183,3 +183,22 @@ export function isFreeModelRef(id: string, label?: string): boolean {
   if (/(?:[:/-]free\b|\(free\)|\bfree\b)/i.test(id)) return true;
   return label ? /\(free\)|\bfree\b/i.test(label) : false;
 }
+
+/** Tools that change files, which a planner is refused whatever its mode. */
+const WRITING_TOOL =
+  /^(write|edit|multiedit|multi_edit|notebookedit|notebook_edit|str_replace|str_replace_editor|apply_patch|apply_diff|patch|create_file|write_file|edit_file|delete_file)$/i;
+/**
+ * What a planner may still be asked about, now that it keeps the user's own asking mode instead of plan mode:
+ * reading, searching and fetching, and shell commands, which go to the user as in plan mode. Everything else is
+ * refused before anyone is asked: writes and any tool Paseo cannot read, an MCP tool included.
+ */
+const PLANNER_ASKS = new Set(["read", "search", "fetch", "shell", "plan"]);
+
+/** The orchestrator's own tools a planner calls; a provider that asks about every tool must not see them refused. */
+const PLANNER_TOOLS = new Set(["propose_plan", "run_status", "manage_run"]);
+
+export function plannerRefuses(detail: unknown, name: string): boolean {
+  if (WRITING_TOOL.test(name)) return true;
+  if (PLANNER_TOOLS.has(name.toLowerCase())) return false;
+  return typeof detail !== "string" || !PLANNER_ASKS.has(detail);
+}

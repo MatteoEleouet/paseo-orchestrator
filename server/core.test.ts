@@ -16,6 +16,7 @@ import {
   pickReadOnlyMode,
   pickWritingMode,
   plannerModeOf,
+  plannerRefuses,
   type ModeInfo,
 } from "../shared/provider";
 import { githubRepoOf } from "./forge";
@@ -362,6 +363,24 @@ const MODES: Record<string, ModeInfo[]> = {
     { id: "full-access", label: "Full access", colorTier: "dangerous" },
   ],
 };
+
+describe("plannerRefuses", () => {
+  it("lets a planner ask only to read, search, fetch or run a command, and refuses the rest", () => {
+    assert.equal(plannerRefuses("read", "Read"), false);
+    assert.equal(plannerRefuses("search", "Grep"), false);
+    assert.equal(plannerRefuses("shell", "Bash"), false);
+    assert.equal(plannerRefuses("edit", "Edit"), true);
+    assert.equal(plannerRefuses("write", "Write"), true);
+    // A write tool Paseo reads as something else is still refused by name.
+    assert.equal(plannerRefuses("read", "apply_patch"), true);
+    // A tool Paseo cannot read, such as an MCP tool, is refused rather than asked.
+    assert.equal(plannerRefuses(undefined, "mcp__db__run_migration"), true);
+    assert.equal(plannerRefuses("plain_text", "some_tool"), true);
+    // Its own tools always go through, whatever the provider asks about.
+    assert.equal(plannerRefuses(undefined, "propose_plan"), false);
+    assert.equal(plannerRefuses("plain_text", "run_status"), false);
+  });
+});
 
 describe("plannerModeOf", () => {
   it("keeps the user's mode when it asks first, instead of plan mode", () => {
