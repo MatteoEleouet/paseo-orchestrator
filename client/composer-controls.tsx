@@ -13,16 +13,14 @@ import { useReducer, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { errorMessage } from "../shared/format";
 import {
-  askingModeOf,
   defaultModeOf,
   FULL_ACCESS,
   fullAccessMode,
   isDangerousMode,
-  isPromptPlanMode,
   isReadOnlyMode,
   modeForNewModel,
-  pickReadOnlyMode,
   pickWritingMode,
+  plannerModeOf,
   modeLabel,
 } from "../shared/provider";
 import {
@@ -165,17 +163,11 @@ export function OrchestrateToggle() {
         const modes = (await paseo.providers.listModes(provider)).modes ?? [];
         const parked = parkedRef.current;
         const planning = (parked?.workflow.pattern ?? settings.values.pattern) === "delegate";
-        const realReadOnly = planning ? pickReadOnlyMode(modes, provider) : null;
-        const asking = planning ? askingModeOf(modes) : null;
-        if (planning && !realReadOnly && !asking) throw new Error(t("team.noReadOnlyMode", { provider }));
-        const currentMode = modes.find((entry) => entry.id === composer.agent.mode);
-        // Never put a delegate planner into Antigravity `/plan` or dangerous/full-access mode in the user's checkout;
-        // if the provider has no real read-only mode, switch off `/plan` or dangerous modes into `asking`.
-        const nextMode = realReadOnly
-          ? realReadOnly
-          : planning && currentMode && (isPromptPlanMode(provider, currentMode) || isDangerousMode(currentMode))
-            ? asking
-            : null;
+        // The planner keeps the user's mode when it asks before acting (the orchestrator refuses its writes), instead
+        // of plan mode; only a mode that would act alone, or Antigravity's `/plan` macro, gives way to an asking one.
+        const plannerMode = planning ? plannerModeOf(modes, provider, composer.agent.mode) : null;
+        if (planning && !plannerMode) throw new Error(t("team.noReadOnlyMode", { provider }));
+        const nextMode = plannerMode && plannerMode !== composer.agent.mode ? plannerMode : null;
         appliedModeRef.current = nextMode ?? null;
         // The team set up before, if any; else every role on the default team, which a repository's team file can set.
         await saveTeam(
@@ -918,10 +910,7 @@ async function writingMode(
   if (mode && (providerChanged || mode !== composer.agent.mode)) await composer.setMode(mode);
 }
 
-/**
- * A planner's mode when using `delegate`: real read-only when available, else asking mode (never Antigravity `/plan`
- * macro or writing/dangerous modes in the user's checkout).
- */
+/** A planner's mode when using `delegate`: the user's own when it asks before acting, else an asking one. */
 async function planningMode(
   paseo: ReturnType<typeof usePaseo>,
   composer: PluginComposer,
@@ -930,17 +919,8 @@ async function planningMode(
   if (!provider) return;
   const providerChanged = provider !== composer.agent.provider;
   const modes = (await paseo.providers.listModes(provider)).modes ?? [];
-  const readOnly = pickReadOnlyMode(modes, provider);
-  if (readOnly) {
-    if (providerChanged || readOnly !== composer.agent.mode) await composer.setMode(readOnly);
-    return;
-  }
-  const currentMode = !providerChanged ? modes.find((entry) => entry.id === composer.agent.mode) : undefined;
-  const asking = askingModeOf(modes);
-  if (!asking) return;
-  if (providerChanged || !currentMode || isPromptPlanMode(provider, currentMode) || !isReadOnlyMode(currentMode)) {
-    if (providerChanged || asking !== composer.agent.mode) await composer.setMode(asking);
-  }
+  const mode = plannerModeOf(modes, provider, providerChanged ? null : composer.agent.mode);
+  if (mode && (providerChanged || mode !== composer.agent.mode)) await composer.setMode(mode);
 }
 
 /** The planner a workflow can set: a draft's; a running agent keeps its model, so none. */

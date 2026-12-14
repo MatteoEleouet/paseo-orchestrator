@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parsePlan, taskAcceptance } from "../shared/plan";
-import { canRetry, canShip, RunCardSchema, RunSchema, runParallelism, steerRun, toRunCard, type RunStatus, type TaskState, type TaskStatus } from "../shared/run";
+import { canRetry, canShip, liveRunOf, RunCardSchema, RunSchema, runParallelism, steerRun, toRunCard, type RunStatus, type TaskState, type TaskStatus } from "../shared/run";
 import {
   askingModeOf,
   defaultModeOf,
@@ -15,6 +15,7 @@ import {
   pickMode,
   pickReadOnlyMode,
   pickWritingMode,
+  plannerModeOf,
   type ModeInfo,
 } from "../shared/provider";
 import { githubRepoOf } from "./forge";
@@ -361,6 +362,26 @@ const MODES: Record<string, ModeInfo[]> = {
     { id: "full-access", label: "Full access", colorTier: "dangerous" },
   ],
 };
+
+describe("plannerModeOf", () => {
+  it("keeps the user's mode when it asks first, instead of plan mode", () => {
+    assert.equal(plannerModeOf(MODES.claude, "claude", "default"), "default");
+    assert.equal(plannerModeOf(MODES.antigravity, "antigravity", "default"), "default");
+    // Picked by the user, plan mode stays.
+    assert.equal(plannerModeOf(MODES.claude, "claude", "plan"), "plan");
+  });
+
+  it("moves a mode that would write alone to one that asks, else read-only", () => {
+    assert.equal(plannerModeOf(MODES.claude, "claude", "bypassPermissions"), "default");
+    assert.equal(plannerModeOf(MODES.claude, "claude", "acceptEdits"), "default");
+    assert.equal(plannerModeOf(MODES.claude, "claude", "auto"), "default");
+    assert.equal(plannerModeOf(MODES.antigravity, "antigravity", "full-access"), "default");
+    // OpenCode's Build edits without asking: its planner reads in Plan.
+    assert.equal(plannerModeOf(MODES.opencode, "opencode", "build"), "plan");
+    // Antigravity's "plan" is a /plan macro, never kept.
+    assert.equal(plannerModeOf(MODES.antigravity, "antigravity", "plan"), "default");
+  });
+});
 
 describe("pickMode", () => {
   it("gives read-only roles the planning mode", () => {
@@ -1887,5 +1908,13 @@ describe("run parallelism on the card", () => {
     assert.deepEqual(runParallelism(runWith(AUTO_PARALLEL)), { count: 6, reason: "Six separate pages." });
     assert.equal(runParallelism(runWith(2))?.count, 2);
     assert.deepEqual(toRunCard(runWith(AUTO_PARALLEL)).parallelism, { count: 6, reason: "Six separate pages." });
+  });
+
+  it("sums up who is at work for the planner's composer", () => {
+    const run = runWith(AUTO_PARALLEL);
+    const task = (id: string, status: TaskStatus, waitingPermission = false) =>
+      ({ id, title: id, files: [], dependsOn: [], status, round: 0, waitingPermission, workspaceId: null, branch: null, implementerAgentId: null, reviewerAgentIds: [], verdict: null, error: null, attempt: 1, previousAttempt: null, tokens: 0, handoff: null, baseSha: null, replayedFiles: [], questions: 0 }) satisfies TaskState;
+    run.tasks = [task("a", "implementing", true), task("b", "fixing"), task("c", "reviewing"), task("d", "done"), task("e", "pending")];
+    assert.deepEqual(liveRunOf(run), { runId: run.id, workspaceId: "ws-1", status: "running", working: 2, reviewing: 1, merging: 0, waiting: 1, done: 1, total: 5 });
   });
 });

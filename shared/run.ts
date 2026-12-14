@@ -485,6 +485,42 @@ export function runParallelism(run: Run): { count: number; reason?: string } | u
   return reason ? { count, reason } : { count };
 }
 
+/**
+ * Metadata key on a planner agent: what its latest run is doing right now, so its composer shows the team at work
+ * without opening the panel, and without a subscription of its own.
+ */
+export const LIVE_RUN_KEY = "orchestrator.liveRun";
+
+export const LiveRunSchema = z.object({
+  runId: z.string(),
+  workspaceId: z.string(),
+  status: RunStatusSchema,
+  /** Tasks whose implementer is coding, fixing or resolving a conflict. */
+  working: z.number().int().nonnegative(),
+  reviewing: z.number().int().nonnegative(),
+  merging: z.number().int().nonnegative(),
+  /** Workers stopped on a permission request someone has to answer in Paseo. */
+  waiting: z.number().int().nonnegative(),
+  done: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative(),
+});
+export type LiveRun = z.infer<typeof LiveRunSchema>;
+
+export function liveRunOf(run: Run): LiveRun {
+  const count = (statuses: readonly TaskStatus[]) => run.tasks.filter((task) => statuses.includes(task.status)).length;
+  return {
+    runId: run.id,
+    workspaceId: run.workspaceId,
+    status: run.status,
+    working: count(["implementing", "verifying", "fixing", "resolving"]),
+    reviewing: count(["reviewing"]),
+    merging: count(["merging"]),
+    waiting: run.tasks.filter((task) => task.waitingPermission).length,
+    done: count(["done"]),
+    total: run.tasks.length,
+  };
+}
+
 /** A role as people read it: the profile, and its reasoning level when one is set. */
 export function roleLabel(profile: Profile): string {
   return profile.thinking ? `${profile.label} · ${profile.thinking}` : profile.label;

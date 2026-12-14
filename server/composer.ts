@@ -3,7 +3,7 @@ import { errorMessage } from "../shared/format";
 import { jsonCandidates } from "../shared/json";
 import { parsePlan, PlanSchema } from "../shared/plan";
 import { z } from "zod";
-import { askingModeOf, isPromptPlanMode, isReadOnlyMode, pickReadOnlyMode, pickWritingMode } from "../shared/provider";
+import { pickWritingMode, plannerModeOf } from "../shared/provider";
 import { forkConversation, switchPattern } from "../shared/run";
 import { COMPOSER_TEAM_KEY, composerTeamOf, CREATED_PATTERN_KEY, modelRef, PATTERN_KEY, PatternSchema, patternOf, SWITCH_KEY, type ComposerTeam } from "../shared/settings";
 import { ADVISOR_KEY, COMPANION_REVIEWER_KEY, SIDEKICK_KEY, SIDEKICKS_KEY, turnOutput, WORKER_KEY, type PaseoApi } from "./agents";
@@ -284,15 +284,11 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
       return { ...request, metadata, config: { ...request.config, modeId, systemPrompt } };
     }
     const modes = (await paseo.providers.listModes(request.config.provider).catch(() => ({ modes: [] }))).modes ?? [];
-    const currentMode = request.config.modeId ? modes.find((entry) => entry.id === request.config.modeId) : undefined;
-    const realReadOnly = pickReadOnlyMode(modes, request.config.provider);
-    let modeId = realReadOnly;
-    if (!modeId) {
-      const safeFallback = askingModeOf(modes) ?? (await inLocale(team.locale, () => readOnlyModeOf(paseo, request.config.provider)));
-      modeId = !currentMode || isPromptPlanMode(request.config.provider, currentMode) || isReadOnlyMode(currentMode)
-        ? safeFallback
-        : (safeFallback ?? request.config.modeId);
-    }
+    // The user's mode when it asks before acting (its writes are refused below, in agent.permission.before), not
+    // plan mode imposed on every conversation.
+    const modeId =
+      plannerModeOf(modes, request.config.provider, request.config.modeId) ??
+      (await inLocale(team.locale, () => readOnlyModeOf(paseo, request.config.provider)));
     const instructions = await instructionsForPattern(team, "delegate", {
       provider: request.config.provider,
       model: (request.config as { model?: string | null }).model ?? null,

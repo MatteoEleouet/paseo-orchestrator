@@ -10,6 +10,7 @@ import { useText } from "./i18n";
 import { FollowUpActions } from "./follow-up-actions";
 import { Button, RoleChips, RunNotes, StatusDot, UsageSummary } from "./kit";
 import { localCount, statusColor, taskStatusLabel } from "./presentation";
+import { openRunsPanel } from "./panels";
 
 /** Live run summary that the daemon keeps up to date in the planner's timeline, with the run's actions. */
 export function RunCardView({ agentId, item, theme, layout }: PluginTimelineItemProps<RunCard>) {
@@ -124,6 +125,9 @@ export function RunCardView({ agentId, item, theme, layout }: PluginTimelineItem
               disabled={act.isPending}
               onPress={() => act.mutate("approve")}
             />
+          ) : null}
+          {isActive(card.status) && card.workspaceId ? (
+            <Button theme={theme} tone="secondary" label={t("activity.open")} onPress={() => card.workspaceId && openRunsPanel(card.workspaceId)} />
           ) : null}
           {card.status === "running" ? (
             <Button

@@ -16,6 +16,8 @@ import {
   stopUnfinishedTasks,
   TERMINAL_RUN_STATUSES,
   toRunCard,
+  LIVE_RUN_KEY,
+  liveRunOf,
   type getTeam,
   type Run,
   type startRun,
@@ -321,6 +323,8 @@ export class Engine {
   private readonly reportHolds = new Map<string, { since: number; timer: ReturnType<typeof setTimeout> | null }>();
   /** One task review at a time in a planner's conversation, for a workflow where the planner reviews. */
   private readonly plannerReviews = new KeyedQueue();
+  /** The last live summary written on each run's planner, to write only what changed. */
+  private readonly liveRuns = new Map<string, string>();
   private readonly plannerHandles = new Map<string, AgentHandle>();
   /** Composer planners asked to correct their plan after its review, by planner id. */
   private readonly revisions = new Map<string, { run: Run; resolve(plan: Plan): void }>();
@@ -4141,6 +4145,7 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
 
   private async refreshTimelineCard(run: Run, paseo: PaseoApi): Promise<void> {
     if (!run.plannerAgentId || run.status === "planning") return;
+    await this.refreshLiveRun(run, paseo);
     await paseo.agents
       .ref(run.plannerAgentId)
       .timeline.append({
@@ -4151,6 +4156,26 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
         data: toRunCard(run),
       })
       .catch((error: unknown) => console.error("Orchestrator: timeline card update failed", errorMessage(error)));
+  }
+
+  /**
+   * Keeps on the planner what its run is doing now, which its composer shows live: the card scrolls away as the
+   * conversation goes on. Written only when it changed, since a run saves often.
+   */
+  private async refreshLiveRun(run: Run, paseo: PaseoApi): Promise<void> {
+    if (!run.plannerAgentId) return;
+    const live = liveRunOf(run);
+    const key = JSON.stringify(live);
+    if (this.liveRuns.get(run.id) === key) return;
+    this.liveRuns.set(run.id, key);
+    if (TERMINAL_RUN_STATUSES.includes(run.status)) this.liveRuns.delete(run.id);
+    await paseo.agents
+      .ref(run.plannerAgentId)
+      .setMetadata({ [LIVE_RUN_KEY]: live })
+      .catch((error: unknown) => {
+        this.liveRuns.delete(run.id);
+        console.error("Orchestrator: live run update failed", errorMessage(error));
+      });
   }
 
   /** A failed write must not fail a task: the state stays in memory and the next save retries. */

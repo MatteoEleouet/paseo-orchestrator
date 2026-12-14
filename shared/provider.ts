@@ -88,6 +88,27 @@ export function askingModeOf(modes: readonly ModeInfo[]): string | undefined {
 }
 
 /**
+ * A delegate planner's mode in the user's checkout. Not plan mode by default: the mode the user picked stays when it
+ * asks before acting, since the orchestrator refuses a planner's writes as they are asked; else the provider's
+ * asking mode; read-only only when the provider has no asking mode, or when the user picked it. Never Antigravity's
+ * `/plan` macro, a mode that approves everything, or one that acts alone.
+ */
+export function plannerModeOf(modes: readonly ModeInfo[], provider: string | null | undefined, current: string | null | undefined): string | undefined {
+  const mode = current ? modes.find((entry) => entry.id === current) : undefined;
+  if (mode && !isPromptPlanMode(provider, mode) && (isReadOnlyMode(mode) || asksFirst(mode))) return mode.id;
+  return modes.find(asksFirst)?.id ?? pickReadOnlyMode(modes, provider);
+}
+
+/**
+ * A mode known to ask before every write, so the orchestrator can refuse a planner's: the provider marks it safe,
+ * or names it "ask" or "default". A plain writing mode, such as OpenCode's Build, edits without asking: never one.
+ */
+export function asksFirst(mode: ModeInfo): boolean {
+  if (isReadOnlyMode(mode) || isDangerousMode(mode) || actsAlone(mode)) return false;
+  return mode.colorTier === "safe" || /\bask\b|always[-_ ]?ask|^default$/i.test(mode.id) || /\bask\b|^default$/i.test(mode.label);
+}
+
+/**
  * The mode a worker role (implementer or task reviewer) runs in when none was picked: full access / auto-approve
  * with the fewest permission prompts, since runs execute unattended in isolated worktrees and any reviewer edits
  * are reverted before commit.

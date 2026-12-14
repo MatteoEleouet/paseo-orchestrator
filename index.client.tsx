@@ -15,6 +15,8 @@ import {
   OrchestrateToggle,
 } from "./client/composer-controls";
 import { RunsSidebarItem, RECENT_RUNS_SCREEN, RecentRunsScreen } from "./client/recent-runs";
+import { RunActivity, RunsWorkspaceBadge } from "./client/activity";
+import { setRunsPanelOpener } from "./client/panels";
 import { RunCardView } from "./client/run-card";
 import { RunsPanel } from "./client/runs-panel";
 import { SettingsScreen } from "./client/settings-screen";
@@ -27,6 +29,9 @@ export default function contribute(client: PluginClientContext) {
   client.addScreen({ id: RECENT_RUNS_SCREEN, title: name, Component: RecentRunsScreen });
   client.addSidebarHeaderItem({ id: "runs", title: name, Component: RunsSidebarItem });
   client.addWorkspacePanel({ id: "runs", title: name, icon: "Workflow", Component: RunsPanel });
+  setRunsPanelOpener((workspaceId) => client.openPanel("runs", { workspaceId }));
+  // The team at work, seen without opening anything: on the workspace's row, and in its planner's composer.
+  client.addWorkspaceRowBadgeItem({ id: "runs", title: name, icon: "Workflow", Component: RunsWorkspaceBadge });
   client.addSettingsScreen({ id: "settings", title: name, icon: "Workflow", Component: SettingsScreen });
   client.addTimelineRenderer({
     kind: RUN_CARD_KIND,
@@ -39,6 +44,7 @@ export default function contribute(client: PluginClientContext) {
   // Phones get one picker per setting instead, since a dialog cannot open from the overflow sheet; each shows
   // only for the way of working that uses its role.
   client.addComposerItem({ id: "orchestrate", Component: OrchestrateToggle });
+  client.addComposerItem({ id: "activity", Component: RunActivity });
   client.addComposerItem({ id: "team", Component: WorkflowButton });
   client.addComposerItem({ id: "sidekick", Component: CompactSidekickSelect });
   client.addComposerItem({ id: "sidekick-thinking", Component: CompactSidekickThinking });
