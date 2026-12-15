@@ -394,7 +394,7 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
       .catch((error: unknown) => console.error("Orchestrator: refusing a disallowed tool failed", errorMessage(error)));
   });
 
-  server.addHook("agent.open.before", async ({ request }) => {
+  server.addHook("agent.open.before", async ({ request }, { paseo }) => {
     // A run's implementer, and only it, may ask the run's planner.
     if (typeof request.metadata[WORKER_KEY] === "string" && request.labels["orchestrator.role"] === "implementer") {
       return { ...request, tools: [...request.tools, askPlanner] };
@@ -411,10 +411,18 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     // A conversation switched to another way of working: its saved system prompt holds the first one's
     // instructions, so the new ones come with each open and say they replace them.
     const created = createdPatternOf(request.metadata);
-    if (!created || created === pattern) return { ...request, tools: [...request.tools, ...tools], metadata: { ...request.metadata, [SELF_KEY]: request.agentId } };
+    // Paseo lets this hook change only env, tools, MCP servers, instructions and wrap: a conversation opened before it
+    // knew its own id gets it through its metadata, written beside the open, never in the hook's answer.
+    if (request.metadata[SELF_KEY] !== request.agentId) {
+      void paseo.agents
+        .ref(request.agentId)
+        .setMetadata({ [SELF_KEY]: request.agentId })
+        .catch((error: unknown) => console.error("Orchestrator: marking a conversation failed", errorMessage(error)));
+    }
+    if (!created || created === pattern) return { ...request, tools: [...request.tools, ...tools] };
     const instructions = await instructionsForPattern(team, pattern, { provider: request.provider });
     const appendSystemPrompt = [...(request.appendSystemPrompt ?? []), SWITCHED_PREFACE + instructions];
-    return { ...request, tools: [...request.tools, ...tools], appendSystemPrompt, metadata: { ...request.metadata, [SELF_KEY]: request.agentId } };
+    return { ...request, tools: [...request.tools, ...tools], appendSystemPrompt };
   });
 
   // A model of another provider for a started conversation: Paseo keeps its provider, so a new conversation opens
