@@ -83,7 +83,7 @@ import {
   teamStatusLine,
 } from "./prompts";
 import { prepareRoles, selectRoles } from "./roles";
-import { pullRequestBody } from "./engine";
+import { lastRunOverBudget, pullRequestBody } from "./engine";
 import { blockedTasks, readyTasks, retryTasks } from "./schedule";
 import { messageIn } from "./text";
 
@@ -1382,6 +1382,22 @@ describe("quota preservation and fallbacks", () => {
     };
     const evidence = runOutcomeReport({ ...baseRun, status: "done", error: null, tasks: [doneTask] });
     assert.ok(evidence.includes("Implementer's summary: Rejected empty secrets. npm test: 42 passed."));
+
+    // A run stopped on the user's token budget is never relaunched without them.
+    const overBudget = runOutcomeReport({
+      ...baseRun,
+      workflow: { ...baseRun.workflow!, maxRunTokens: 1000 },
+      usage: { implementer: { promptTokens: 900, cachedTokens: 0, outputTokens: 200 } },
+    });
+    assert.ok(overBudget.includes("token budget"));
+    assert.ok(!overBudget.includes("Resume now"));
+
+    // ...and its follow-up plan does not start on its own.
+    const started = { ...baseRun, integration: { branch: "x" } } as unknown as typeof baseRun;
+    const spent = { ...started, workflow: { ...baseRun.workflow!, maxRunTokens: 1000 }, usage: { implementer: { promptTokens: 900, cachedTokens: 0, outputTokens: 200 } } };
+    assert.equal(lastRunOverBudget([spent]), true);
+    assert.equal(lastRunOverBudget([started]), false);
+    assert.equal(lastRunOverBudget([spent, { ...started, createdAt: "2026-12-11T00:00:00.000Z" }]), false);
   });
 
   it("excludes Antigravity's /plan prompt macro from read-only mode selection", () => {

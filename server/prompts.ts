@@ -1,5 +1,6 @@
 import { taskAcceptance, type Plan, type PlanTask } from "../shared/plan";
 import type { Run, TaskState } from "../shared/run";
+import { runTotalTokens } from "../shared/usage";
 import type { Finding, Verdict } from "../shared/verdict";
 import type { ScopeCheckResult } from "./schedule";
 import { safeHeadSlice, type VerifyResult } from "./verify";
@@ -1078,8 +1079,11 @@ export function runOutcomeReport(run: Run): string {
       : run.status === "interrupted"
         ? `Orchestrator run ${shortId} was interrupted (plugin restarted/stopped).`
         : `Orchestrator run ${shortId} ended with status "${run.status}".`;
+  const budget = run.workflow?.maxRunTokens ?? 0;
   const guidance =
-    run.status === "done"
+    budget > 0 && runTotalTokens(run.usage) >= budget
+      ? `This run used up the user's token budget. Report what completed and what remains, then wait for the user: do not retry and do not propose a new plan until they answer. Do not write code yourself.`
+      : run.status === "done"
       ? `If the summaries leave a doubt, check the result yourself with read-only commands on the branch. If work remains, propose the follow-up plan with ${PROPOSE_PLAN_TOOL} now, without asking the user. Once the request is done, report the outcome in a few lines (and the branch/PR if shown). Do not write code yourself.`
       : `Resume now, without asking the user: ${MANAGE_RUN_TOOL}(action="retry") for unfinished tasks, or ${PROPOSE_PLAN_TOOL} with a revised plan if the failure shows the plan was wrong. Tell the user in a few lines what failed and what you relaunched. Do not write code yourself.`;
   const summary = formatRunStatus([run]);

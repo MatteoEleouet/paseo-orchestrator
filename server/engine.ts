@@ -669,6 +669,13 @@ export class Engine {
       await this.save(run, paseo);
       return run;
     }
+    // A planner whose last run used up the user's token budget does not spend more without them.
+    if (lastRunOverBudget(ownRuns)) {
+      run.workflow = { ...run.workflow, autoStart: false };
+      run.notes.push(textOf(run).autoStartOverBudget());
+      await this.save(run, paseo);
+      return run;
+    }
     await this.startProposed(run, paseo);
     return run;
   }
@@ -4464,6 +4471,14 @@ function collectUpstreamHandoffs(run: Run, planTask: PlanTask): UpstreamHandoff[
     });
   }
   return handoffs;
+}
+
+/** Whether the latest run that started among these used up its token budget. */
+export function lastRunOverBudget(runs: readonly Run[]): boolean {
+  const started = runs.filter((entry) => entry.integration !== null);
+  const last = started.reduce<Run | null>((latest, entry) => (!latest || entry.createdAt > latest.createdAt ? entry : latest), null);
+  const budget = last?.workflow?.maxRunTokens ?? 0;
+  return budget > 0 && runTotalTokens(last?.usage) >= budget;
 }
 
 function buildHandoffSummary(said: string, verdict: Verdict | null): string {

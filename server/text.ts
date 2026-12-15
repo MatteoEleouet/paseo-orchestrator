@@ -96,6 +96,7 @@ const en = {
   commitRefused: (reason: string) => `The reviewed work could not be committed, usually a commit hook refusing it: ${reason}`,
   noteHookChanged: (title: string, files: string) =>
     `A commit hook of the repository changed "${title}" while committing it (${files || "some files"}): those changes were not reviewed.`,
+  autoStartOverBudget: () => "This plan waits for you: the previous run of this conversation used up its token budget.",
   autoStartJson: () => "This plan was found in a json block of the planner's answer, which may be a draft: it waits for you.",
   autoStartFailed: (reason: string) => `The plan could not start on its own: ${reason} Start it from this card.`,
   deliveryFailed: (reason: string) => `The automatic delivery failed: ${reason} Ship the run from this card.`,
@@ -310,6 +311,7 @@ const fr: ServerText = {
   commitRefused: (reason) => `Le travail relu n'a pas pu être commité, en général un hook de commit qui le refuse : ${reason}`,
   noteHookChanged: (title, files) =>
     `Un hook de commit du dépôt a modifié « ${title} » en la commitant (${files || "des fichiers"}) : ces changements n'ont pas été relus.`,
+  autoStartOverBudget: () => "Ce plan t'attend : le run précédent de cette conversation a épuisé son budget de tokens.",
   autoStartJson: () => "Ce plan a été trouvé dans un bloc json de la réponse du planificateur, peut-être un brouillon : il t'attend.",
   autoStartFailed: (reason) => `Le plan n'a pas pu démarrer seul : ${reason} Lance-le depuis cette carte.`,
   deliveryFailed: (reason) => `La livraison automatique a échoué : ${reason} Livre l'exécution depuis cette carte.`,
