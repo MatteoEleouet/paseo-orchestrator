@@ -307,6 +307,7 @@ export const en = {
     progress: "{{done}}/{{total}} done",
     open: "Follow the team",
     badge: "{{count}} at work",
+    helpers: "Team · {{count}}",
   },
   teamPanel: {
     title: "Team",
@@ -844,6 +845,7 @@ export const fr: Strings<typeof en> = {
     progress: "{{done}}/{{total}} faites",
     open: "Suivre l'équipe",
     badge: "{{count}} au travail",
+    helpers: "Équipe · {{count}}",
   },
   teamPanel: {
     title: "Équipe",

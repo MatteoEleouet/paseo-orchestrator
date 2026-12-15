@@ -5,7 +5,18 @@ import { parsePlan, PlanSchema } from "../shared/plan";
 import { z } from "zod";
 import { pickWritingMode, plannerModeOf, plannerRefuses } from "../shared/provider";
 import { forkConversation, switchPattern } from "../shared/run";
-import { COMPOSER_TEAM_KEY, composerTeamOf, CREATED_PATTERN_KEY, modelRef, PATTERN_KEY, PatternSchema, patternOf, SWITCH_KEY, type ComposerTeam } from "../shared/settings";
+import {
+  COMPOSER_TEAM_KEY,
+  composerTeamOf,
+  CREATED_PATTERN_KEY,
+  modelRef,
+  PATTERN_KEY,
+  PatternSchema,
+  patternOf,
+  SELF_KEY,
+  SWITCH_KEY,
+  type ComposerTeam,
+} from "../shared/settings";
 import { ADVISOR_KEY, COMPANION_REVIEWER_KEY, SIDEKICK_KEY, SIDEKICKS_KEY, turnOutput, WORKER_KEY, type PaseoApi } from "./agents";
 import type { Engine } from "./engine";
 import {
@@ -336,6 +347,13 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
   server.addHook("agent.close.after", async ({ agent }) => guard.forget(agent.id));
 
   server.addHook("agent.create.after", async ({ agent }, { paseo }) => {
+    // An orchestrated conversation's composer opens its team beside it: it needs the conversation's id.
+    if (composerTeamOf(agent.metadata) && agent.metadata[SELF_KEY] !== agent.id) {
+      await paseo.agents
+        .ref(agent.id)
+        .setMetadata({ [SELF_KEY]: agent.id })
+        .catch((error: unknown) => console.error("Orchestrator: marking a conversation failed", errorMessage(error)));
+    }
     if (!agent.parentAgentId || agent.metadata[WORKER_KEY] !== undefined) return;
     try {
       const parent = paseo.agents.ref(agent.parentAgentId);
@@ -393,10 +411,10 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     // instructions, so the new ones come with each open and say they replace them.
     const createdRaw = request.metadata[CREATED_PATTERN_KEY];
     const created = createdRaw === STARTED_WITHOUT ? STARTED_WITHOUT : PatternSchema.safeParse(createdRaw).data;
-    if (!created || created === pattern) return { ...request, tools: [...request.tools, ...tools] };
+    if (!created || created === pattern) return { ...request, tools: [...request.tools, ...tools], metadata: { ...request.metadata, [SELF_KEY]: request.agentId } };
     const instructions = await instructionsForPattern(team, pattern, { provider: request.provider });
     const appendSystemPrompt = [...(request.appendSystemPrompt ?? []), SWITCHED_PREFACE + instructions];
-    return { ...request, tools: [...request.tools, ...tools], appendSystemPrompt };
+    return { ...request, tools: [...request.tools, ...tools], appendSystemPrompt, metadata: { ...request.metadata, [SELF_KEY]: request.agentId } };
   });
 
   // A model of another provider for a started conversation: Paseo keeps its provider, so a new conversation opens
@@ -433,7 +451,7 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
         (agent.metadata?.[CREATED_PATTERN_KEY] === STARTED_WITHOUT || agent.metadata?.[PATTERN_KEY] === undefined
           ? STARTED_WITHOUT
           : patternOf(agent.metadata));
-      await handle.setMetadata({ [PATTERN_KEY]: pattern, [CREATED_PATTERN_KEY]: created, [SWITCH_KEY]: null });
+      await handle.setMetadata({ [PATTERN_KEY]: pattern, [CREATED_PATTERN_KEY]: created, [SWITCH_KEY]: null, [SELF_KEY]: agent.id });
       await handle.reload();
       return { agentId: agent.id };
     }),

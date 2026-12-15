@@ -1,4 +1,12 @@
-import { type PluginComposerItemProps, type PluginWorkspaceRowBadgeItemProps, useComposer, useSubscription } from "@getpaseo/plugin/client";
+import {
+  type PluginComposerItemProps,
+  type PluginWorkspaceRowBadgeItemProps,
+  useAgent,
+  useAgents,
+  useComposer,
+  useSubscription,
+} from "@getpaseo/plugin/client";
+import { SELF_KEY } from "../shared/settings";
 import { WorkspaceRowBadge } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -34,7 +42,7 @@ export function RunActivity({ theme }: PluginComposerItemProps) {
   const composer = useComposer();
   const { t } = useText();
   const live = composer.context === "agent" ? LiveRunSchema.safeParse(composer.agent.metadata[LIVE_RUN_KEY]).data : undefined;
-  if (!live || !showsActivity(live)) return null;
+  if (!live || !showsActivity(live)) return <HelpersActivity theme={theme} />;
   const line = activityLine(t, live);
   const color = live.waiting > 0 || live.status === "plan_ready" ? theme.colors.statusWarning : theme.colors.accent;
   return (
@@ -76,5 +84,59 @@ export function RunsWorkspaceBadge({ workspaceId }: PluginWorkspaceRowBadgeItemP
     <View>
       <WorkspaceRowBadge icon="Network" label={label} tone={waiting ? "warning" : "muted"} />
     </View>
+  );
+}
+
+/** Metadata keys the daemon sets on a lead or an executor for its helpers (see server/agents.ts). */
+const HELPER_KEYS = ["orchestrator.sidekicks", "orchestrator.sidekick", "orchestrator.advisor", "orchestrator.reviewer"] as const;
+
+/** The helpers' agent ids a lead or an executor keeps in its metadata. */
+export function helperIdsOf(metadata: Readonly<Record<string, unknown>>): string[] {
+  const ids = new Set<string>();
+  const add = (value: unknown) => {
+    const id = typeof value === "object" && value !== null ? (value as { id?: unknown }).id : undefined;
+    if (typeof id === "string") ids.add(id);
+  };
+  const slots = metadata[HELPER_KEYS[0]];
+  if (typeof slots === "object" && slots !== null) Object.values(slots).forEach(add);
+  HELPER_KEYS.slice(1).forEach((key) => add(metadata[key]));
+  return [...ids];
+}
+
+/**
+ * A lead's or an executor's composer: its sidekicks, advisor or reviewer, once it has any, with how many are at work;
+ * pressing it opens them beside the conversation.
+ */
+function HelpersActivity({ theme }: { theme: PluginComposerItemProps["theme"] }) {
+  const composer = useComposer();
+  const { t } = useText();
+  const self = composer.context === "agent" ? composer.agent.metadata[SELF_KEY] : undefined;
+  const ids = composer.context === "agent" ? helperIdsOf(composer.agent.metadata) : [];
+  const working = useAgents({ where: (agent) => ids.includes(agent.id) && agent.status === "running" }).length;
+  const workspaceId = useAgent(typeof self === "string" ? self : "", (agent) => agent.workspaceId);
+  if (typeof self !== "string" || ids.length === 0 || !workspaceId) return null;
+  const line = working > 0 ? t("activity.badge", { count: working }) : t("activity.helpers", { count: ids.length });
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${t("activity.open")}: ${line}`}
+      onPress={() => openTeamPanel(workspaceId, self)}
+      style={({ pressed }) => ({
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        paddingHorizontal: 10,
+        paddingVertical: 4,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: working > 0 ? theme.colors.accent : theme.colors.border,
+        backgroundColor: pressed ? theme.colors.surface2 : theme.colors.surface1,
+      })}
+    >
+      <StatusDot color={working > 0 ? theme.colors.accent : theme.colors.foregroundMuted} />
+      <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }} numberOfLines={1}>
+        {line}
+      </Text>
+    </Pressable>
   );
 }

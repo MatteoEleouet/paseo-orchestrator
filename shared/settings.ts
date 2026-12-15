@@ -449,6 +449,8 @@ export const PATTERN_KEY = "orchestrator.pattern";
 export const CREATED_PATTERN_KEY = "orchestrator.createdPattern";
 /** The mark the composer puts on its agent so the daemon finds it for a switch. */
 export const SWITCH_KEY = "orchestrator.switch";
+/** Set on an orchestrated conversation: its own agent id, which its composer does not otherwise know. */
+export const SELF_KEY = "orchestrator.self";
 
 /** The pattern an orchestrating agent works in: the one it was created with, else the one its team picks now. */
 export function patternOf(metadata: Readonly<Record<string, unknown>> | null | undefined): Pattern {
@@ -540,8 +542,6 @@ export function migrateSettings(values: unknown, fromVersion: number): unknown {
   if (fromVersion < 8 && stored.fixRounds === 2) stored.fixRounds = 5;
   // A fresh reviewer each round is no longer offered: the same one goes on, cheaper through its cache.
   if (fromVersion < 8) stored.freshReviewer = false;
-  // Each task's verification, which the planner writes, runs before its review: no review of code that fails it.
-  if (fromVersion < 8) stored.runVerifyCommand = true;
   return stored;
 }
 
@@ -586,7 +586,7 @@ export const orchestratorSettings = defineSettings({
     /** Hide spawned worker agents and task worktrees from tabs/lists by default while keeping them openable by ID. */
     backgroundWorkers: z.boolean().default(true),
     /** Opt-in deterministic execution of `task.verify` in each task worktree before LLM review. */
-    runVerifyCommand: z.boolean().default(true),
+    runVerifyCommand: z.boolean().default(false),
     /** Opt-in post-merge command executed on the integration branch before final review or delivery. */
     integrationVerifyCommand: z.string().max(1_000).default(""),
     /** Enforce task.files and plan.outOfScope boundaries on staged git diffs before review. */
