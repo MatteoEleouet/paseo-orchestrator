@@ -1371,6 +1371,17 @@ describe("quota preservation and fallbacks", () => {
     const doneReport = runOutcomeReport({ ...baseRun, status: "done", error: null, pullRequestUrl: "https://example.com/pr/9" });
     assert.ok(doneReport.includes("finished successfully."));
     assert.ok(doneReport.includes("https://example.com/pr/9"));
+
+    // What the implementer did and checked reaches the planner, so it can report evidence instead of asking.
+    const doneTask = {
+      ...baseRun.tasks[0]!,
+      status: "done" as const,
+      error: null,
+      verdict: null,
+      handoff: { files: ["auth.ts"], summary: "Rejected empty secrets.\nnpm test: 42 passed." },
+    };
+    const evidence = runOutcomeReport({ ...baseRun, status: "done", error: null, tasks: [doneTask] });
+    assert.ok(evidence.includes("Implementer's summary: Rejected empty secrets. npm test: 42 passed."));
   });
 
   it("excludes Antigravity's /plan prompt macro from read-only mode selection", () => {

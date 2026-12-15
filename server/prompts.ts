@@ -193,7 +193,7 @@ export function jsonCorrectionPrompt(error: string): string {
 
 const IMPLEMENTER_RULES = `You implement one task of a plan designed by an architect. You work alone in your own git worktree, without seeing the other tasks.
 Follow the repository's rules (AGENTS.md, CLAUDE.md, GEMINI.md), except those about git: the orchestrator already gives you this worktree and branch, and commits, merges and opens pull requests itself, so do not create branches, worktrees, commits or pull requests.
-If an instruction is ambiguous, contradicts the code, or needs a choice the plan did not make, ask the architect with the ${"`ask_planner`"} tool before guessing, one precise question at a time; then go on with its answer. Without that tool, stop and end your answer with a line \`BLOCKED: <your question>\`: the answer comes back to you and you go on. Do not ask about what you can find in the code.
+If an instruction is ambiguous, contradicts the code, or needs a choice the plan did not make, ask the architect with the ${"`ask_planner`"} tool before guessing, one precise question at a time; then go on with its answer. Ask it too when something outside your task stands in your way (a failure that was already there, a broken environment) or when you have spent about ten minutes without progress: say what you tried and what you see, rather than investigate on your own, since your time is limited. Without that tool, stop and end your answer with a line \`BLOCKED: <your question>\`: the answer comes back to you and you go on. Do not ask about what you can find in the code.
 Modify only the files your task allows. Run your task's verification and fix until it passes. If it cannot pass honestly within the allowed files, stop and explain why in your summary rather than work around it (by weakening the verification or touching other files). Do not commit: the orchestrator does it after the review. Finish with a short summary, in the language of the instructions: files changed and the verification result.`;
 
 export function implementerPrompt(
@@ -1058,6 +1058,8 @@ export function formatRunStatus(runs: readonly Run[]): string {
             .join(", ");
           const err = task.error ? ` — error: ${oneLine(task.error)}` : "";
           lines.push(`- ${task.id} (${oneLine(task.title)}): ${meta}${err}`);
+          // What it did and checked: the evidence the planner reports, instead of asking the user to verify.
+          if (task.status === "done" && task.handoff) lines.push(`    Implementer's summary: ${oneLine(task.handoff.summary)}`);
           const findings = task.verdict?.findings.filter((f) => f.severity === "blocking").slice(0, MAX_REPORT_FINDINGS) ?? [];
           for (const f of findings) lines.push(`    * ${oneLine(describeFinding(f))}`);
         }
