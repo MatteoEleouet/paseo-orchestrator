@@ -394,15 +394,16 @@ describe("plannerModeOf", () => {
     assert.equal(plannerModeOf(MODES.claude, "claude", "plan"), "plan");
   });
 
-  it("moves a mode that would write alone to one that asks, else read-only", () => {
-    assert.equal(plannerModeOf(MODES.claude, "claude", "bypassPermissions"), "default");
-    assert.equal(plannerModeOf(MODES.claude, "claude", "acceptEdits"), "default");
-    assert.equal(plannerModeOf(MODES.claude, "claude", "auto"), "default");
-    assert.equal(plannerModeOf(MODES.antigravity, "antigravity", "full-access"), "default");
-    // OpenCode's Build edits without asking: its planner reads in Plan.
-    assert.equal(plannerModeOf(MODES.opencode, "opencode", "build"), "plan");
-    // Antigravity's "plan" is a /plan macro, never kept.
+  it("keeps a mode that asks nothing too, since the planner's edits are put aside after its turn", () => {
+    assert.equal(plannerModeOf(MODES.claude, "claude", "bypassPermissions"), "bypassPermissions");
+    assert.equal(plannerModeOf(MODES.antigravity, "antigravity", "full-access"), "full-access");
+    assert.equal(plannerModeOf(MODES.opencode, "opencode", "build"), "build");
+  });
+
+  it("never keeps Antigravity's /plan macro, and picks an asking mode when none is set", () => {
     assert.equal(plannerModeOf(MODES.antigravity, "antigravity", "plan"), "default");
+    assert.equal(plannerModeOf(MODES.claude, "claude", null), "default");
+    assert.equal(plannerModeOf(MODES.opencode, "opencode", null), "plan");
   });
 });
 

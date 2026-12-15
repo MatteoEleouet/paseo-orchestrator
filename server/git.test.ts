@@ -23,7 +23,10 @@ import {
   treeOf,
   uncommitSince,
   workingTree,
+  filesBetweenTrees,
+  stashFiles,
 } from "./git";
+import { PlannerGuard } from "./planner-guard";
 
 const roots: string[] = [];
 after(() => Promise.all(roots.map((root) => rm(root, { recursive: true, force: true }))));
@@ -631,5 +634,58 @@ describe("readableDiff prioritization (#28)", () => {
 
     // Missing branch returns false cleanly.
     assert.equal(await isBranchMerged(dir, "task-does-not-exist", "integration", baseSha), false);
+  });
+});
+
+describe("planner guard", () => {
+  async function checkout() {
+    const dir = await mkdtemp(join(tmpdir(), "orchestrator-guard-"));
+    roots.push(dir);
+    git(dir, "init", "--quiet", "--initial-branch=main");
+    git(dir, "config", "user.name", "Test");
+    git(dir, "config", "user.email", "test@example.com");
+    git(dir, "config", "core.autocrlf", "false");
+    await writeFile(join(dir, "a.txt"), "one\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "--quiet", "-m", "init");
+    return dir;
+  }
+
+  it("names the files between two trees", async () => {
+    const dir = await checkout();
+    const before = await workingTree(dir);
+    await writeFile(join(dir, "a.txt"), "two\n");
+    await writeFile(join(dir, "new.txt"), "new\n");
+    assert.deepEqual((await filesBetweenTrees(dir, before, await workingTree(dir))).sort(), ["a.txt", "new.txt"]);
+  });
+
+  it("puts a planner's edits aside in a stash, and leaves the user's earlier work in place", async () => {
+    const dir = await checkout();
+    await writeFile(join(dir, "mine.txt"), "the user's own work\n");
+    const guard = new PlannerGuard();
+    await guard.begin("planner", dir);
+    await writeFile(join(dir, "a.txt"), "planner wrote this\n");
+    await writeFile(join(dir, "plan.md"), "a plan file\n");
+    const edits = await guard.end("planner", dir);
+    assert.ok(edits);
+    assert.deepEqual([...edits.files].sort(), ["a.txt", "plan.md"]);
+    assert.equal(edits.stashed, true);
+    assert.equal(await readFile(join(dir, "a.txt"), "utf8"), "one\n");
+    assert.equal(existsSync(join(dir, "plan.md")), false);
+    assert.equal(await readFile(join(dir, "mine.txt"), "utf8"), "the user's own work\n");
+    git(dir, "stash", "pop", "--quiet");
+    assert.equal(await readFile(join(dir, "a.txt"), "utf8"), "planner wrote this\n");
+  });
+
+  it("says nothing of a turn that changed nothing", async () => {
+    const dir = await checkout();
+    const guard = new PlannerGuard();
+    await guard.begin("planner", dir);
+    assert.equal(await guard.end("planner", dir), null);
+  });
+
+  it("stashes nothing when there is nothing to stash", async () => {
+    const dir = await checkout();
+    assert.equal(await stashFiles(dir, [], "x"), false);
   });
 });

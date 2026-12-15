@@ -35,6 +35,7 @@ import {
   WAIT_DELEGATES_TOOL,
 } from "./prompts";
 import { readOnlyModeOf } from "./roles";
+import { PlannerGuard, plannerEditsNotice } from "./planner-guard";
 import { inLocale, messageIn, UserError } from "./text";
 
 /**
@@ -90,6 +91,14 @@ const PLAN_JSON = /"tasks"\s*:/;
 export function registerComposerPlanner(server: PluginServerContext, engine: Engine): void {
   // Planners whose last json plan was sent back for correction: one correction, then the user decides.
   const corrected = new Set<string>();
+  // A planner in a mode that asks nothing (bypass) cannot be refused a write: what its turn changes is put aside.
+  const guard = new PlannerGuard();
+  const guarded = (metadata: Readonly<Record<string, unknown>> | null | undefined) =>
+    metadata?.[WORKER_KEY] === undefined && composerTeamOf(metadata) !== null && patternOf(metadata) === "delegate";
+
+  server.addHook("agent.turn.before", async ({ agent }) => {
+    if (guarded(agent.metadata)) void guard.begin(agent.id, agent.cwd);
+  });
 
   const proposePlan = defineAgentTool({
     name: PROPOSE_PLAN_TOOL,
@@ -320,6 +329,8 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
   };
   server.addHook("agent.archive.after", stopHelpers);
   server.addHook("agent.close.after", stopHelpers);
+  server.addHook("agent.archive.after", async ({ agent }) => guard.forget(agent.id));
+  server.addHook("agent.close.after", async ({ agent }) => guard.forget(agent.id));
 
   server.addHook("agent.create.after", async ({ agent }, { paseo }) => {
     if (!agent.parentAgentId || agent.metadata[WORKER_KEY] !== undefined) return;
@@ -427,6 +438,20 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
           .catch((error: unknown) => console.error("Orchestrator: worker recovery after turn failed", errorMessage(error)));
       }
       return;
+    }
+    // Whatever the turn's outcome, a planner's edits do not stay in the user's checkout.
+    if (guarded(agent.metadata)) {
+      const edits = await guard.end(agent.id, agent.cwd).catch((error: unknown) => {
+        console.error("Orchestrator: checking a planner's edits failed", errorMessage(error));
+        return null;
+      });
+      if (edits) {
+        await paseo.agents
+          .ref(agent.id)
+          .send(plannerEditsNotice(edits), { activeTurnBehavior: "queue" })
+          .catch((error: unknown) => console.error("Orchestrator: telling a planner about its edits failed", errorMessage(error)));
+        return;
+      }
     }
     const team = composerTeamOf(agent.metadata);
     if (outcome.kind !== "completed" || !team) return;

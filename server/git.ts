@@ -767,3 +767,23 @@ export async function isBranchMerged(dir: string, branch: string, onto: string, 
   const firstParentSet = new Set(firstParents ? firstParents.split(/\r?\n/) : []);
   return !firstParentSet.has(tip);
 }
+
+/** The files that differ between two trees: added, changed or deleted, renames read as both paths. */
+export async function filesBetweenTrees(dir: string, from: string, to: string): Promise<string[]> {
+  if (from === to) return [];
+  const out = await git(dir, ["diff-tree", "-r", "--name-only", "--no-renames", "-z", from, to]);
+  return out.split("\0").filter(Boolean);
+}
+
+/**
+ * Puts what `files` hold now aside in a stash, tracked or new, so the checkout goes back to what it held before;
+ * nothing is lost: `git stash pop` brings it all back. The user's index is left as it is. False when git had
+ * nothing to stash.
+ */
+export async function stashFiles(dir: string, files: readonly string[], message: string): Promise<boolean> {
+  if (files.length === 0) return false;
+  const before = await git(dir, ["stash", "list"]).catch(() => "");
+  await git(dir, ["stash", "push", "--include-untracked", "--message", message, "--", ...files.map((file) => `:(literal)${file}`)], WRITE_TIMEOUT_MS);
+  const after = await git(dir, ["stash", "list"]).catch(() => "");
+  return after !== before;
+}

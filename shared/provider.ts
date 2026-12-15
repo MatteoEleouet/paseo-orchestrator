@@ -88,14 +88,14 @@ export function askingModeOf(modes: readonly ModeInfo[]): string | undefined {
 }
 
 /**
- * A delegate planner's mode in the user's checkout. Not plan mode by default: the mode the user picked stays when it
- * asks before acting, since the orchestrator refuses a planner's writes as they are asked; else the provider's
- * asking mode; read-only only when the provider has no asking mode, or when the user picked it. Never Antigravity's
- * `/plan` macro, a mode that approves everything, or one that acts alone.
+ * A delegate planner's mode in the user's checkout: the one the user picked, whatever it is, except Antigravity's
+ * `/plan` macro; with none, the provider's asking mode, else its read-only one.
  */
 export function plannerModeOf(modes: readonly ModeInfo[], provider: string | null | undefined, current: string | null | undefined): string | undefined {
   const mode = current ? modes.find((entry) => entry.id === current) : undefined;
-  if (mode && !isPromptPlanMode(provider, mode) && (isReadOnlyMode(mode) || asksFirst(mode))) return mode.id;
+  // Any mode the user picked stays, bypass included: a write asked for is refused, and what a turn wrote anyway is
+  // put aside once it ends (PlannerGuard). Only Antigravity's `/plan` macro would fight propose_plan.
+  if (mode && !isPromptPlanMode(provider, mode)) return mode.id;
   return modes.find(asksFirst)?.id ?? pickReadOnlyMode(modes, provider);
 }
 
