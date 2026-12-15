@@ -1,10 +1,12 @@
 import { errorMessage } from "../shared/format";
-import { filesBetweenTrees, headOf, stashFiles, workingTree } from "./git";
+import { filesBetweenTrees, gitExecutionFiles, headOf, restoreExecutionFiles, stashFiles, workingTree } from "./git";
 
 /** What the checkout held when a planner's turn started. */
 interface Snapshot {
   tree: string;
   head: string;
+  /** The repository's config and hooks: a change there would run at the user's next commit. */
+  execution: Map<string, string>;
 }
 
 /** What a planner's turn changed in its checkout, once put aside. */
@@ -13,6 +15,8 @@ export interface PlannerEdits {
   stashed: boolean;
   /** The planner moved HEAD (a commit, a checkout): told, never undone. */
   headMoved: boolean;
+  /** Git config or hook files it changed, put back as they were. */
+  gitRestored: string[];
   stashMessage: string;
 }
 
@@ -29,8 +33,8 @@ export class PlannerGuard {
 
   /** Called when a planner's turn starts. A checkout git cannot read is not guarded. */
   begin(agentId: string, cwd: string): Promise<unknown> {
-    const snapshot = Promise.all([workingTree(cwd), headOf(cwd)])
-        .then(([tree, head]) => ({ tree, head }))
+    const snapshot = Promise.all([workingTree(cwd), headOf(cwd), gitExecutionFiles(cwd)])
+        .then(([tree, head, execution]) => ({ tree, head, execution }))
         .catch((error: unknown) => {
           console.error(`Orchestrator: snapshot of planner ${agentId}'s checkout failed`, errorMessage(error));
           return null;
@@ -45,13 +49,18 @@ export class PlannerGuard {
     this.snapshots.delete(agentId);
     const before = pending ? await pending : null;
     if (!before) return null;
-    const [tree, head] = await Promise.all([workingTree(cwd), headOf(cwd)]);
+    const [tree, head, execution] = await Promise.all([workingTree(cwd), headOf(cwd), gitExecutionFiles(cwd)]);
+    // What git would run later goes back at once: a hook left there would run at the user's next commit.
+    const gitRestored = await restoreExecutionFiles(before.execution, execution).catch((error: unknown) => {
+      console.error(`Orchestrator: restoring git config and hooks after planner ${agentId} failed`, errorMessage(error));
+      return [];
+    });
     const headMoved = head !== before.head;
     const files = await filesBetweenTrees(cwd, before.tree, tree);
-    if (files.length === 0 && !headMoved) return null;
+    if (files.length === 0 && !headMoved && gitRestored.length === 0) return null;
     const stashMessage = `orchestrator: planner edits ${new Date().toISOString()}`;
     const stashed = files.length > 0 && !headMoved ? await stashFiles(cwd, files, stashMessage).catch(() => false) : false;
-    return { files, stashed, headMoved, stashMessage };
+    return { files, stashed, headMoved, gitRestored, stashMessage };
   }
 
   forget(agentId: string): void {
@@ -69,5 +78,6 @@ export function plannerEditsNotice(edits: PlannerEdits): string {
     : edits.headMoved
       ? "Your last turn also moved HEAD (a commit or a checkout); the orchestrator did not undo it: tell the user what you did. "
       : "The orchestrator could not put them aside: tell the user which files you changed. ";
-  return `${what}${done}You are the planner: you never modify files or run commands that do, whatever your mode. Put any change in the plan with propose_plan, and do not redo these edits.`;
+  const git = edits.gitRestored.length > 0 ? `It also changed git's config or hooks; the orchestrator put them back as they were. ` : "";
+  return `${what}${edits.files.length > 0 || edits.headMoved ? done : ""}${git}You are the planner: you never modify files or run commands that do, whatever your mode. Put any change in the plan with propose_plan, and do not redo these edits.`;
 }

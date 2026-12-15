@@ -119,7 +119,7 @@ export function workflowSteps(t: Translate, workflow: Workflow): string {
     t(workflow.autoStart ? "workflow.stepPlanDirect" : "workflow.stepPlan"),
     ...(workflow.planReview ? [t("workflow.stepPlanReview")] : []),
     t("workflow.stepCode"),
-    ...(workflow.review ? [t(workflow.freshReviewer ? "workflow.stepFreshReview" : "workflow.stepReview")] : []),
+    ...(workflow.review ? [t("workflow.stepReview")] : []),
     ...(workflow.finalReview ? [t("workflow.stepFinalReview")] : []),
   ];
   if (workflow.delivery === "pull_request") steps.push(t("workflow.stepPullRequest"));
@@ -134,7 +134,6 @@ export function workflowChips(
   workflow: Workflow,
   parallelism?: { count: number },
 ): Record<"planner" | "implementer" | "reviewer" | "delivery", string> {
-  const fixes = workflow.fixRounds === 0 ? t("workflow.chipNoFix") : t("workflow.chipFixRounds", { count: workflow.fixRounds });
   return {
     planner: [t(workflow.autoStart ? "workflow.chipPlanDirect" : "workflow.chipPlanApproval"), ...(workflow.planReview ? [t("workflow.chipPlanReviewed")] : [])].join(" · "),
     implementer: [
@@ -149,8 +148,8 @@ export function workflowChips(
     reviewer: !workflow.review
       ? t("workflow.chipNoReview")
       : workflow.reviewBy === "planner"
-        ? `${t("workflow.chipPlannerReviews")} · ${fixes}`
-        : `${t(workflow.freshReviewer ? "workflow.chipFreshReviewer" : "workflow.chipSameReviewer")} · ${fixes}`,
+        ? t("workflow.chipPlannerReviews")
+        : t("workflow.reviewByReviewer"),
     delivery: [...(workflow.finalReview ? [t("workflow.chipFinalReview")] : []), t(DELIVERY_TEXT[workflow.delivery].chip)].join(" · "),
   };
 }

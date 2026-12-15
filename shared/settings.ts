@@ -499,7 +499,7 @@ const PROFILES_SINCE_V2 = ["mistral-large", "glm", "deepseek-vibe"];
  * saw them, while new installs start with none.
  */
 export function migrateSettings(values: unknown, fromVersion: number): unknown {
-  if (fromVersion >= 7 || typeof values !== "object" || values === null) return values;
+  if (fromVersion >= 8 || typeof values !== "object" || values === null) return values;
   const stored = { ...(values as Record<string, unknown> & { profiles?: unknown; roles?: unknown }) };
   // Version 4 works like Devin Fusion by default: the lead and its sidekick, a plan that starts without approval, the
   // planner that reviews and takes over a stuck task. Settings left on the old defaults move to the new ones.
@@ -536,13 +536,17 @@ export function migrateSettings(values: unknown, fromVersion: number): unknown {
     if (stored.reviewBy === "planner") stored.reviewBy = "reviewer";
   }
   if (fromVersion < 7 && (stored.parallel === 3 || stored.parallel === undefined)) stored.parallel = AUTO_PARALLEL;
+  // Version 8: the reviewer decides; fix rounds become a ceiling. Settings left on the old default of 2 move to 5.
+  if (fromVersion < 8 && stored.fixRounds === 2) stored.fixRounds = 5;
+  // A fresh reviewer each round is no longer offered: the same one goes on, cheaper through its cache.
+  if (fromVersion < 8) stored.freshReviewer = false;
   return stored;
 }
 
 export const orchestratorSettings = defineSettings({
   id: "orchestrator",
   scope: "host",
-  version: 7,
+  version: 8,
   migrate: migrateSettings,
   schema: z.object({
     /** The user's own shortcuts to models; every model of the host can be picked without one. */
@@ -554,8 +558,11 @@ export const orchestratorSettings = defineSettings({
     modes: PerRoleSchema.prefault({}),
     /** Tasks implemented at the same time, each in its own worktree: 0 lets the planner decide, else a ceiling. */
     parallel: ParallelSchema.default(AUTO_PARALLEL),
-    /** Correction rounds a task gets after a review asks for changes. */
-    fixRounds: FixRoundsSchema.default(2),
+    /**
+     * The ceiling on correction rounds after a review asks for changes. The reviewer decides when a task is done:
+     * rounds that go in circles or repeat a failure stop well before it.
+     */
+    fixRounds: FixRoundsSchema.default(5),
     /**
      * A new reviewer for each review round. By default the first one goes on: it remembers its findings and
      * the provider reuses the conversation it has already read (prompt cache).

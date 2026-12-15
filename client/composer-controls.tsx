@@ -649,7 +649,8 @@ function ComposerWorkflowEditor({
       badge: t("access.read"),
       // The planner reviewing needs no reviewer of its own: its model is the planner's, above.
       // The planner reviewing needs no reviewer of its own, unless the plan or the whole change is reviewed too.
-      row: workflow.reviewBy === "planner" && !workflow.planReview && !workflow.finalReview ? undefined : reviewer,
+      // Read-only by design (its edits are discarded): the orchestrator picks its mode, no picker.
+      row: workflow.reviewBy === "planner" && !workflow.planReview && !workflow.finalReview ? undefined : { ...reviewer, modes: undefined },
       toggle: <OptionSwitch theme={theme} label={t("workflow.reviewTasks")} value={workflow.review} onChange={(value) => set("review", value)} />,
       off: workflow.review ? undefined : { note: t("workflow.reviewOffHint") },
       options: (
@@ -659,6 +660,10 @@ function ComposerWorkflowEditor({
             : workflow.review && reviewerSameAsPlanner
               ? quotaWarning(t("workflow.sameModelWarning"))
               : null}
+        </>
+      ),
+      advanced: (
+        <>
           <OptionRow
             {...option("reviewBy")}
             label={t("workflow.whoReviews")}
@@ -677,28 +682,11 @@ function ComposerWorkflowEditor({
               ))}
             </View>
           </OptionRow>
-          <OptionRow {...option("fixRounds")} label={t("workflow.fixRounds")} hint={t("workflow.fixRoundsHint")}>
-            <Stepper
-              theme={theme}
-              label={t("workflow.fixRounds")}
-              value={workflow.fixRounds}
-              min={0}
-              max={MAX_FIX_ROUNDS}
-              onChange={(value) => set("fixRounds", value)}
-            />
-          </OptionRow>
-          {/* The planner reviewing goes on in its own conversation: a fresh reviewer each round does not apply. */}
-          {workflow.reviewBy === "planner" ? null : switchOption("freshReviewer", t("workflow.freshReviewer"), t("workflow.freshReviewerHint"))}
-          {switchOption("finalReview", t("workflow.finalReview"), t("workflow.finalReviewHint"))}
-        </>
-      ),
-      advanced: (
-        <>
           {workflow.reviewBy === "reviewer" ? fallbacksField("reviewer") : null}
           {instructionsField("reviewer")}
         </>
       ),
-      advancedChanged: ownFallbacks("reviewer") || ownInstructions("reviewer"),
+      advancedChanged: overridden("reviewBy") || ownFallbacks("reviewer") || ownInstructions("reviewer"),
     },
   ];
   // The other ways of working's review: off by default, a read-only reviewer when on, its rounds and instructions.
@@ -724,20 +712,6 @@ function ComposerWorkflowEditor({
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>
           {t(who === "lead" ? "workflow.leadReviewNote" : "workflow.executorReviewNote")}
         </Text>
-        <OptionRow
-          {...option("fixRounds")}
-          label={t("workflow.companionFixRounds")}
-          hint={t(who === "lead" ? "workflow.leadFixRoundsHint" : "workflow.executorFixRoundsHint")}
-        >
-          <Stepper
-            theme={theme}
-            label={t("workflow.companionFixRounds")}
-            value={workflow.fixRounds}
-            min={0}
-            max={MAX_FIX_ROUNDS}
-            onChange={(value) => set("fixRounds", value)}
-          />
-        </OptionRow>
       </>
     ),
     advanced: (

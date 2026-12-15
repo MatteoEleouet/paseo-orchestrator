@@ -503,7 +503,7 @@ export class Engine {
 
     const doneCount = run.tasks.filter((task) => task.status === "done").length;
     const needsVerify = Boolean(run.workflow?.integrationVerifyCommand?.trim());
-    const needsFinal = Boolean(run.workflow?.finalReview);
+    const needsFinal = Boolean(run.workflow?.finalReview || (run.workflow?.review && run.plan?.finalReview));
     // Every check the workflow asks for already cleared the change (or none is asked): nothing is left to run.
     const cleared = (status: string | undefined) => status === "passed" || status === "fixed";
     const checksCleared =
@@ -2750,8 +2750,9 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
   }
 
   private async execute(run: Run, paseo: PaseoApi, asked: Limits, adopted?: Map<string, AdoptedTask>): Promise<void> {
+    // The whole change is reviewed when the settings always want it, or when the plan asks for it and reviews are on.
+    let limits = { ...asked, finalReview: asked.finalReview || (asked.review && run.plan?.finalReview === true) };
     // The plan's and the whole change's reviews need a read-only model: without one, said at the start, not the end.
-    let limits = asked;
     if ((limits.planReview || limits.finalReview) && run.planReview === null && run.finalReview === null) {
       const critic = await criticProfile(paseo, run).catch((error: unknown) => messageIn(run.locale, error));
       if (typeof critic === "string") {
@@ -4328,6 +4329,7 @@ class QuotaError extends UserError {
 
 /** The roles a run will start agents for: a workflow without any review never needs its reviewer. */
 function rolesAtWork(workflow: Workflow, roles: readonly Role[]): Role[] {
+  // Reviews on cover a final review the plan may ask for.
   const reviewing = workflow.review || workflow.planReview || workflow.finalReview;
   return roles.filter((role) => role !== "reviewer" || reviewing);
 }

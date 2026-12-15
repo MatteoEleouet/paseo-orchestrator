@@ -501,7 +501,7 @@ describe("workflowOf", () => {
       pattern: "delegate",
       autoStart: true,
       parallel: 4,
-      fixRounds: 2,
+      fixRounds: 5,
       freshReviewer: false,
       delivery: "pull_request",
       review: true,
@@ -767,7 +767,13 @@ describe("migrateSettings", () => {
 
   it("leaves settings of the current version alone", () => {
     const saved = { profiles: [] };
-    assert.equal(migrateSettings(saved, 7), saved);
+    assert.equal(migrateSettings(saved, 8), saved);
+  });
+
+  it("lets the reviewer decide: the old 2 fix rounds become a ceiling of 5, and the same reviewer goes on", () => {
+    const migrated = migrateSettings({ fixRounds: 2, freshReviewer: true }, 7) as { fixRounds: number; freshReviewer: boolean };
+    assert.deepEqual([migrated.fixRounds, migrated.freshReviewer], [5, false]);
+    assert.equal((migrateSettings({ fixRounds: 0 }, 7) as { fixRounds: number }).fixRounds, 0);
   });
 
   it("moves the old default of 3 tasks at once to auto, and keeps a ceiling the user picked", () => {

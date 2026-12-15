@@ -211,16 +211,6 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
               onValueChange={(reviewBy) => set("reviewBy", reviewBy === "planner" ? "planner" : "reviewer")}
             />
           ) : null}
-          {/* The reviewer of the other ways of working has fix rounds too. */}
-          <NumberSelect label={t("settings.fixRounds")} value={values.fixRounds} choices={range(0, MAX_FIX_ROUNDS)} onChange={(fixRounds) => set("fixRounds", fixRounds)} />
-          {delegateRows ? (
-            <SettingsSwitch
-              label={t("settings.freshReviewer")}
-              hint={t("settings.freshReviewerHint")}
-              value={values.freshReviewer}
-              onValueChange={(freshReviewer) => set("freshReviewer", freshReviewer)}
-            />
-          ) : null}
           {delegateRows ? (
             <SettingsSwitch
               label={t("settings.planReview")}

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdtemp, readdir, readFile, readlink, rm, stat } from "node:fs/promises";
+import { lstat, mkdtemp, readdir, readFile, readlink, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execCommand } from "@getpaseo/plugin/server";
@@ -786,4 +786,42 @@ export async function stashFiles(dir: string, files: readonly string[], message:
   await git(dir, ["stash", "push", "--include-untracked", "--message", message, "--", ...files.map((file) => `:(literal)${file}`)], WRITE_TIMEOUT_MS);
   const after = await git(dir, ["stash", "list"]).catch(() => "");
   return after !== before;
+}
+
+/**
+ * The repository's own config file and its hooks, by content: what a change could make git run later, at the
+ * user's next commit. Paths are absolute; a hook folder that does not exist reads as empty.
+ */
+export async function gitExecutionFiles(dir: string): Promise<Map<string, string>> {
+  const [config, hooks] = await Promise.all([
+    git(dir, ["rev-parse", "--path-format=absolute", "--git-path", "config"]),
+    git(dir, ["rev-parse", "--path-format=absolute", "--git-path", "hooks"]),
+  ]);
+  const files = new Map<string, string>();
+  const read = async (path: string) => {
+    const content = await readFile(path, "utf8").catch(() => null);
+    if (content !== null) files.set(path, content);
+  };
+  await read(config);
+  const entries = await readdir(hooks, { withFileTypes: true }).catch(() => []);
+  await Promise.all(entries.filter((entry) => entry.isFile()).map((entry) => read(join(hooks, entry.name))));
+  return files;
+}
+
+/** Puts the config and hooks back as `before` held them: a changed one rewritten, a new one removed. */
+export async function restoreExecutionFiles(before: Map<string, string>, now: Map<string, string>): Promise<string[]> {
+  const restored: string[] = [];
+  for (const [path, content] of before) {
+    if (now.get(path) !== content) {
+      await writeFile(path, content);
+      restored.push(path);
+    }
+  }
+  for (const path of now.keys()) {
+    if (!before.has(path)) {
+      await rm(path, { force: true });
+      restored.push(path);
+    }
+  }
+  return restored;
 }

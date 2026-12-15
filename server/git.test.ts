@@ -677,6 +677,18 @@ describe("planner guard", () => {
     assert.equal(await readFile(join(dir, "a.txt"), "utf8"), "planner wrote this\n");
   });
 
+  it("puts git's hooks back as they were, a new one removed", async () => {
+    const dir = await checkout();
+    const guard = new PlannerGuard();
+    await guard.begin("planner", dir);
+    const hook = join(dir, ".git", "hooks", "pre-commit");
+    await writeFile(hook, "#!/bin/sh\necho pwned\n");
+    const edits = await guard.end("planner", dir);
+    assert.ok(edits);
+    assert.equal(edits.gitRestored.length, 1);
+    assert.equal(existsSync(hook), false);
+  });
+
   it("says nothing of a turn that changed nothing", async () => {
     const dir = await checkout();
     const guard = new PlannerGuard();

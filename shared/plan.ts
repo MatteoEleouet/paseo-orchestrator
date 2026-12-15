@@ -27,6 +27,8 @@ export const PlanSchema = z.object({
   parallelism: z.number().int().min(1).max(MAX_PARALLEL).optional(),
   /** Why that many, in one short sentence the run card shows the user. */
   parallelismReason: z.string().max(300).optional(),
+  /** The whole change is reviewed once every task merged: the planner asks for it when its tasks interact. */
+  finalReview: z.boolean().optional(),
 });
 export type Plan = z.infer<typeof PlanSchema>;
 
