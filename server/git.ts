@@ -848,7 +848,8 @@ async function linkDigest(path: string): Promise<string> {
   const info = await stat(path).catch(() => null);
   if (!info) return "missing";
   if (!info.isFile()) return "not-a-file";
-  if (info.size > MAX_LINKED_HOOK_BYTES) return `large:${info.size}:${info.mtimeMs}`;
+  // Too large to read: its inode and change time, which no program can set back, unlike its modification time.
+  if (info.size > MAX_LINKED_HOOK_BYTES) return `large:${info.size}:${info.dev}:${info.ino}:${info.ctimeMs}`;
   const content = await readFile(path).catch(() => null);
   return content ? `sha256:${createHash("sha256").update(content).digest("hex")}:${info.mode & 0o7777}` : "unreadable";
 }
@@ -876,6 +877,10 @@ export async function restoreExecutionFiles(
   const failed: string[] = [];
   const hooksBefore = before.get(hooks);
   const hooksNow = now.get(hooks);
+  const inHooks = (path: string) => path !== hooks && path.startsWith(hooks);
+  // The hooks folder as it stands once handled: each hook is written only into that very folder.
+  let folder: { dev: number; ino: number } | null = null;
+  let hooksBroken = false;
   if (hooksBefore?.kind === "other" && hooksNow?.kind !== "other") {
     try {
       if (hooksNow) await rm(hooks, { force: true });
@@ -884,11 +889,25 @@ export async function restoreExecutionFiles(
     } catch {
       // The folder could not be made again: none of its hooks is written, through whatever stands there.
       failed.push(hooks);
-      return { restored, failed: [...failed, ...[...before.keys()].filter((path) => path !== hooks && path.startsWith(hooks))] };
+      hooksBroken = true;
     }
   }
+  if (!hooksBroken) {
+    const info = await lstat(hooks).catch(() => null);
+    folder = info?.isDirectory() ? { dev: info.dev, ino: info.ino } : null;
+  }
+  const stillOurFolder = async () => {
+    if (!folder) return false;
+    const info = await lstat(hooks).catch(() => null);
+    return Boolean(info?.isDirectory() && info.dev === folder.dev && info.ino === folder.ino);
+  };
   for (const path of new Set([...before.keys(), ...now.keys()])) {
-    if (path === hooks && restored.includes(hooks)) continue;
+    if (path === hooks && (restored.includes(hooks) || hooksBroken)) continue;
+    // Config files are put back whatever happened to the hooks; a hook only into the folder checked just now.
+    if (inHooks(path) && (hooksBroken || !(await stillOurFolder()))) {
+      if (!sameEntry(before.get(path), now.get(path)) || hooksBroken) failed.push(path);
+      continue;
+    }
     const old = before.get(path);
     const current = now.get(path);
     if (sameEntry(old, current)) continue;

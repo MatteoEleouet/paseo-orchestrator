@@ -69,6 +69,11 @@ export class PlannerGuard {
     // What git would run later goes back at once: a hook left there would run at the user's next commit.
     const { restored: gitRestored, failed: gitFailed } = await restoreExecutionFiles(before.execution, execution, before.executionPaths.hooks);
     if (gitFailed.length > 0) console.error(`Orchestrator: could not put back ${gitFailed.join(", ")} after planner ${agentId}`);
+    // A config left as the planner wrote it may make git run its commands (a clean filter, an fsmonitor): git is not
+    // run on it, and the user is warned instead.
+    if (gitFailed.some((path) => before.executionPaths.files.includes(path))) {
+      return { files: [], stashed: false, headMoved: false, gitRestored, gitFailed, stashMessage: "" };
+    }
     const [tree, head] = await Promise.all([workingTree(cwd), headOf(cwd)]);
     const headMoved = head !== before.head;
     const files = await filesBetweenTrees(cwd, before.tree, tree);
