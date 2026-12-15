@@ -88,6 +88,27 @@ export function askingModeOf(modes: readonly ModeInfo[]): string | undefined {
 }
 
 /**
+ * A delegate planner's mode in the user's checkout: the one the user picked, whatever it is, except Antigravity's
+ * `/plan` macro; with none, the provider's asking mode, else its read-only one.
+ */
+export function plannerModeOf(modes: readonly ModeInfo[], provider: string | null | undefined, current: string | null | undefined): string | undefined {
+  const mode = current ? modes.find((entry) => entry.id === current) : undefined;
+  // Any mode the user picked stays, bypass included: a write asked for is refused, and what a turn wrote anyway is
+  // put aside once it ends (PlannerGuard). Only Antigravity's `/plan` macro would fight propose_plan.
+  if (mode && !isPromptPlanMode(provider, mode)) return mode.id;
+  return modes.find(asksFirst)?.id ?? pickReadOnlyMode(modes, provider);
+}
+
+/**
+ * A mode known to ask before every write, so the orchestrator can refuse a planner's: the provider marks it safe,
+ * or names it "ask" or "default". A plain writing mode, such as OpenCode's Build, edits without asking: never one.
+ */
+export function asksFirst(mode: ModeInfo): boolean {
+  if (isReadOnlyMode(mode) || isDangerousMode(mode) || actsAlone(mode)) return false;
+  return mode.colorTier === "safe" || /\bask\b|always[-_ ]?ask|^default$/i.test(mode.id) || /\bask\b|^default$/i.test(mode.label);
+}
+
+/**
  * The mode a worker role (implementer or task reviewer) runs in when none was picked: full access / auto-approve
  * with the fewest permission prompts, since runs execute unattended in isolated worktrees and any reviewer edits
  * are reverted before commit.
@@ -161,4 +182,38 @@ export function isQuotaOrRateLimitError(message: string | null | undefined): boo
 export function isFreeModelRef(id: string, label?: string): boolean {
   if (/(?:[:/-]free\b|\(free\)|\bfree\b)/i.test(id)) return true;
   return label ? /\(free\)|\bfree\b/i.test(label) : false;
+}
+
+/** Tools that change files, which a planner is refused whatever its mode. */
+const WRITING_TOOL =
+  /^(write|edit|multiedit|multi_edit|notebookedit|notebook_edit|str_replace|str_replace_editor|apply_patch|apply_diff|patch|create_file|write_file|edit_file|delete_file)$/i;
+/**
+ * What a planner may still be asked about, now that it keeps the user's own asking mode instead of plan mode:
+ * reading, searching and fetching, and shell commands, which go to the user as in plan mode. Everything else is
+ * refused before anyone is asked: writes and any tool Paseo cannot read, an MCP tool included.
+ */
+const PLANNER_ASKS = new Set(["read", "search", "fetch", "shell", "plan"]);
+
+/** The orchestrator's own tools a planner calls; a provider that asks about every tool must not see them refused. */
+const PLANNER_TOOLS = new Set(["planning_guide", "propose_plan", "run_status", "manage_run"]);
+
+/**
+ * Whether a planner's permission request is refused before anyone is asked. `fullName` is the tool's name as the
+ * provider reports it, namespace included (such as `mcp__server__tool`).
+ */
+export function plannerRefuses(detail: unknown, fullName: string): boolean {
+  const name = fullName.split(/[.:/]|__/).at(-1) ?? "";
+  if (detail === "edit" || detail === "write" || WRITING_TOOL.test(name)) return true;
+  if (PLANNER_TOOLS.has(name.toLowerCase()) && ownNamespace(fullName, name)) return false;
+  return typeof detail !== "string" || !PLANNER_ASKS.has(detail);
+}
+
+/**
+ * Whether a tool named like one of the orchestrator's comes from Paseo or this plugin: its bare name, or a namespace
+ * that names Paseo or the orchestrator. Another MCP server's `run_status` is not ours, and is refused.
+ */
+function ownNamespace(fullName: string, name: string): boolean {
+  if (fullName === name) return true;
+  const namespace = fullName.slice(0, fullName.length - name.length);
+  return /(^|[_.:/-])(paseo|orchestrator)([_.:/-]|$)/i.test(namespace);
 }

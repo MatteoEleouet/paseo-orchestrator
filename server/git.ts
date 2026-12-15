@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdtemp, readdir, readFile, readlink, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execCommand } from "@getpaseo/plugin/server";
@@ -766,4 +766,168 @@ export async function isBranchMerged(dir: string, branch: string, onto: string, 
   const firstParents = await git(dir, ["rev-list", "--first-parent", `${baseSha}..${ontoRef}`]).catch(() => "");
   const firstParentSet = new Set(firstParents ? firstParents.split(/\r?\n/) : []);
   return !firstParentSet.has(tip);
+}
+
+/** The files that differ between two trees: added, changed or deleted, renames read as both paths. */
+export async function filesBetweenTrees(dir: string, from: string, to: string): Promise<string[]> {
+  if (from === to) return [];
+  const out = await git(dir, ["diff-tree", "-r", "--name-only", "--no-renames", "-z", from, to]);
+  return out.split("\0").filter(Boolean);
+}
+
+/**
+ * Puts what `files` hold now aside in a stash, tracked or new, so the checkout goes back to what it held before;
+ * nothing is lost: `git stash pop` brings it all back. The user's index is left as it is. False when git had
+ * nothing to stash.
+ */
+export async function stashFiles(dir: string, files: readonly string[], message: string): Promise<boolean> {
+  if (files.length === 0) return false;
+  // The stash's tip before and after: it moved only when git stashed something.
+  const tip = () => git(dir, ["rev-parse", "-q", "--verify", "refs/stash"]).catch(() => "");
+  const before = await tip();
+  await git(dir, ["stash", "push", "--include-untracked", "--message", message, "--", ...files.map((file) => `:(literal)${file}`)], WRITE_TIMEOUT_MS);
+  return (await tip()) !== before;
+}
+
+/** One entry of git's config or hooks as found on disk, compared by what it is, never through a link. */
+export type ExecutionEntry =
+  | { kind: "file"; content: Buffer; mode: number }
+  /**
+   * A link, by its own target and by a digest of what that target holds: read only when it resolves to a regular
+   * file of at most a megabyte, else a marker of what it is, so a link to a pipe or a huge file never hangs a read.
+   */
+  | { kind: "link"; target: string; resolved: string }
+  | { kind: "other" };
+
+/** Where git's config files and hooks are, resolved once, before anyone could change the config that names them. */
+export interface ExecutionPaths {
+  files: string[];
+  hooks: string;
+}
+
+export async function gitExecutionPaths(dir: string): Promise<ExecutionPaths> {
+  // One git process for the four paths, printed one per line in the order asked.
+  const names = ["config", "config.worktree", "info/attributes", "hooks"];
+  const out = await git(dir, ["rev-parse", "--path-format=absolute", ...names.flatMap((name) => ["--git-path", name])]);
+  const [config, worktreeConfig, attributes, hooks] = out.split(/\r?\n/);
+  if (!config || !worktreeConfig || !attributes || !hooks) throw new Error(`git rev-parse --git-path gave: ${out}`);
+  return { files: [config, worktreeConfig, attributes], hooks };
+}
+
+/**
+ * What git's config files and hooks folder hold, at the paths resolved before the turn: what a change could make
+ * git run later, at the user's next commit. A link is recorded by its target and by what the target holds, never
+ * listed into. Not covered: the user's global config, and files a config `include.path` names; a `core.hooksPath`
+ * added to the config is undone with the config itself.
+ */
+export async function gitExecutionFiles(paths: ExecutionPaths): Promise<Map<string, ExecutionEntry>> {
+  const entries = new Map<string, ExecutionEntry>();
+  const record = async (path: string) => {
+    const info = await lstat(path).catch(() => null);
+    if (!info) return;
+    if (info.isSymbolicLink()) {
+      entries.set(path, { kind: "link", target: await readlink(path), resolved: await linkDigest(path) });
+    } else if (info.isFile()) {
+      entries.set(path, { kind: "file", content: await readFile(path), mode: info.mode & 0o7777 });
+    } else {
+      entries.set(path, { kind: "other" });
+    }
+  };
+  await Promise.all([...paths.files, paths.hooks].map(record));
+  // The hooks folder is listed only while it is a real folder: never through a link it was replaced by.
+  if (entries.get(paths.hooks)?.kind === "other") {
+    const names = await readdir(paths.hooks).catch(() => []);
+    await Promise.all(names.map((name) => record(join(paths.hooks, name))));
+  }
+  return entries;
+}
+
+const MAX_LINKED_HOOK_BYTES = 1_000_000;
+const UNVERIFIABLE = "unverifiable";
+
+/** What a link's target holds, as a digest, or what kind of thing it is when that is not a small regular file. */
+async function linkDigest(path: string): Promise<string> {
+  const info = await stat(path).catch(() => null);
+  if (!info) return "missing";
+  if (!info.isFile()) return "not-a-file";
+  // Too large to read: it cannot be verified, so it never reads as unchanged and the user is told to check it.
+  if (info.size > MAX_LINKED_HOOK_BYTES) return UNVERIFIABLE;
+  const content = await readFile(path).catch(() => null);
+  return content ? `sha256:${createHash("sha256").update(content).digest("hex")}:${info.mode & 0o7777}` : "unreadable";
+}
+
+function sameEntry(a: ExecutionEntry | undefined, b: ExecutionEntry | undefined): boolean {
+  if (!a || !b || a.kind !== b.kind) return a === b;
+  if (a.kind === "file" && b.kind === "file") return a.mode === b.mode && a.content.equals(b.content);
+  if (a.kind === "link" && b.kind === "link") {
+    return a.target === b.target && a.resolved === b.resolved && a.resolved !== UNVERIFIABLE;
+  }
+  return true;
+}
+
+/**
+ * Puts git's config and hooks back as `before` held them, at the paths resolved before the turn. The hooks folder
+ * comes first: replaced by a link or a file, or removed, that one is removed without being followed and the folder
+ * made again, so its hooks go back into a real folder. Otherwise only a file or a link is ever removed, never
+ * through a link; a folder, or a link whose target alone changed, is left as it is and named in `failed`, for the
+ * user to check. One failure does not stop the others.
+ */
+export async function restoreExecutionFiles(
+  before: Map<string, ExecutionEntry>,
+  now: Map<string, ExecutionEntry>,
+  hooks: string,
+): Promise<{ restored: string[]; failed: string[] }> {
+  const restored: string[] = [];
+  const failed: string[] = [];
+  const hooksBefore = before.get(hooks);
+  const hooksNow = now.get(hooks);
+  const inHooks = (path: string) => path !== hooks && path.startsWith(hooks);
+  // The hooks folder as it stands once handled: each hook is written only into that very folder.
+  let folder: { dev: number; ino: number } | null = null;
+  let hooksBroken = false;
+  if (hooksBefore?.kind === "other" && hooksNow?.kind !== "other") {
+    try {
+      if (hooksNow) await rm(hooks, { force: true });
+      await mkdir(hooks);
+      restored.push(hooks);
+    } catch {
+      // The folder could not be made again: none of its hooks is written, through whatever stands there.
+      failed.push(hooks);
+      hooksBroken = true;
+    }
+  }
+  if (!hooksBroken) {
+    const info = await lstat(hooks).catch(() => null);
+    folder = info?.isDirectory() ? { dev: info.dev, ino: info.ino } : null;
+  }
+  const stillOurFolder = async () => {
+    if (!folder) return false;
+    const info = await lstat(hooks).catch(() => null);
+    return Boolean(info?.isDirectory() && info.dev === folder.dev && info.ino === folder.ino);
+  };
+  for (const path of new Set([...before.keys(), ...now.keys()])) {
+    if (path === hooks && (restored.includes(hooks) || hooksBroken)) continue;
+    // Config files are put back whatever happened to the hooks; a hook only into the folder checked just now.
+    if (inHooks(path) && (hooksBroken || !(await stillOurFolder()))) {
+      if (!sameEntry(before.get(path), now.get(path)) || hooksBroken) failed.push(path);
+      continue;
+    }
+    const old = before.get(path);
+    const current = now.get(path);
+    if (sameEntry(old, current)) continue;
+    const sameLink = old?.kind === "link" && current?.kind === "link" && old.target === current.target;
+    if (old?.kind === "other" || current?.kind === "other" || sameLink) {
+      failed.push(path);
+      continue;
+    }
+    try {
+      if (current) await rm(path, { force: true });
+      if (old?.kind === "file") await writeFile(path, old.content, { mode: old.mode, flag: "wx" });
+      else if (old?.kind === "link") await symlink(old.target, path);
+      restored.push(path);
+    } catch {
+      failed.push(path);
+    }
+  }
+  return { restored, failed };
 }

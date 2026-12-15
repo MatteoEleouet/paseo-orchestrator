@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { Locale } from "../shared/locale";
 import { needsAttention, TERMINAL_RUN_STATUSES, type Run, type RunStatus, type TaskStatus } from "../shared/run";
-import type { Delivery, Workflow } from "../shared/settings";
+import { AUTO_PARALLEL, type Delivery, type Workflow } from "../shared/settings";
 import { compactCount } from "../shared/usage";
 import type { Translate } from "./i18n";
 
@@ -87,27 +87,22 @@ export function builtInWorkflowText(t: Translate, id: string): { name: string; h
 }
 
 const DELIVERY_TEXT = {
-  manual: { label: "workflow.deliveryManual", hint: "workflow.deliveryManualHint", chip: "workflow.chipDeliveryManual" },
+  manual: { label: "workflow.deliveryManual", chip: "workflow.chipDeliveryManual" },
   draft_pull_request: {
     label: "workflow.deliveryDraftPullRequest",
-    hint: "workflow.deliveryDraftPullRequestHint",
     chip: "workflow.chipDeliveryDraftPullRequest",
   },
   pull_request: {
     label: "workflow.deliveryPullRequest",
-    hint: "workflow.deliveryPullRequestHint",
     chip: "workflow.chipDeliveryPullRequest",
   },
-  merge: { label: "workflow.deliveryMerge", hint: "workflow.deliveryMergeHint", chip: "workflow.chipDeliveryMerge" },
+  merge: { label: "workflow.deliveryMerge", chip: "workflow.chipDeliveryMerge" },
 } as const satisfies Record<Delivery, Record<string, string>>;
 
 export function deliveryLabel(t: Translate, delivery: Delivery): string {
   return t(DELIVERY_TEXT[delivery].label);
 }
 
-export function deliveryHint(t: Translate, delivery: Delivery): string {
-  return t(DELIVERY_TEXT[delivery].hint);
-}
 
 /** The workflow at a glance, as the composer's button reads: "Plan → Code → Review → PR". */
 export function workflowSteps(t: Translate, workflow: Workflow): string {
@@ -119,7 +114,7 @@ export function workflowSteps(t: Translate, workflow: Workflow): string {
     t(workflow.autoStart ? "workflow.stepPlanDirect" : "workflow.stepPlan"),
     ...(workflow.planReview ? [t("workflow.stepPlanReview")] : []),
     t("workflow.stepCode"),
-    ...(workflow.review ? [t(workflow.freshReviewer ? "workflow.stepFreshReview" : "workflow.stepReview")] : []),
+    ...(workflow.review ? [t("workflow.stepReview")] : []),
     ...(workflow.finalReview ? [t("workflow.stepFinalReview")] : []),
   ];
   if (workflow.delivery === "pull_request") steps.push(t("workflow.stepPullRequest"));
@@ -129,20 +124,28 @@ export function workflowSteps(t: Translate, workflow: Workflow): string {
 }
 
 /** What each step of a run does, beside the model of its role, as the run card shows it. */
-export function workflowChips(t: Translate, workflow: Workflow): Record<"planner" | "implementer" | "reviewer" | "delivery", string> {
-  const fixes = workflow.fixRounds === 0 ? t("workflow.chipNoFix") : t("workflow.chipFixRounds", { count: workflow.fixRounds });
+export function workflowChips(
+  t: Translate,
+  workflow: Workflow,
+  parallelism?: { count: number },
+): Record<"planner" | "implementer" | "reviewer" | "delivery", string> {
   return {
     planner: [t(workflow.autoStart ? "workflow.chipPlanDirect" : "workflow.chipPlanApproval"), ...(workflow.planReview ? [t("workflow.chipPlanReviewed")] : [])].join(" · "),
     implementer: [
-      t("workflow.chipParallel", { count: workflow.parallel }),
+      parallelChip(t, parallelism?.count ?? (workflow.parallel === AUTO_PARALLEL ? null : workflow.parallel)),
       ...(workflow.runVerifyCommand ? [t("workflow.chipVerify")] : []),
       ...(workflow.escalate ? [t("workflow.chipEscalate")] : []),
     ].join(" · "),
     reviewer: !workflow.review
       ? t("workflow.chipNoReview")
       : workflow.reviewBy === "planner"
-        ? `${t("workflow.chipPlannerReviews")} · ${fixes}`
-        : `${t(workflow.freshReviewer ? "workflow.chipFreshReviewer" : "workflow.chipSameReviewer")} · ${fixes}`,
+        ? t("workflow.chipPlannerReviews")
+        : t("workflow.reviewByReviewer"),
     delivery: [...(workflow.finalReview ? [t("workflow.chipFinalReview")] : []), t(DELIVERY_TEXT[workflow.delivery].chip)].join(" · "),
   };
+}
+
+/** How many tasks run at once, or that the plan decides when the setting is auto and no plan chose yet. */
+function parallelChip(t: Translate, count: number | null): string {
+  return count === null ? t("workflow.chipParallelAuto") : t("workflow.chipParallel", { count });
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,7 +23,10 @@ import {
   treeOf,
   uncommitSince,
   workingTree,
+  filesBetweenTrees,
+  stashFiles,
 } from "./git";
+import { PlannerGuard } from "./planner-guard";
 
 const roots: string[] = [];
 after(() => Promise.all(roots.map((root) => rm(root, { recursive: true, force: true }))));
@@ -631,5 +634,116 @@ describe("readableDiff prioritization (#28)", () => {
 
     // Missing branch returns false cleanly.
     assert.equal(await isBranchMerged(dir, "task-does-not-exist", "integration", baseSha), false);
+  });
+});
+
+describe("planner guard", () => {
+  async function checkout() {
+    const dir = await mkdtemp(join(tmpdir(), "orchestrator-guard-"));
+    roots.push(dir);
+    git(dir, "init", "--quiet", "--initial-branch=main");
+    git(dir, "config", "user.name", "Test");
+    git(dir, "config", "user.email", "test@example.com");
+    git(dir, "config", "core.autocrlf", "false");
+    await writeFile(join(dir, "a.txt"), "one\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "--quiet", "-m", "init");
+    return dir;
+  }
+
+  it("names the files between two trees", async () => {
+    const dir = await checkout();
+    const before = await workingTree(dir);
+    await writeFile(join(dir, "a.txt"), "two\n");
+    await writeFile(join(dir, "new.txt"), "new\n");
+    assert.deepEqual((await filesBetweenTrees(dir, before, await workingTree(dir))).sort(), ["a.txt", "new.txt"]);
+  });
+
+  it("puts a planner's edits aside in a stash, and leaves the user's earlier work in place", async () => {
+    const dir = await checkout();
+    await writeFile(join(dir, "mine.txt"), "the user's own work\n");
+    const guard = new PlannerGuard();
+    await guard.begin("planner", dir);
+    await writeFile(join(dir, "a.txt"), "planner wrote this\n");
+    await writeFile(join(dir, "plan.md"), "a plan file\n");
+    const edits = await guard.end("planner", dir);
+    assert.ok(edits);
+    assert.deepEqual([...edits.files].sort(), ["a.txt", "plan.md"]);
+    assert.equal(edits.stashed, true);
+    assert.equal(await readFile(join(dir, "a.txt"), "utf8"), "one\n");
+    assert.equal(existsSync(join(dir, "plan.md")), false);
+    assert.equal(await readFile(join(dir, "mine.txt"), "utf8"), "the user's own work\n");
+    git(dir, "stash", "pop", "--quiet");
+    assert.equal(await readFile(join(dir, "a.txt"), "utf8"), "planner wrote this\n");
+  });
+
+  it("puts git's hooks back as they were, a new one removed", async () => {
+    const dir = await checkout();
+    const guard = new PlannerGuard();
+    await guard.begin("planner", dir);
+    const hook = join(dir, ".git", "hooks", "pre-commit");
+    await writeFile(hook, "#!/bin/sh\necho pwned\n");
+    const edits = await guard.end("planner", dir);
+    assert.ok(edits);
+    assert.equal(edits.gitRestored.length, 1);
+    assert.equal(existsSync(hook), false);
+  });
+
+  it("puts a deleted hook back with its mode, and a changed config as it was", async () => {
+    const dir = await checkout();
+    const hook = join(dir, ".git", "hooks", "pre-push");
+    await writeFile(hook, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const config = await readFile(join(dir, ".git", "config"), "utf8");
+    const guard = new PlannerGuard();
+    await guard.begin("planner", dir);
+    await rm(hook);
+    await writeFile(join(dir, ".git", "config"), `${config}[alias]\n\tx = !echo pwned\n`);
+    const edits = await guard.end("planner", dir);
+    assert.ok(edits);
+    assert.equal(edits.gitRestored.length, 2);
+    assert.equal(await readFile(hook, "utf8"), "#!/bin/sh\nexit 0\n");
+    if (process.platform !== "win32") assert.equal((await stat(hook)).mode & 0o777, 0o755);
+    assert.equal(await readFile(join(dir, ".git", "config"), "utf8"), config);
+  });
+
+  it("never deletes what a hooks path the planner set points to", async () => {
+    const dir = await checkout();
+    const elsewhere = await mkdtemp(join(tmpdir(), "orchestrator-elsewhere-"));
+    roots.push(elsewhere);
+    await writeFile(join(elsewhere, "precious.txt"), "keep me\n");
+    const guard = new PlannerGuard();
+    await guard.begin("planner", dir);
+    git(dir, "config", "core.hooksPath", elsewhere);
+    const edits = await guard.end("planner", dir);
+    assert.ok(edits);
+    assert.equal(await readFile(join(elsewhere, "precious.txt"), "utf8"), "keep me\n");
+    // The config that pointed there is put back.
+    assert.throws(() => git(dir, "config", "core.hooksPath"));
+  });
+
+  it("makes the hooks folder again when the planner replaced it, and puts its hooks back", async () => {
+    const dir = await checkout();
+    const hooks = join(dir, ".git", "hooks");
+    await writeFile(join(hooks, "pre-commit"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const guard = new PlannerGuard();
+    await guard.begin("planner", dir);
+    await rm(hooks, { recursive: true, force: true });
+    await writeFile(hooks, "not a folder\n");
+    const edits = await guard.end("planner", dir);
+    assert.ok(edits);
+    assert.ok((await stat(hooks)).isDirectory());
+    assert.equal(await readFile(join(hooks, "pre-commit"), "utf8"), "#!/bin/sh\nexit 0\n");
+  });
+
+  it("says nothing of a turn that changed nothing", async () => {
+    const dir = await checkout();
+    const guard = new PlannerGuard();
+    await guard.begin("planner", dir);
+    assert.equal(await guard.end("planner", dir), null);
+  });
+
+  it("stashes nothing when there is nothing to stash", async () => {
+    const dir = await checkout();
+    assert.equal(await stashFiles(dir, [], "x"), false);
   });
 });

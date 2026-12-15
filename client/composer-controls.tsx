@@ -13,16 +13,14 @@ import { useReducer, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { errorMessage } from "../shared/format";
 import {
-  askingModeOf,
   defaultModeOf,
   FULL_ACCESS,
   fullAccessMode,
   isDangerousMode,
-  isPromptPlanMode,
   isReadOnlyMode,
   modeForNewModel,
-  pickReadOnlyMode,
   pickWritingMode,
+  plannerModeOf,
   modeLabel,
 } from "../shared/provider";
 import {
@@ -33,8 +31,6 @@ import {
   composerTeamOf,
   DEFAULT_WORKFLOW,
   holdsPreset,
-  MAX_FIX_ROUNDS,
-  MAX_PARALLEL,
   modelRef,
   orchestratorSettings,
   presetFrom,
@@ -42,7 +38,6 @@ import {
   REPO_CONFIG_PATH,
   sameLabel,
   resolveProfile,
-  SCOPE_ENFORCEMENTS,
   SWITCH_KEY,
   PATTERN_KEY,
   MENU_ACCESS,
@@ -55,7 +50,6 @@ import {
   type Role,
   type RoleChoice,
   type RoleInstructions,
-  type ScopeEnforcement,
   type Workflow,
   type WorkflowPreset,
 } from "../shared/settings";
@@ -73,16 +67,13 @@ import { useText, type Translate } from "./i18n";
 import { Button, ChoiceChip } from "./kit";
 import { ROLE_ICONS, useRoleRow } from "./role-row";
 import type { TeamRow } from "./team-editor";
-import { builtInWorkflowText, deliveryHint, deliveryLabel, localCount, workflowSteps } from "./presentation";
+import { builtInWorkflowText, workflowSteps } from "./presentation";
 import { WorkflowPicker } from "./workflow-picker";
 import {
-  CommandField,
-  DeliveryChoice,
   FallbackEditor,
   InstructionsField,
   OptionRow,
   OptionSwitch,
-  Stepper,
   WideDialog,
   WorkflowEditor,
   type WorkflowStep,
@@ -118,8 +109,8 @@ function saveTeam(composer: PluginComposer, team: ComposerTeam | null, locale: L
 }
 
 /**
- * Turns orchestration on for the agent this composer creates: the model and reasoning picked beside it become
- * the planner, which runs read-only. Hidden on a running agent, whose role is set at creation.
+ * Turns orchestration on for the agent this composer creates, or for a running conversation that has none yet
+ * (reloaded with the orchestrator's instructions): the model and reasoning picked beside it plan, lead or execute.
  */
 export function OrchestrateToggle() {
   const composer = useComposer();
@@ -131,6 +122,7 @@ export function OrchestrateToggle() {
   const provider = composer.agent.provider;
   const readOnlyMode = useReadOnlyModes(provider ? [provider] : []).get(provider ?? "");
   const appliedModeRef = useRef<string | null>(null);
+  const switchRpc = useRpc(switchPattern);
   // The team set up before orchestration was turned off: turning it back on gives it back, workflow and models.
   const parkedRef = useRef<ComposerTeam | null>(null);
   const enabled = team !== null;
@@ -143,11 +135,12 @@ export function OrchestrateToggle() {
       : ((team ?? parkedRef.current)?.workflow.pattern ?? defaultPattern);
   const plans = enabled && pattern === "delegate";
 
-  if (composer.context === "agent") return null;
+  // A running conversation already orchestrated shows its Workflow button instead; one that is not can turn it on.
+  if (composer.context === "agent" && enabled) return null;
   return (
     <Toggle
       title={t(pattern === "lead" ? "team.toggleLead" : pattern === "advisor" ? "team.toggleAdvisor" : "team.toggleDelegate")}
-      icon="Workflow"
+      icon="Network"
       value={enabled}
       disabled={settings.status !== "ready"}
       onValueChange={async ({ value }) => {
@@ -168,17 +161,11 @@ export function OrchestrateToggle() {
         const modes = (await paseo.providers.listModes(provider)).modes ?? [];
         const parked = parkedRef.current;
         const planning = (parked?.workflow.pattern ?? settings.values.pattern) === "delegate";
-        const realReadOnly = planning ? pickReadOnlyMode(modes, provider) : null;
-        const asking = planning ? askingModeOf(modes) : null;
-        if (planning && !realReadOnly && !asking) throw new Error(t("team.noReadOnlyMode", { provider }));
-        const currentMode = modes.find((entry) => entry.id === composer.agent.mode);
-        // Never put a delegate planner into Antigravity `/plan` or dangerous/full-access mode in the user's checkout;
-        // if the provider has no real read-only mode, switch off `/plan` or dangerous modes into `asking`.
-        const nextMode = realReadOnly
-          ? realReadOnly
-          : planning && currentMode && (isPromptPlanMode(provider, currentMode) || isDangerousMode(currentMode))
-            ? asking
-            : null;
+        // The planner keeps the user's mode when it asks before acting (the orchestrator refuses its writes), instead
+        // of plan mode; only a mode that would act alone, or Antigravity's `/plan` macro, gives way to an asking one.
+        const plannerMode = planning ? plannerModeOf(modes, provider, composer.agent.mode) : null;
+        if (planning && !plannerMode) throw new Error(t("team.noReadOnlyMode", { provider }));
+        const nextMode = plannerMode && plannerMode !== composer.agent.mode ? plannerMode : null;
         appliedModeRef.current = nextMode ?? null;
         // The team set up before, if any; else every role on the default team, which a repository's team file can set.
         await saveTeam(
@@ -189,6 +176,21 @@ export function OrchestrateToggle() {
           locale,
         );
         parkedRef.current = null;
+        if (composer.context === "agent") {
+          // Started without the orchestrator: the daemon reloads it with the way of working's instructions and tools.
+          try {
+            const nonce = switchNonce();
+            const target = parked?.workflow.pattern ?? settings.values.pattern;
+            await composer.setMetadata({ [SWITCH_KEY]: nonce });
+            await switchRpc({ nonce, pattern: target, locale });
+            await composer.setMetadata({ [PATTERN_KEY]: target, [SWITCH_KEY]: null });
+          } catch (error) {
+            await composer.setMetadata({ [SWITCH_KEY]: null }).catch(() => undefined);
+            await saveTeam(composer, null, locale).catch(() => undefined);
+            toast.error(errorMessage(error));
+            return;
+          }
+        }
         if (nextMode) await composer.setMode(nextMode);
       }}
     />
@@ -222,11 +224,11 @@ export function WorkflowButton({ theme, layout }: PluginComposerItemProps) {
   const title = held ? name : t("workflow.buttonModified", { name });
   return (
     <>
-      <Action title={title} icon="Workflow" onPress={() => setOpen(true)} />
+      <Action title={title} icon="Network" onPress={() => setOpen(true)} />
       <WideDialog
         open={open}
         title={t("workflow.title")}
-        icon="Workflow"
+        icon="Network"
         theme={theme}
         onClose={() => setOpen(false)}
         footer={<Button theme={theme} label={t("workflow.done")} onPress={() => setOpen(false)} />}
@@ -307,7 +309,7 @@ function ComposerWorkflowEditor({
     if (forking) return;
     setForking(true);
     try {
-      const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      const nonce = switchNonce();
       await composer.setMetadata({ [SWITCH_KEY]: nonce });
       const opened = await forkRpc({ nonce, provider: target.provider, model: target.model, thinking: target.thinking, locale }).finally(() =>
         composer.setMetadata({ [SWITCH_KEY]: null }).catch(() => undefined),
@@ -477,7 +479,7 @@ function ComposerWorkflowEditor({
     const target = patternOfPreset(preset);
     try {
       // The daemon switches first; the dialog and the mode follow only once it did, so a failure changes nothing.
-      const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      const nonce = switchNonce();
       await composer.setMetadata({ [SWITCH_KEY]: nonce });
       try {
         await switchRpc({ nonce, pattern: target, locale });
@@ -503,11 +505,6 @@ function ComposerWorkflowEditor({
       setSwitchingPattern(false);
     }
   };
-  const scopeChipLabel = (mode: ScopeEnforcement) =>
-    t(mode === "off" ? "workflow.scopeOff" : mode === "warn" ? "workflow.scopeWarn" : "workflow.scopeBlock");
-  const tokenPresets = (presets: readonly number[], current: number) =>
-    [...new Set([...presets, current])].sort((a, b) => a - b);
-  const tokenChipLabel = (count: number) => (count === 0 ? t("settings.unlimited") : localCount(count, locale));
   const presetName = (preset: WorkflowPreset) => builtInWorkflowText(t, preset.id)?.name ?? preset.label;
   const pick = (preset: WorkflowPreset) => {
     const target = patternOfPreset(preset);
@@ -571,47 +568,11 @@ function ComposerWorkflowEditor({
   const overridden = (...keys: (keyof Workflow)[]) => keys.some((key) => team.workflow[key] !== undefined);
   const ownFallbacks = (role: Role) => team.workflow.fallbacks?.[role] !== undefined;
   const ownInstructions = (role: keyof RoleInstructions) => Boolean(team.workflow.instructions?.[role]);
-  const switchOption = (key: "autoStart" | "planReview" | "escalate" | "runVerifyCommand" | "freshReviewer" | "finalReview" | "backgroundWorkers", label: string, hint: string) => (
+  const switchOption = (key: "autoStart", label: string, hint: string) => (
     <OptionRow {...option(key)} label={label} hint={hint}>
       <OptionSwitch theme={theme} label={label} value={workflow[key]} onChange={(value) => set(key, value)} />
     </OptionRow>
   );
-  const parallelOption = (
-    <OptionRow {...option("parallel")} label={t("workflow.parallel")}>
-      <Stepper theme={theme} label={t("workflow.parallel")} value={workflow.parallel} min={1} max={MAX_PARALLEL} onChange={(value) => set("parallel", value)} />
-    </OptionRow>
-  );
-  const tokenOption = (key: "maxTaskTokens" | "maxRunTokens", choices: readonly number[], hint: string) => (
-    <OptionRow {...option(key)} label={t(`workflow.${key}`)} hint={hint} stacked>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-        {tokenPresets(choices, workflow[key]).map((limit) => (
-          <ChoiceChip
-            key={limit}
-            theme={theme}
-            label={tokenChipLabel(limit)}
-            accessibilityLabel={`${t(`workflow.${key}`)}: ${tokenChipLabel(limit)}`}
-            selected={workflow[key] === limit}
-            onPress={() => set(key, limit)}
-          />
-        ))}
-      </View>
-    </OptionRow>
-  );
-  // What applies to the whole run rather than to one step: its token budget, and whether its agents show as tabs.
-  const executionStep = (withBudget: boolean): WorkflowStep => ({
-    key: "execution",
-    title: t("workflow.execution"),
-    hint: t("workflow.executionHint"),
-    icon: "Gauge",
-    unnumbered: true,
-    options: (
-      <>
-        {withBudget ? tokenOption("maxRunTokens", [0, 500_000, 1_000_000, 2_000_000, 5_000_000], t("workflow.maxRunTokensHint")) : null}
-        {switchOption("backgroundWorkers", t("workflow.backgroundWorkers"), t("workflow.backgroundWorkersHint"))}
-      </>
-    ),
-  });
-
   const steps: WorkflowStep[] = [
     {
       key: "planner",
@@ -624,7 +585,6 @@ function ComposerWorkflowEditor({
         <>
           {forkPanel}
           {switchOption("autoStart", t("workflow.autoStart"), t("workflow.autoStartHint"))}
-          {switchOption("planReview", t("workflow.planReview"), t("workflow.planReviewHint"))}
         </>
       ),
       // A started planner's instructions were set when it was created: the field only serves a new one.
@@ -641,36 +601,16 @@ function ComposerWorkflowEditor({
       options: (
         <>
           {implementerSameAsPlanner ? quotaWarning(t("workflow.sameModelWarning")) : null}
-          {parallelOption}
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.parallelAuto")}</Text>
         </>
       ),
       advanced: (
         <>
-          {switchOption("escalate", t("workflow.escalate"), t("workflow.escalateHint"))}
-          {switchOption("runVerifyCommand", t("workflow.runVerifyCommand"), t("workflow.runVerifyCommandHint"))}
-          <OptionRow {...option("scopeEnforcement")} label={t("workflow.scopeEnforcement")} hint={t("workflow.scopeEnforcementHint")} stacked>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-              {SCOPE_ENFORCEMENTS.map((mode) => (
-                <ChoiceChip
-                  key={mode}
-                  theme={theme}
-                  label={scopeChipLabel(mode)}
-                  accessibilityLabel={`${t("workflow.scopeEnforcement")}: ${scopeChipLabel(mode)}`}
-                  selected={workflow.scopeEnforcement === mode}
-                  onPress={() => set("scopeEnforcement", mode)}
-                />
-              ))}
-            </View>
-          </OptionRow>
-          {tokenOption("maxTaskTokens", [0, 100_000, 250_000, 500_000, 1_000_000], t("workflow.maxTaskTokensHint"))}
           {fallbacksField("implementer")}
           {instructionsField("implementer")}
         </>
       ),
-      advancedChanged:
-        overridden("escalate", "runVerifyCommand", "scopeEnforcement", "maxTaskTokens") ||
-        ownFallbacks("implementer") ||
-        ownInstructions("implementer"),
+      advancedChanged: ownFallbacks("implementer") || ownInstructions("implementer"),
     },
     {
       key: "reviewer",
@@ -678,9 +618,9 @@ function ComposerWorkflowEditor({
       hint: t("workflow.reviewHint"),
       icon: ROLE_ICONS.reviewer,
       badge: t("access.read"),
-      // The planner reviewing needs no reviewer of its own: its model is the planner's, above.
       // The planner reviewing needs no reviewer of its own, unless the plan or the whole change is reviewed too.
-      row: workflow.reviewBy === "planner" && !workflow.planReview && !workflow.finalReview ? undefined : reviewer,
+      // Read-only by design (its edits are discarded): the orchestrator picks its mode, no picker.
+      row: workflow.reviewBy === "planner" && !workflow.planReview && !workflow.finalReview ? undefined : { ...reviewer, modes: undefined },
       toggle: <OptionSwitch theme={theme} label={t("workflow.reviewTasks")} value={workflow.review} onChange={(value) => set("review", value)} />,
       off: workflow.review ? undefined : { note: t("workflow.reviewOffHint") },
       options: (
@@ -690,6 +630,10 @@ function ComposerWorkflowEditor({
             : workflow.review && reviewerSameAsPlanner
               ? quotaWarning(t("workflow.sameModelWarning"))
               : null}
+        </>
+      ),
+      advanced: (
+        <>
           <OptionRow
             {...option("reviewBy")}
             label={t("workflow.whoReviews")}
@@ -708,65 +652,12 @@ function ComposerWorkflowEditor({
               ))}
             </View>
           </OptionRow>
-          <OptionRow {...option("fixRounds")} label={t("workflow.fixRounds")} hint={t("workflow.fixRoundsHint")}>
-            <Stepper
-              theme={theme}
-              label={t("workflow.fixRounds")}
-              value={workflow.fixRounds}
-              min={0}
-              max={MAX_FIX_ROUNDS}
-              onChange={(value) => set("fixRounds", value)}
-            />
-          </OptionRow>
-          {/* The planner reviewing goes on in its own conversation: a fresh reviewer each round does not apply. */}
-          {workflow.reviewBy === "planner" ? null : switchOption("freshReviewer", t("workflow.freshReviewer"), t("workflow.freshReviewerHint"))}
-        </>
-      ),
-      advanced: (
-        <>
           {workflow.reviewBy === "reviewer" ? fallbacksField("reviewer") : null}
           {instructionsField("reviewer")}
         </>
       ),
-      advancedChanged: ownFallbacks("reviewer") || ownInstructions("reviewer"),
+      advancedChanged: overridden("reviewBy") || ownFallbacks("reviewer") || ownInstructions("reviewer"),
     },
-    {
-      key: "delivery",
-      title: t("workflow.delivery"),
-      hint: t("workflow.deliveryHint"),
-      icon: "Send",
-      // The choices, then what the picked one does.
-      options: (
-        <>
-          <DeliveryChoice theme={theme} value={workflow.delivery} onChange={(value) => set("delivery", value)} />
-          <OptionRow {...option("delivery")} label={deliveryLabel(t, workflow.delivery)} hint={deliveryHint(t, workflow.delivery)}>
-            {null}
-          </OptionRow>
-          {switchOption("finalReview", t("workflow.finalReview"), t("workflow.finalReviewHint"))}
-        </>
-      ),
-      advancedChanged: overridden("integrationVerifyCommand"),
-      advanced: (
-        <>
-          <CommandField
-            key={`${team.preset ?? "custom"}-${defaults.integrationVerifyCommand}`}
-            theme={theme}
-            label={t("workflow.integrationVerifyCommand")}
-            hint={t("workflow.integrationVerifyCommandHint")}
-            placeholder={t("workflow.integrationVerifyCommandPlaceholder")}
-            value={workflow.integrationVerifyCommand}
-            isDefault={team.workflow.integrationVerifyCommand === undefined}
-            onReset={() => reset("integrationVerifyCommand")}
-            onSave={(value) =>
-              value === defaults.integrationVerifyCommand
-                ? reset("integrationVerifyCommand")
-                : set("integrationVerifyCommand", value)
-            }
-          />
-        </>
-      ),
-    },
-    executionStep(true),
   ];
   // The other ways of working's review: off by default, a read-only reviewer when on, its rounds and instructions.
   const companionReviewStep = (who: "lead" | "executor"): WorkflowStep => ({
@@ -791,20 +682,6 @@ function ComposerWorkflowEditor({
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>
           {t(who === "lead" ? "workflow.leadReviewNote" : "workflow.executorReviewNote")}
         </Text>
-        <OptionRow
-          {...option("fixRounds")}
-          label={t("workflow.companionFixRounds")}
-          hint={t(who === "lead" ? "workflow.leadFixRoundsHint" : "workflow.executorFixRoundsHint")}
-        >
-          <Stepper
-            theme={theme}
-            label={t("workflow.companionFixRounds")}
-            value={workflow.fixRounds}
-            min={0}
-            max={MAX_FIX_ROUNDS}
-            onChange={(value) => set("fixRounds", value)}
-          />
-        </OptionRow>
       </>
     ),
     advanced: (
@@ -855,7 +732,6 @@ function ComposerWorkflowEditor({
       options: (
         <>
           {sidekickSameAsLead ? quotaWarning(t("workflow.sameSidekickWarning")) : null}
-          {parallelOption}
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("workflow.sidekickNote")}</Text>
         </>
       ),
@@ -868,7 +744,6 @@ function ComposerWorkflowEditor({
       advancedChanged: ownFallbacks("implementer") || ownInstructions("sidekick"),
     },
     companionReviewStep("lead"),
-    executionStep(false),
   ];
   // The advisor pattern: two cards, the executor that does the work and the advisor it asks.
   const advisorSteps: WorkflowStep[] = [
@@ -918,7 +793,6 @@ function ComposerWorkflowEditor({
       advancedChanged: ownFallbacks("planner") || ownInstructions("advisor"),
     },
     companionReviewStep("executor"),
-    executionStep(false),
   ];
   return (
     <>
@@ -980,10 +854,7 @@ async function writingMode(
   if (mode && (providerChanged || mode !== composer.agent.mode)) await composer.setMode(mode);
 }
 
-/**
- * A planner's mode when using `delegate`: real read-only when available, else asking mode (never Antigravity `/plan`
- * macro or writing/dangerous modes in the user's checkout).
- */
+/** A planner's mode when using `delegate`: the user's own when it asks before acting, else an asking one. */
 async function planningMode(
   paseo: ReturnType<typeof usePaseo>,
   composer: PluginComposer,
@@ -992,17 +863,8 @@ async function planningMode(
   if (!provider) return;
   const providerChanged = provider !== composer.agent.provider;
   const modes = (await paseo.providers.listModes(provider)).modes ?? [];
-  const readOnly = pickReadOnlyMode(modes, provider);
-  if (readOnly) {
-    if (providerChanged || readOnly !== composer.agent.mode) await composer.setMode(readOnly);
-    return;
-  }
-  const currentMode = !providerChanged ? modes.find((entry) => entry.id === composer.agent.mode) : undefined;
-  const asking = askingModeOf(modes);
-  if (!asking) return;
-  if (providerChanged || !currentMode || isPromptPlanMode(provider, currentMode) || !isReadOnlyMode(currentMode)) {
-    if (providerChanged || asking !== composer.agent.mode) await composer.setMode(asking);
-  }
+  const mode = plannerModeOf(modes, provider, providerChanged ? null : composer.agent.mode);
+  if (mode && (providerChanged || mode !== composer.agent.mode)) await composer.setMode(mode);
 }
 
 /** The planner a workflow can set: a draft's; a running agent keeps its model, so none. */
@@ -1187,18 +1049,18 @@ function CompactThinkingSelect({ role, layout }: { role: CompactRole; layout: Pl
 }
 
 /**
- * Phones: a picked model's mode, as a row of the composer's overflow sheet. Only for the roles that pick one: the
- * implementer, the sidekick, and the reviewer of a planned run; the others always read.
+ * Phones: a picked model's mode, as a row of the composer's overflow sheet. Only for the roles that write: the
+ * implementer and the sidekick; the others always read, in a mode the orchestrator picks.
  */
-function CompactModeSelect({ role, layout }: { role: "implementer" | "reviewer" | "sidekick"; layout: PluginComposerItemProps["layout"] }) {
+function CompactModeSelect({ role, layout }: { role: "implementer" | "sidekick"; layout: PluginComposerItemProps["layout"] }) {
   const { t } = useText();
   const paseo = usePaseo();
-  const { shown, pattern, choice, profile, update } = useCompactRole(role, layout);
+  const { shown, choice, profile, update } = useCompactRole(role, layout);
   const modes = useQuery({ ...hostQueries.modes(paseo, profile?.provider ?? ""), enabled: Boolean(profile) });
   const all = modes.data ?? [];
   // A run works unattended: only the modes that act without asking are offered, each once.
   const acting = all.filter((mode) => !isReadOnlyMode(mode) && isDangerousMode(mode));
-  if (!shown || !choice || all.length === 0 || (role === "reviewer" && pattern !== "delegate")) return null;
+  if (!shown || !choice || all.length === 0) return null;
   const access = ROLE_ACCESS[COMPACT_AS[role]];
   const autoId = (access === "write" ? profile?.writeMode : profile?.readMode) ?? defaultModeOf(all, access);
   const fullId = fullAccessMode(all);
@@ -1229,7 +1091,6 @@ function CompactModeSelect({ role, layout }: { role: "implementer" | "reviewer" 
 }
 
 export const CompactImplementerMode = ({ layout }: PluginComposerItemProps) => <CompactModeSelect role="implementer" layout={layout} />;
-export const CompactReviewerMode = ({ layout }: PluginComposerItemProps) => <CompactModeSelect role="reviewer" layout={layout} />;
 
 export const CompactImplementerSelect = ({ layout }: PluginComposerItemProps) => (
   <CompactProfileSelect role="implementer" layout={layout} />
@@ -1248,3 +1109,8 @@ export const CompactSidekickThinking = ({ layout }: PluginComposerItemProps) => 
 export const CompactSidekickMode = ({ layout }: PluginComposerItemProps) => <CompactModeSelect role="sidekick" layout={layout} />;
 export const CompactAdvisorSelect = ({ layout }: PluginComposerItemProps) => <CompactProfileSelect role="advisor" layout={layout} />;
 export const CompactAdvisorThinking = ({ layout }: PluginComposerItemProps) => <CompactThinkingSelect role="advisor" layout={layout} />;
+
+/** Marks the conversation the daemon must find for a switch: unique enough for one person's open composers. */
+function switchNonce(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}

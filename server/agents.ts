@@ -18,14 +18,8 @@ const PERMISSION_POLL_MS = 3_000;
  * them apart from agents a planner would start on its own, which the orchestrator stops.
  */
 export const WORKER_KEY = "orchestrator.worker";
-/** Set on an executor of the advisor pattern: the id of its advisor, continued from one question to the next. */
-export const ADVISOR_KEY = "orchestrator.advisor";
-/** Set on a lead of the lead pattern: its sidekick, continued from one brief to the next. */
-export const SIDEKICK_KEY = "orchestrator.sidekick";
-/** Set on a lead of the lead pattern: map of slot name to its sidekick `{ id, choice }` for parallel briefs. */
-export const SIDEKICKS_KEY = "orchestrator.sidekicks";
-/** Set on a lead or an executor whose work is reviewed: its reviewer, continued from one review to the next. */
-export const COMPANION_REVIEWER_KEY = "orchestrator.reviewer";
+// The helpers' keys live in shared/, where the composer reads them too.
+export { ADVISOR_KEY, COMPANION_REVIEWER_KEY, SIDEKICK_KEY, SIDEKICKS_KEY } from "../shared/settings";
 /** Set on a reviewed executor: the tree its reviewer last approved, and the fix rounds asked since. */
 export const REVIEWED_TREE_KEY = "orchestrator.reviewedTree";
 export const REVIEW_ROUNDS_KEY = "orchestrator.reviewRounds";

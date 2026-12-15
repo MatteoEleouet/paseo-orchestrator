@@ -10,6 +10,7 @@ import { useText } from "./i18n";
 import { FollowUpActions } from "./follow-up-actions";
 import { Button, RoleChips, RunNotes, StatusDot, UsageSummary } from "./kit";
 import { localCount, statusColor, taskStatusLabel } from "./presentation";
+import { openTeamPanel } from "./panels";
 
 /** Live run summary that the daemon keeps up to date in the planner's timeline, with the run's actions. */
 export function RunCardView({ agentId, item, theme, layout }: PluginTimelineItemProps<RunCard>) {
@@ -67,14 +68,14 @@ export function RunCardView({ agentId, item, theme, layout }: PluginTimelineItem
   return (
     <View style={styles.card}>
       <View style={styles.header}>
-        <Icon name="Workflow" size={16} color={theme.colors.accent} />
+        <Icon name="Network" size={16} color={theme.colors.accent} />
         <Text style={styles.title}>{t("app.name")}</Text>
         <Text style={styles.status}>{t(`runStatus.${card.status}`)}</Text>
       </View>
       <Text style={styles.request} numberOfLines={3}>
         {card.request}
       </Text>
-      <RoleChips theme={theme} roles={card.roles} workflow={card.workflow} />
+      <RoleChips theme={theme} roles={card.roles} workflow={card.workflow} parallelism={card.parallelism} />
       {card.goal ? <Text style={styles.muted}>{card.goal}</Text> : null}
       {card.tasks.map((task) => (
         <View key={task.id} style={{ gap: 2 }}>
@@ -124,6 +125,9 @@ export function RunCardView({ agentId, item, theme, layout }: PluginTimelineItem
               disabled={act.isPending}
               onPress={() => act.mutate("approve")}
             />
+          ) : null}
+          {isActive(card.status) && card.workspaceId ? (
+            <Button theme={theme} tone="secondary" label={t("activity.open")} onPress={() => card.workspaceId && openTeamPanel(card.workspaceId, agentId)} />
           ) : null}
           {card.status === "running" ? (
             <Button

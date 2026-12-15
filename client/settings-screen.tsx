@@ -5,7 +5,7 @@ import { useEffect, useReducer, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
   DELIVERIES,
-  MAX_FIX_ROUNDS,
+  AUTO_PARALLEL,
   MAX_PARALLEL,
   orchestratorSettings,
   REPO_CONFIG_PATH,
@@ -153,7 +153,13 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
             onValueChange={(pattern) => set("pattern", pattern as Pattern)}
           />
           {/* A sidekick works in parallel slots too. */}
-          <NumberSelect label={t("settings.parallel")} value={values.parallel} choices={range(1, MAX_PARALLEL)} onChange={(parallel) => set("parallel", parallel)} />
+          <NumberSelect
+            label={t("settings.parallel")}
+            value={values.parallel}
+            choices={range(AUTO_PARALLEL, MAX_PARALLEL)}
+            format={(value) => (value === AUTO_PARALLEL ? t("settings.parallelAuto") : String(value))}
+            onChange={(parallel) => set("parallel", parallel)}
+          />
           {delegateRows ? (
             <SettingsSwitch
               label={t("settings.autoStart")}
@@ -202,16 +208,6 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
                 { label: t("workflow.reviewByPlanner"), value: "planner" },
               ]}
               onValueChange={(reviewBy) => set("reviewBy", reviewBy === "planner" ? "planner" : "reviewer")}
-            />
-          ) : null}
-          {/* The reviewer of the other ways of working has fix rounds too. */}
-          <NumberSelect label={t("settings.fixRounds")} value={values.fixRounds} choices={range(0, MAX_FIX_ROUNDS)} onChange={(fixRounds) => set("fixRounds", fixRounds)} />
-          {delegateRows ? (
-            <SettingsSwitch
-              label={t("settings.freshReviewer")}
-              hint={t("settings.freshReviewerHint")}
-              value={values.freshReviewer}
-              onValueChange={(freshReviewer) => set("freshReviewer", freshReviewer)}
             />
           ) : null}
           {delegateRows ? (

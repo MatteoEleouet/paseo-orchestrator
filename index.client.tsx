@@ -5,7 +5,6 @@ import {
   CompactImplementerMode,
   CompactImplementerSelect,
   CompactImplementerThinking,
-  CompactReviewerMode,
   CompactReviewerSelect,
   CompactReviewerThinking,
   CompactSidekickMode,
@@ -15,6 +14,9 @@ import {
   OrchestrateToggle,
 } from "./client/composer-controls";
 import { RunsSidebarItem, RECENT_RUNS_SCREEN, RecentRunsScreen } from "./client/recent-runs";
+import { RunActivity, RunsWorkspaceBadge } from "./client/activity";
+import { setPanelOpener } from "./client/panels";
+import { TeamPanel } from "./client/team-panel";
 import { RunCardView } from "./client/run-card";
 import { RunsPanel } from "./client/runs-panel";
 import { SettingsScreen } from "./client/settings-screen";
@@ -26,8 +28,13 @@ export default function contribute(client: PluginClientContext) {
   const name = text.message("app.name");
   client.addScreen({ id: RECENT_RUNS_SCREEN, title: name, Component: RecentRunsScreen });
   client.addSidebarHeaderItem({ id: "runs", title: name, Component: RunsSidebarItem });
-  client.addWorkspacePanel({ id: "runs", title: name, icon: "Workflow", Component: RunsPanel });
-  client.addSettingsScreen({ id: "settings", title: name, icon: "Workflow", Component: SettingsScreen });
+  client.addWorkspacePanel({ id: "runs", title: name, icon: "Network", Component: RunsPanel });
+  setPanelOpener((id, options) => client.openPanel(id, options));
+  // Beside a conversation: its team at work, each agent's reasoning, messages and tools, live.
+  client.addAgentPanel({ id: "team", title: text.message("teamPanel.title"), icon: "Users", Component: TeamPanel });
+  // The team at work, seen without opening anything: on the workspace's row, and in its planner's composer.
+  client.addWorkspaceRowBadgeItem({ id: "runs", title: name, icon: "Network", Component: RunsWorkspaceBadge });
+  client.addSettingsScreen({ id: "settings", title: name, icon: "Network", Component: SettingsScreen });
   client.addTimelineRenderer({
     kind: RUN_CARD_KIND,
     version: RUN_CARD_VERSION,
@@ -39,6 +46,7 @@ export default function contribute(client: PluginClientContext) {
   // Phones get one picker per setting instead, since a dialog cannot open from the overflow sheet; each shows
   // only for the way of working that uses its role.
   client.addComposerItem({ id: "orchestrate", Component: OrchestrateToggle });
+  client.addComposerItem({ id: "activity", Component: RunActivity });
   client.addComposerItem({ id: "team", Component: WorkflowButton });
   client.addComposerItem({ id: "sidekick", Component: CompactSidekickSelect });
   client.addComposerItem({ id: "sidekick-thinking", Component: CompactSidekickThinking });
@@ -50,7 +58,6 @@ export default function contribute(client: PluginClientContext) {
   client.addComposerItem({ id: "implementer-mode", Component: CompactImplementerMode });
   client.addComposerItem({ id: "reviewer", Component: CompactReviewerSelect });
   client.addComposerItem({ id: "reviewer-thinking", Component: CompactReviewerThinking });
-  client.addComposerItem({ id: "reviewer-mode", Component: CompactReviewerMode });
 
   for (const planOnly of [false, true]) {
     client.addSlashCommand({
@@ -70,7 +77,7 @@ export default function contribute(client: PluginClientContext) {
   client.addCommandCenterItem({
     id: "open-runs",
     title: text.message("commands.openRuns"),
-    icon: "Workflow",
+    icon: "Network",
     keywords: ["orchestrator", "team", "plan", "agents", "orchestrateur", "équipe"],
     context: "workspace",
     onSelect: ({ openPanel }) => openPanel("runs"),

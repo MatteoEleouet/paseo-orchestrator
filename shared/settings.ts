@@ -105,6 +105,23 @@ export type RoleChoice = z.infer<typeof RoleChoiceSchema>;
 
 /** At most this many tasks run at once, and this many correction rounds follow a review. */
 export const MAX_PARALLEL = 16;
+/**
+ * `parallel: 0` lets the planner (or the lead) decide how many tasks run at once, from how independent its
+ * tasks are; any other value is a ceiling the user sets on top of that choice.
+ */
+export const AUTO_PARALLEL = 0;
+/** Tasks at once when the setting is auto and the planner gave no number: enough for a wide plan, gentle on quotas. */
+export const AUTO_PARALLEL_FALLBACK = 4;
+
+/**
+ * How many tasks may run at once: the planner's choice when it made one, never above the user's ceiling, and
+ * never above the hard maximum.
+ */
+export function effectiveParallel(setting: number, planned?: number | null): number {
+  const ceiling = setting === AUTO_PARALLEL ? MAX_PARALLEL : setting;
+  const wanted = planned ?? (setting === AUTO_PARALLEL ? AUTO_PARALLEL_FALLBACK : ceiling);
+  return Math.max(1, Math.min(wanted, ceiling, MAX_PARALLEL));
+}
 export const MAX_FIX_ROUNDS = 10;
 export const MAX_TOKEN_BUDGET = 100_000_000;
 
@@ -127,7 +144,7 @@ export const RoleInstructionsSchema = z
   .partial();
 export type RoleInstructions = z.infer<typeof RoleInstructionsSchema>;
 
-const ParallelSchema = z.number().int().min(1).max(MAX_PARALLEL);
+const ParallelSchema = z.number().int().min(AUTO_PARALLEL).max(MAX_PARALLEL);
 const FixRoundsSchema = z.number().int().min(0).max(MAX_FIX_ROUNDS);
 const TokenBudgetSchema = z.number().int().min(0).max(MAX_TOKEN_BUDGET);
 
@@ -432,6 +449,55 @@ export const PATTERN_KEY = "orchestrator.pattern";
 export const CREATED_PATTERN_KEY = "orchestrator.createdPattern";
 /** The mark the composer puts on its agent so the daemon finds it for a switch. */
 export const SWITCH_KEY = "orchestrator.switch";
+/** Set on an orchestrated conversation: its own agent id, which its composer does not otherwise know. */
+export const SELF_KEY = "orchestrator.self";
+/** Set on an executor of the advisor pattern: the id of its advisor, continued from one question to the next. */
+export const ADVISOR_KEY = "orchestrator.advisor";
+/** Set on a lead of the lead pattern: its sidekick, continued from one brief to the next. */
+export const SIDEKICK_KEY = "orchestrator.sidekick";
+/** Set on a lead of the lead pattern: map of slot name to its sidekick `{ id, choice }` for parallel briefs. */
+export const SIDEKICKS_KEY = "orchestrator.sidekicks";
+/** Set on a lead or an executor whose work is reviewed: its reviewer, continued from one review to the next. */
+export const COMPANION_REVIEWER_KEY = "orchestrator.reviewer";
+
+/** One helper of a lead or an executor, as its metadata names it. */
+export interface Helper {
+  agentId: string;
+  kind: "sidekick" | "advisor" | "reviewer";
+  /** The sidekick slot it works in; absent for the default sidekick and the other helpers. */
+  slot?: string;
+}
+
+/** The helpers a lead or an executor keeps in its metadata: its sidekick slots, its sidekick, advisor and reviewer. */
+export function helpersOf(metadata: Readonly<Record<string, unknown>>): Helper[] {
+  const idOf = (value: unknown) => {
+    const id = typeof value === "object" && value !== null ? (value as { id?: unknown }).id : undefined;
+    return typeof id === "string" ? id : null;
+  };
+  const found: Helper[] = [];
+  const add = (helper: Helper) => {
+    if (!found.some((entry) => entry.agentId === helper.agentId)) found.push(helper);
+  };
+  const slots = metadata[SIDEKICKS_KEY];
+  if (typeof slots === "object" && slots !== null) {
+    for (const [slot, entry] of Object.entries(slots)) {
+      const id = idOf(entry);
+      if (id) add({ agentId: id, kind: "sidekick", slot });
+    }
+  }
+  const sidekick = idOf(metadata[SIDEKICK_KEY]);
+  if (sidekick) add({ agentId: sidekick, kind: "sidekick" });
+  const advisor = idOf(metadata[ADVISOR_KEY]);
+  if (advisor) add({ agentId: advisor, kind: "advisor" });
+  const reviewer = idOf(metadata[COMPANION_REVIEWER_KEY]);
+  if (reviewer) add({ agentId: reviewer, kind: "reviewer" });
+  return found;
+}
+
+/** A conversation that plans for a team: orchestrated, in the delegate way of working. */
+export function isDelegatePlanner(metadata: Readonly<Record<string, unknown>> | null | undefined): boolean {
+  return composerTeamOf(metadata) !== null && patternOf(metadata) === "delegate";
+}
 
 /** The pattern an orchestrating agent works in: the one it was created with, else the one its team picks now. */
 export function patternOf(metadata: Readonly<Record<string, unknown>> | null | undefined): Pattern {
@@ -482,12 +548,13 @@ const PROFILES_SINCE_V2 = ["mistral-large", "glm", "deepseek-vibe"];
  * saw them, while new installs start with none.
  */
 export function migrateSettings(values: unknown, fromVersion: number): unknown {
-  if (fromVersion >= 6 || typeof values !== "object" || values === null) return values;
+  if (fromVersion >= 9 || typeof values !== "object" || values === null) return values;
   const stored = { ...(values as Record<string, unknown> & { profiles?: unknown; roles?: unknown }) };
   // Version 4 works like Devin Fusion by default: the lead and its sidekick, a plan that starts without approval, the
   // planner that reviews and takes over a stuck task. Settings left on the old defaults move to the new ones.
   // Version 5: a saved workflow names its way of working; one saved before had the only one there was then.
   // Version 6: restore economical defaults so strong/expensive models are not burned as lead/reviewer/escalator.
+  // Version 7: the planner decides how many tasks run at once; settings left on the old default 3 move to auto.
   if (fromVersion < 5 && Array.isArray(stored.workflows)) {
     stored.workflows = stored.workflows.map((entry: unknown) => {
       if (typeof entry !== "object" || entry === null) return entry;
@@ -517,13 +584,20 @@ export function migrateSettings(values: unknown, fromVersion: number): unknown {
     if (stored.escalate === true) stored.escalate = false;
     if (stored.reviewBy === "planner") stored.reviewBy = "reviewer";
   }
+  if (fromVersion < 7 && (stored.parallel === 3 || stored.parallel === undefined)) stored.parallel = AUTO_PARALLEL;
+  // Version 8: the reviewer decides; fix rounds become a ceiling. Settings left on the old default of 2 move to 5.
+  if (fromVersion < 8 && stored.fixRounds === 2) stored.fixRounds = 5;
+  // A fresh reviewer each round is no longer offered: the same one goes on, cheaper through its cache.
+  if (fromVersion < 8) stored.freshReviewer = false;
+  // Version 9: the team's agents show in the sidebar by default, so you can follow them; the old default hid them.
+  if (fromVersion < 9 && stored.backgroundWorkers === true) stored.backgroundWorkers = false;
   return stored;
 }
 
 export const orchestratorSettings = defineSettings({
   id: "orchestrator",
   scope: "host",
-  version: 6,
+  version: 9,
   migrate: migrateSettings,
   schema: z.object({
     /** The user's own shortcuts to models; every model of the host can be picked without one. */
@@ -533,10 +607,13 @@ export const orchestratorSettings = defineSettings({
     thinking: PerRoleSchema.prefault({}),
     /** The implementer's mode; the other roles always run read-only. */
     modes: PerRoleSchema.prefault({}),
-    /** Tasks implemented at the same time, each in its own worktree. */
-    parallel: ParallelSchema.default(3),
-    /** Correction rounds a task gets after a review asks for changes. */
-    fixRounds: FixRoundsSchema.default(2),
+    /** Tasks implemented at the same time, each in its own worktree: 0 lets the planner decide, else a ceiling. */
+    parallel: ParallelSchema.default(AUTO_PARALLEL),
+    /**
+     * The ceiling on correction rounds after a review asks for changes. The reviewer decides when a task is done:
+     * rounds that go in circles or repeat a failure stop well before it.
+     */
+    fixRounds: FixRoundsSchema.default(5),
     /**
      * A new reviewer for each review round. By default the first one goes on: it remembers its findings and
      * the provider reuses the conversation it has already read (prompt cache).
@@ -555,8 +632,8 @@ export const orchestratorSettings = defineSettings({
     finalReview: z.boolean().default(false),
     escalate: z.boolean().default(false),
     companionReview: z.boolean().default(false),
-    /** Hide spawned worker agents and task worktrees from tabs/lists by default while keeping them openable by ID. */
-    backgroundWorkers: z.boolean().default(true),
+    /** Hide spawned worker agents and task worktrees from tabs and the sidebar; off by default, so you can follow them. */
+    backgroundWorkers: z.boolean().default(false),
     /** Opt-in deterministic execution of `task.verify` in each task worktree before LLM review. */
     runVerifyCommand: z.boolean().default(false),
     /** Opt-in post-merge command executed on the integration branch before final review or delivery. */

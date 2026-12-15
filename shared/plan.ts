@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { parseAgentJson, type ParseResult } from "./json";
+import { MAX_PARALLEL } from "./settings";
 
 export const PlanTaskSchema = z.object({
   id: z.string().min(1),
@@ -19,6 +20,17 @@ export const PlanSchema = z.object({
   tasks: z.array(PlanTaskSchema).min(1),
   acceptance: z.array(z.string()).default([]),
   outOfScope: z.array(z.string()).default([]),
+  /**
+   * How many tasks the planner wants running at once, from how independent its tasks are and what they cost
+   * to run. The user's ceiling, when set, still caps it.
+   */
+  parallelism: z.number().int().min(1).max(MAX_PARALLEL).optional(),
+  /** Why that many, in one short sentence the run card shows the user. */
+  parallelismReason: z.string().max(300).optional(),
+  /** The whole change is reviewed once every task merged: the planner asks for it when its tasks interact. */
+  finalReview: z.boolean().optional(),
+  /** A reviewer reads the plan before any code: the planner asks for it when its plan is risky. */
+  reviewPlan: z.boolean().optional(),
 });
 export type Plan = z.infer<typeof PlanSchema>;
 

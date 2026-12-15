@@ -38,6 +38,8 @@ describe("translations", () => {
           steps: "Plan → Code",
           name: "Rapide",
           check: "c",
+          reason: "r",
+          slot: "api",
           title: "t",
         } as never);
         assert.ok(rendered !== "" && !rendered.includes("{{"), `${locale} ${key}: ${rendered}`);

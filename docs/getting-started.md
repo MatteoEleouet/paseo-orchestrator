@@ -43,7 +43,7 @@ Uncommitted changes are not included: a run starts from the last commit, and its
 1. Open a workspace on the repository and start a new agent.
 2. In the composer, pick the **model** and **reasoning** that will plan, for example Claude Opus at high reasoning.
 3. Turn on **Orchestrate** (the workflow icon next to the pickers). The mode switches to Plan and stays there: the planner never edits files.
-4. Optional: press **Workflow** to set the steps: the implementer and the reviewer, and each step's options. Each role has a model menu (search, or filter by provider), an effort slider, and for the implementer and the reviewer their mode: **Full access** follows the model and stays when you change it. Leave a role on **Default team** and an option on its default to use your settings. **Start without waiting for my approval** runs the plan as soon as it is proposed; **Delivery** can open the pull request or merge on its own once every task merged.
+4. Optional: press **Workflow** to set the steps: the implementer and the reviewer, and each step's options. Each role has a model menu (search, or filter by provider), an effort slider, and for the implementer and the reviewer their mode: **Full access** follows the model and stays when you change it. Leave a role on **Default team** and an option on its default to use your settings. **Start without waiting for my approval** runs the plan as soon as it is proposed. The planner decides how many tasks run at once; a finished run offers to open the pull request or merge from its card.
 5. Write your request and send it as usual.
 
 The planner may ask you questions first. Then it proposes a plan, shown as a card under its answer, with the team that will run it.
@@ -65,7 +65,7 @@ The **Orchestrator** panel of the workspace keeps the repository's history. From
 
 ## 7. Set your default team
 
-**Settings → Plugins → Orchestrator** holds the team every run starts from: each role's model, effort and, for the implementer and the reviewer, their mode. It also sets how many tasks run in parallel, how many fix rounds a task gets, whether each round gets a fresh reviewer, and the timeouts.
+**Settings → Plugins → Orchestrator** holds the team every run starts from: each role's model, effort and, for the implementer and the reviewer, their mode. It also sets an optional ceiling on how many tasks run in parallel (Auto by default: the planner decides), what a finished run does with its branch, how many fix rounds a task gets, whether each round gets a fresh reviewer, and the timeouts.
 
 A repository can commit its own team in `.agents/orchestrator.json`; it wins over the settings. See the [README](../README.md#team-file) for the format.
 

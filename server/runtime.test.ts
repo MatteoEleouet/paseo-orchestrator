@@ -109,6 +109,7 @@ describe("RunStore history", () => {
     handoff: null,
     baseSha: null,
     replayedFiles: [],
+    questions: 0,
   });
   const run = (id: string, status: Run["status"], tasks: TaskState[], gitDir = "unused"): Run => ({
     id,
@@ -1769,6 +1770,7 @@ describe("Engine agentic back-and-forth", () => {
           handoff: null,
           baseSha,
           replayedFiles: [],
+          questions: 0,
         },
         {
           id: "t2",
@@ -1790,6 +1792,7 @@ describe("Engine agentic back-and-forth", () => {
           handoff: null,
           baseSha: null,
           replayedFiles: [],
+          questions: 0,
         },
       ],
       error: null,
@@ -1965,6 +1968,7 @@ describe("Engine agentic back-and-forth", () => {
           handoff: null,
           baseSha: null,
           replayedFiles: [],
+          questions: 0,
         },
       ],
       error: "Run token budget reached (1 k / 700); remaining tasks cancelled.",
@@ -2136,6 +2140,7 @@ describe("Engine agentic back-and-forth", () => {
           handoff: null,
           baseSha: t1BaseSha,
           replayedFiles: [],
+          questions: 0,
         },
         {
           id: "t2",
@@ -2157,6 +2162,7 @@ describe("Engine agentic back-and-forth", () => {
           handoff: null,
           baseSha: null,
           replayedFiles: [],
+          questions: 0,
         },
       ],
       error: "Plugin stopped.",

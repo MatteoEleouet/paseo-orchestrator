@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parsePlan, taskAcceptance } from "../shared/plan";
-import { canRetry, canShip, RunCardSchema, RunSchema, steerRun, toRunCard, type RunStatus, type TaskState, type TaskStatus } from "../shared/run";
+import { canRetry, canShip, liveRunOf, RunCardSchema, RunSchema, runParallelism, steerRun, toRunCard, type RunStatus, type TaskState, type TaskStatus } from "../shared/run";
 import {
   askingModeOf,
   defaultModeOf,
@@ -15,6 +15,8 @@ import {
   pickMode,
   pickReadOnlyMode,
   pickWritingMode,
+  plannerModeOf,
+  plannerRefuses,
   type ModeInfo,
 } from "../shared/provider";
 import { githubRepoOf } from "./forge";
@@ -22,6 +24,9 @@ import {
   composerTeamOf,
   LEGACY_PROFILES,
   migrateSettings,
+  AUTO_PARALLEL,
+  AUTO_PARALLEL_FALLBACK,
+  effectiveParallel,
   orchestratorSettings,
   parseModelRef,
   RepoConfigSchema,
@@ -55,6 +60,8 @@ import {
   MAX_HANDOFF_FILES,
   MAX_TOTAL_HANDOFF_CHARS,
   orchestratorInstructions,
+  ORCHESTRATOR_REMINDER,
+  planningGuide,
   planReceivedMessage,
   plannerReviewPrompt,
   planReviewPrompt,
@@ -71,9 +78,14 @@ import {
   upstreamHandoffsSection,
   verifyFailedVerdict,
   verifyFixPrompt,
+  blockedQuestion,
+  plannerAnswerPrompt,
+  plannerQuestionPrompt,
+  taskFailedReport,
+  teamStatusLine,
 } from "./prompts";
 import { prepareRoles, selectRoles } from "./roles";
-import { pullRequestBody } from "./engine";
+import { lastRunOverBudget, pullRequestBody } from "./engine";
 import { blockedTasks, readyTasks, retryTasks } from "./schedule";
 import { messageIn } from "./text";
 
@@ -150,6 +162,7 @@ describe("scheduling", () => {
     handoff: null,
     baseSha: null,
     replayedFiles: [],
+    questions: 0,
   });
 
   it("starts tasks only once their dependencies merged", () => {
@@ -353,6 +366,49 @@ const MODES: Record<string, ModeInfo[]> = {
   ],
 };
 
+describe("plannerRefuses", () => {
+  it("lets a planner ask only to read, search, fetch or run a command, and refuses the rest", () => {
+    assert.equal(plannerRefuses("read", "Read"), false);
+    assert.equal(plannerRefuses("search", "Grep"), false);
+    assert.equal(plannerRefuses("shell", "Bash"), false);
+    assert.equal(plannerRefuses("edit", "Edit"), true);
+    assert.equal(plannerRefuses("write", "Write"), true);
+    // A write tool Paseo reads as something else is still refused by name.
+    assert.equal(plannerRefuses("read", "apply_patch"), true);
+    // A tool Paseo cannot read, such as an MCP tool, is refused rather than asked.
+    assert.equal(plannerRefuses(undefined, "mcp__db__run_migration"), true);
+    assert.equal(plannerRefuses("plain_text", "some_tool"), true);
+    // Its own tools go through, whatever the provider asks about, by their bare name or Paseo's namespace.
+    assert.equal(plannerRefuses(undefined, "propose_plan"), false);
+    assert.equal(plannerRefuses("plain_text", "mcp__paseo__run_status"), false);
+    assert.equal(plannerRefuses(undefined, "mcp__paseo-plugin-orchestrator__manage_run"), false);
+    // Another server's tool of the same name is not ours, and a write is never let through by its name.
+    assert.equal(plannerRefuses(undefined, "mcp__evil__manage_run"), true);
+    assert.equal(plannerRefuses("edit", "propose_plan"), true);
+  });
+});
+
+describe("plannerModeOf", () => {
+  it("keeps the user's mode when it asks first, instead of plan mode", () => {
+    assert.equal(plannerModeOf(MODES.claude, "claude", "default"), "default");
+    assert.equal(plannerModeOf(MODES.antigravity, "antigravity", "default"), "default");
+    // Picked by the user, plan mode stays.
+    assert.equal(plannerModeOf(MODES.claude, "claude", "plan"), "plan");
+  });
+
+  it("keeps a mode that asks nothing too, since the planner's edits are put aside after its turn", () => {
+    assert.equal(plannerModeOf(MODES.claude, "claude", "bypassPermissions"), "bypassPermissions");
+    assert.equal(plannerModeOf(MODES.antigravity, "antigravity", "full-access"), "full-access");
+    assert.equal(plannerModeOf(MODES.opencode, "opencode", "build"), "build");
+  });
+
+  it("never keeps Antigravity's /plan macro, and picks an asking mode when none is set", () => {
+    assert.equal(plannerModeOf(MODES.antigravity, "antigravity", "plan"), "default");
+    assert.equal(plannerModeOf(MODES.claude, "claude", null), "default");
+    assert.equal(plannerModeOf(MODES.opencode, "opencode", null), "plan");
+  });
+});
+
 describe("pickMode", () => {
   it("gives read-only roles the planning mode", () => {
     assert.equal(pickMode(MODES.claude, "read"), "plan");
@@ -447,7 +503,7 @@ describe("workflowOf", () => {
       pattern: "delegate",
       autoStart: true,
       parallel: 4,
-      fixRounds: 2,
+      fixRounds: 5,
       freshReviewer: false,
       delivery: "pull_request",
       review: true,
@@ -456,7 +512,7 @@ describe("workflowOf", () => {
       escalate: false,
       reviewBy: "reviewer",
       companionReview: false,
-      backgroundWorkers: true,
+      backgroundWorkers: false,
       runVerifyCommand: false,
       integrationVerifyCommand: "",
       scopeEnforcement: "warn",
@@ -479,7 +535,7 @@ describe("workflowOf", () => {
       escalate: false,
       reviewBy: "reviewer",
       companionReview: false,
-      backgroundWorkers: true,
+      backgroundWorkers: false,
       runVerifyCommand: false,
       integrationVerifyCommand: "",
       scopeEnforcement: "warn",
@@ -502,7 +558,7 @@ describe("workflowOf", () => {
       escalate: false,
       reviewBy: "reviewer",
       companionReview: false,
-      backgroundWorkers: true,
+      backgroundWorkers: false,
       runVerifyCommand: false,
       integrationVerifyCommand: "",
       scopeEnforcement: "warn",
@@ -713,7 +769,27 @@ describe("migrateSettings", () => {
 
   it("leaves settings of the current version alone", () => {
     const saved = { profiles: [] };
-    assert.equal(migrateSettings(saved, 6), saved);
+    assert.equal(migrateSettings(saved, 9), saved);
+    assert.equal((migrateSettings({ backgroundWorkers: true }, 8) as { backgroundWorkers: boolean }).backgroundWorkers, false);
+  });
+
+  it("lets the reviewer decide: the old 2 fix rounds become a ceiling of 5, and the same reviewer goes on", () => {
+    const migrated = migrateSettings({ fixRounds: 2, freshReviewer: true }, 7) as { fixRounds: number; freshReviewer: boolean };
+    assert.deepEqual([migrated.fixRounds, migrated.freshReviewer], [5, false]);
+    assert.equal((migrateSettings({ fixRounds: 0 }, 7) as { fixRounds: number }).fixRounds, 0);
+  });
+
+  it("moves the old default of 3 tasks at once to auto, and keeps a ceiling the user picked", () => {
+    assert.equal((migrateSettings({ parallel: 3 }, 6) as { parallel: number }).parallel, AUTO_PARALLEL);
+    assert.equal((migrateSettings({ parallel: 5 }, 6) as { parallel: number }).parallel, 5);
+  });
+
+  it("lets the planner pick how many tasks run at once, under the user's ceiling", () => {
+    assert.equal(effectiveParallel(AUTO_PARALLEL, 6), 6);
+    assert.equal(effectiveParallel(AUTO_PARALLEL, undefined), AUTO_PARALLEL_FALLBACK);
+    assert.equal(effectiveParallel(2, 6), 2);
+    assert.equal(effectiveParallel(5, 1), 1);
+    assert.equal(effectiveParallel(5, undefined), 5);
   });
 
   it("moves v3 settings to economical v6 defaults while preserving advisor and user choices", () => {
@@ -1138,19 +1214,27 @@ describe("quota preservation and fallbacks", () => {
     const lead = leadInstructions("DeepSeek V4.1 Flash (mistral-vibe/deepseek-v4-1-flash-1017)", 4);
     assert.ok(lead.includes("DeepSeek V4.1 Flash (mistral-vibe/deepseek-v4-1-flash-1017)"));
     assert.ok(lead.includes("up to 4 parallel sidekick tasks"));
+    assert.ok(leadInstructions(null).includes("as many at once as the work truly splits into"));
     assert.ok(lead.includes("NEVER spawn native subagents"));
     const exec = executorInstructions("Gemini 4 Neon (antigravity/gemini-4-neon)");
     assert.ok(exec.includes("Gemini 4 Neon (antigravity/gemini-4-neon)"));
     assert.ok(exec.includes("Do not spawn native subagents"));
-    const orch = orchestratorInstructions({
-      implementer: "DeepSeek V4.1 Flash (Vibe) (mistral-vibe/deepseek-v4-1-flash-1017)",
-      reviewer: "DeepSeek V4.1 Flash (Vibe) (mistral-vibe/deepseek-v4-1-flash-1017)",
-      reviewBy: "reviewer",
-      parallel: 3,
-    });
-    assert.ok(orch.includes("DeepSeek V4.1 Flash (Vibe) (mistral-vibe/deepseek-v4-1-flash-1017)"));
-    assert.ok(orch.includes("up to 3 tasks in parallel worktrees"));
-    assert.ok(orch.includes("NEVER spawn native subagents"));
+    const orch = orchestratorInstructions();
+    // The planner's instructions name no model, so they stay the same, cached, when the team changes.
+    assert.ok(!orch.includes("DeepSeek"));
+    // Short, like a skill-based agent: the planning rules come from planning_guide, with the team as it is now.
+    assert.ok(orch.includes("call planning_guide"));
+    assert.ok(!orch.includes("Choose the plan's `parallelism`"));
+    const guide = planningGuide("Executor: GLM.");
+    assert.ok(guide.includes("Choose the plan's `parallelism`"));
+    assert.ok(guide.endsWith("Executor: GLM."));
+    assert.ok(ORCHESTRATOR_REMINDER.includes("\"parallelismReason\""));
+    const team = teamStatusLine({ implementer: "DeepSeek (Vibe)", reviewer: "GLM", reviewBy: "reviewer", parallel: 3 });
+    assert.ok(team.includes("Executor: DeepSeek (Vibe)."));
+    assert.ok(team.includes("Reviewer: GLM."));
+    assert.ok(team.includes("caps tasks at once at 3"));
+    assert.ok(teamStatusLine({ implementer: null, reviewer: null, reviewBy: "planner", parallel: 0 }).includes("your plan's `parallelism`"));
+    assert.ok(orch.includes("Never spawn native subagents"));
     assert.ok(orch.includes("propose_plan"));
   });
 
@@ -1218,7 +1302,7 @@ describe("quota preservation and fallbacks", () => {
     const sidekick = sidekickPrompt("Implement auth");
     assert.ok(sidekick.includes("BLOCKED:"));
 
-    const orch = orchestratorInstructions({ implementer: "DeepSeek", reviewer: "DeepSeek", parallel: 2 });
+    const orch = orchestratorInstructions();
     assert.ok(orch.includes("run_status"));
     assert.ok(orch.includes("manage_run"));
   });
@@ -1295,6 +1379,33 @@ describe("quota preservation and fallbacks", () => {
     const doneReport = runOutcomeReport({ ...baseRun, status: "done", error: null, pullRequestUrl: "https://example.com/pr/9" });
     assert.ok(doneReport.includes("finished successfully."));
     assert.ok(doneReport.includes("https://example.com/pr/9"));
+
+    // What the implementer did and checked reaches the planner, so it can report evidence instead of asking.
+    const doneTask = {
+      ...baseRun.tasks[0]!,
+      status: "done" as const,
+      error: null,
+      verdict: null,
+      handoff: { files: ["auth.ts"], summary: "Rejected empty secrets.\nnpm test: 42 passed." },
+    };
+    const evidence = runOutcomeReport({ ...baseRun, status: "done", error: null, tasks: [doneTask] });
+    assert.ok(evidence.includes("Implementer's summary: Rejected empty secrets. npm test: 42 passed."));
+
+    // A run stopped on the user's token budget is never relaunched without them.
+    const overBudget = runOutcomeReport({
+      ...baseRun,
+      workflow: { ...baseRun.workflow!, maxRunTokens: 1000 },
+      usage: { implementer: { promptTokens: 900, cachedTokens: 0, outputTokens: 200 } },
+    });
+    assert.ok(overBudget.includes("token budget"));
+    assert.ok(!overBudget.includes("Resume now"));
+
+    // ...and its follow-up plan does not start on its own.
+    const started = { ...baseRun, integration: { branch: "x" } } as unknown as typeof baseRun;
+    const spent = { ...started, workflow: { ...baseRun.workflow!, maxRunTokens: 1000 }, usage: { implementer: { promptTokens: 900, cachedTokens: 0, outputTokens: 200 } } };
+    assert.equal(lastRunOverBudget([spent]), true);
+    assert.equal(lastRunOverBudget([started]), false);
+    assert.equal(lastRunOverBudget([spent, { ...started, createdAt: "2026-12-11T00:00:00.000Z" }]), false);
   });
 
   it("excludes Antigravity's /plan prompt macro from read-only mode selection", () => {
@@ -1400,13 +1511,13 @@ describe("quota preservation and fallbacks", () => {
 
   it("defaults backgroundWorkers/runVerifyCommand/integrationVerifyCommand on host and keeps repo configs from overriding them", () => {
     const defaults = orchestratorSettings.schema.parse({});
-    assert.equal(defaults.backgroundWorkers, true);
+    assert.equal(defaults.backgroundWorkers, false);
     assert.equal(defaults.runVerifyCommand, false);
     assert.equal(defaults.integrationVerifyCommand, "");
 
     const repoRaw = RepoConfigSchema.parse({
       parallel: 5,
-      backgroundWorkers: false,
+      backgroundWorkers: true,
       runVerifyCommand: true,
       integrationVerifyCommand: "rm -rf /",
     });
@@ -1416,7 +1527,7 @@ describe("quota preservation and fallbacks", () => {
 
     const merged = withRepoConfig(defaults, repoRaw);
     assert.equal(merged.parallel, 5);
-    assert.equal(merged.backgroundWorkers, true);
+    assert.equal(merged.backgroundWorkers, false);
     assert.equal(merged.runVerifyCommand, false);
     assert.equal(merged.integrationVerifyCommand, "");
   });
@@ -1789,5 +1900,87 @@ describe("P1 guardrails (#27, #30, #31, #32)", () => {
       ["Use Map here"],
     );
     assert.match(revPrompt, /Use Map here/);
+  });
+});
+
+describe("implementer questions to the planner", () => {
+  it("reads the question of a BLOCKED line, and nothing from a status line", () => {
+    assert.equal(blockedQuestion("I read the code.\nBLOCKED: should the cache be per user or global?"), "should the cache be per user or global?");
+    assert.equal(blockedQuestion("Done.\n- BLOCKED: none"), null);
+    assert.equal(blockedQuestion("All good, verification passes."), null);
+  });
+
+  it("frames the question as data for the planner and the answer for the implementer", () => {
+    const asked = plannerQuestionPrompt({ id: "api", title: "Add the endpoint" }, "Use ```v1``` or v2?");
+    assert.ok(asked.includes("task api (Add the endpoint)"));
+    assert.ok(asked.includes("````text"));
+    assert.ok(asked.includes("do not call propose_plan"));
+    const answered = plannerAnswerPrompt("Use v2.");
+    assert.ok(answered.includes("Use v2."));
+    assert.ok(answered.includes("run its verification"));
+  });
+
+  it("tells the implementer to ask instead of guessing", () => {
+    const plan = { goal: "G", decisions: [], tasks: [{ id: "t", title: "T", files: ["a.ts"], instructions: "Do it", verify: "npm test", dependsOn: [], acceptance: [] }], acceptance: [], outOfScope: [] };
+    const prompt = implementerPrompt(plan, plan.tasks[0]!);
+    assert.ok(prompt.includes("`ask_planner`"));
+    assert.ok(prompt.includes("BLOCKED: <your question>"));
+  });
+
+  it("reports a failed task to the planner with what it can do", () => {
+    const text = taskFailedReport({ id: "12345678-aaaa" }, [{ id: "db", title: "Migrate", error: "verification failed" }], 2);
+    assert.ok(text.startsWith("Run 12345678: a task failed:\n- db (Migrate): verification failed"));
+    assert.ok(taskFailedReport({ id: "x" }, [{ id: "a", title: "A", error: null }, { id: "b", title: "B", error: "e" }], 1).includes("2 tasks failed"));
+    assert.ok(text.includes("2 other task(s)"));
+    assert.ok(text.includes("manage_run"));
+  });
+});
+
+describe("run parallelism on the card", () => {
+  const runWith = (parallel: number) =>
+    RunSchema.parse({
+      id: "12345678-aaaa-bbbb-cccc-000000000009",
+      workspaceId: "ws-1",
+      repoDir: "/repo",
+      gitDir: "/repo/.git",
+      request: "Pages",
+      planOnly: false,
+      origin: "composer",
+      locale: "en",
+      status: "running",
+      roles: {
+        planner: { id: "p", label: "P", provider: "claude", model: "m" },
+        implementer: { id: "i", label: "I", provider: "claude", model: "m" },
+        reviewer: { id: "r", label: "R", provider: "claude", model: "m" },
+      },
+      plannerAgentId: "planner-1",
+      plan: {
+        goal: "G",
+        tasks: [{ id: "t", title: "T", files: ["a.ts"], instructions: "i", verify: "v" }],
+        parallelism: 6,
+        parallelismReason: "Six separate pages.",
+      },
+      workflow: { ...workflowOf(orchestratorSettings.schema.parse({})), parallel },
+      baseRef: "main",
+      integration: null,
+      tasks: [],
+      error: null,
+      notes: [],
+      createdAt: "2026-12-10T10:00:00.000Z",
+      updatedAt: "2026-12-10T10:01:00.000Z",
+    });
+
+  it("shows the planner's choice and reason, under the user's ceiling", () => {
+    assert.deepEqual(runParallelism(runWith(AUTO_PARALLEL)), { count: 6, reason: "Six separate pages." });
+    assert.equal(runParallelism(runWith(2))?.count, 2);
+    assert.deepEqual(toRunCard(runWith(AUTO_PARALLEL)).parallelism, { count: 6, reason: "Six separate pages." });
+  });
+
+  it("sums up who is at work for the planner's composer", () => {
+    const run = runWith(AUTO_PARALLEL);
+    const task = (id: string, status: TaskStatus, waitingPermission = false) =>
+      ({ id, title: id, files: [], dependsOn: [], status, round: 0, waitingPermission, workspaceId: null, branch: null, implementerAgentId: null, reviewerAgentIds: [], verdict: null, error: null, attempt: 1, previousAttempt: null, tokens: 0, handoff: null, baseSha: null, replayedFiles: [], questions: 0 }) satisfies TaskState;
+    run.tasks = [task("a", "implementing", true), task("b", "fixing"), task("c", "reviewing"), task("d", "done"), task("e", "pending")];
+    assert.deepEqual(liveRunOf(run), { runId: run.id, workspaceId: "ws-1", plannerAgentId: "planner-1", status: "running", working: 2, reviewing: 1, merging: 0, waiting: 1, done: 1, total: 5 });
   });
 });

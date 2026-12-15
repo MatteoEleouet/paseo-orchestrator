@@ -33,7 +33,7 @@ export function RunsSidebarItem({ theme, currentScreen, openScreen }: PluginSide
     ) : undefined;
   return (
     <SidebarRow
-      icon="Workflow"
+      icon="Network"
       active={currentScreen?.screenId === RECENT_RUNS_SCREEN}
       onPress={() => openScreen({ screenId: RECENT_RUNS_SCREEN })}
       trailing={badge}
@@ -52,7 +52,7 @@ export function RecentRunsScreen({ theme, layout, navigation }: PluginScreenProp
       contentContainerStyle={{ padding: layout.compact ? 16 : 24, gap: 12 }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <Icon name="Workflow" size={20} color={theme.colors.accent} />
+        <Icon name="Network" size={20} color={theme.colors.accent} />
         <Text style={{ color: theme.colors.foreground, fontSize: layout.compact ? 20 : 24, fontWeight: "700" }}>{t("app.name")}</Text>
       </View>
       <Text style={{ color: theme.colors.foregroundMuted }}>{t("recent.intro")}</Text>

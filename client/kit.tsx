@@ -86,16 +86,75 @@ export function ChoiceChip({
  * Who plays each role of a run, as `roleLabel` names them, and with the run's workflow what each step does:
  * whether the plan waited for approval, the reviewer, the fix rounds, the delivery.
  */
-export function RoleChips({ theme, roles, workflow }: { theme: PluginTheme; roles: Record<Role, string>; workflow?: Workflow }) {
+export function RoleChips({
+  theme,
+  roles,
+  workflow,
+  parallelism,
+}: {
+  theme: PluginTheme;
+  roles: Record<Role, string>;
+  workflow?: Workflow;
+  /** What the plan chose, once there is one: it replaces the setting on the implementer's chip, with its reason. */
+  parallelism?: { count: number; reason?: string };
+}) {
   const { t } = useText();
-  const details = workflow ? workflowChips(t, workflow) : null;
+  const details = workflow ? workflowChips(t, workflow, parallelism) : null;
   return (
-    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-      {ROLES.map((role) => (
-        <Chip key={role} theme={theme} label={t(`roleShort.${role}`)} value={details ? `${roles[role]} · ${details[role]}` : roles[role]} />
-      ))}
-      {details ? <Chip theme={theme} label={t("workflow.delivery")} value={details.delivery} /> : null}
+    <View style={{ gap: 4 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        {ROLES.map((role) => (
+          <Chip key={role} theme={theme} label={t(`roleShort.${role}`)} value={details ? `${roles[role]} · ${details[role]}` : roles[role]} />
+        ))}
+        {details ? <Chip theme={theme} label={t("workflow.delivery")} value={details.delivery} /> : null}
+      </View>
+      {parallelism?.reason ? (
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }} numberOfLines={2}>
+          {t("workflow.parallelismReason", { count: parallelism.count, reason: parallelism.reason })}
+        </Text>
+      ) : null}
     </View>
+  );
+}
+
+/** A pressable pill with a status dot: what a team is doing, in the composer. */
+export function ActivityPill({
+  theme,
+  color,
+  border = color,
+  label,
+  accessibilityLabel,
+  onPress,
+}: {
+  theme: PluginTheme;
+  color: string;
+  border?: string;
+  label: string;
+  accessibilityLabel: string;
+  onPress(): void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      onPress={onPress}
+      style={({ pressed }) => ({
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        paddingHorizontal: 10,
+        paddingVertical: 4,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: border,
+        backgroundColor: pressed ? theme.colors.surface2 : theme.colors.surface1,
+      })}
+    >
+      <StatusDot color={color} />
+      <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }} numberOfLines={1}>
+        {label}
+      </Text>
+    </Pressable>
   );
 }
 

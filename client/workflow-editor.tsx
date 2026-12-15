@@ -2,12 +2,10 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
 import { useRef, useState, type ReactNode } from "react";
 import { Modal as NativeModal, Pressable, ScrollView, Switch, Text, View } from "react-native";
-import { DELIVERIES, type Delivery } from "../shared/settings";
 import type { ModelCatalog } from "./catalog";
 import { useText } from "./i18n";
-import { Button, ChoiceChip } from "./kit";
+import { Button } from "./kit";
 import { ModelMenu } from "./model-menu";
-import { deliveryLabel } from "./presentation";
 import { RoleControls, SIDE_BY_SIDE_MIN_WIDTH, StepCard, type TeamRow } from "./team-editor";
 
 /**
@@ -116,8 +114,6 @@ export interface WorkflowStep {
   advanced?: ReactNode;
   /** One of the advanced options differs from the default: the fold says so. */
   advancedChanged?: boolean;
-  /** A card of the whole run rather than one of its steps: it takes no number. */
-  unnumbered?: boolean;
   /** The switch that turns the step on or off, shown beside its title. */
   toggle?: ReactNode;
   /** A step turned off: its settings stay, greyed out and inert, under a line that says so. */
@@ -153,7 +149,7 @@ export function WorkflowEditor({ steps, theme }: { steps: WorkflowStep[]; theme:
           title={step.title}
           hint={step.hint}
           badge={step.off ? undefined : step.badge}
-          number={step.unnumbered ? undefined : ++number}
+          number={++number}
           trailing={step.toggle}
         >
           {step.off ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{step.off.note}</Text> : null}
@@ -261,77 +257,6 @@ export function OptionSwitch({
       trackColor={{ false: theme.colors.border, true: theme.colors.accent }}
       thumbColor={value ? theme.colors.accentForeground : theme.colors.foregroundMuted}
     />
-  );
-}
-
-/** A whole number between two bounds, one step at a time. */
-export function Stepper({
-  theme,
-  label,
-  value,
-  min,
-  max,
-  onChange,
-}: {
-  theme: PluginTheme;
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  onChange(value: number): void;
-}) {
-  const { t } = useText();
-  const button = (icon: string, next: number, accessibilityLabel: string) => {
-    const disabled = next < min || next > max;
-    return (
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={accessibilityLabel}
-        accessibilityState={{ disabled }}
-        disabled={disabled}
-        onPress={() => onChange(next)}
-        style={({ pressed }) => ({
-          width: 30,
-          height: 30,
-          borderRadius: 8,
-          alignItems: "center",
-          justifyContent: "center",
-          borderWidth: 1,
-          borderColor: theme.colors.border,
-          backgroundColor: pressed ? theme.colors.surface2 : theme.colors.surface0,
-          opacity: disabled ? 0.4 : 1,
-        })}
-      >
-        <Icon name={icon} size={14} color={theme.colors.foreground} />
-      </Pressable>
-    );
-  };
-  return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-      {button("Minus", value - 1, t("workflow.decrease", { label }))}
-      <Text style={{ minWidth: 20, textAlign: "center", color: theme.colors.foreground, fontSize: 15, fontWeight: "700" }}>
-        {value}
-      </Text>
-      {button("Plus", value + 1, t("workflow.increase", { label }))}
-    </View>
-  );
-}
-
-/** The ways to deliver, one chip each; the hint under them tells what the picked one does. */
-export function DeliveryChoice({ theme, value, onChange }: { theme: PluginTheme; value: Delivery; onChange(value: Delivery): void }) {
-  const { t } = useText();
-  return (
-    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-      {DELIVERIES.map((delivery) => (
-        <ChoiceChip
-          key={delivery}
-          theme={theme}
-          label={deliveryLabel(t, delivery)}
-          selected={value === delivery}
-          onPress={() => onChange(delivery)}
-        />
-      ))}
-    </View>
   );
 }
 

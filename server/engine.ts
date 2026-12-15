@@ -15,7 +15,11 @@ import {
   RUN_CARD_VERSION,
   stopUnfinishedTasks,
   TERMINAL_RUN_STATUSES,
+  TERMINAL_TASK_STATUSES,
   toRunCard,
+  LIVE_RUN_KEY,
+  liveRunOf,
+  runReviews,
   type getTeam,
   type Run,
   type startRun,
@@ -38,6 +42,10 @@ import {
   type Delivery,
   type ComposerTeam,
   type Workflow,
+  AUTO_PARALLEL,
+  MAX_PARALLEL,
+  effectiveParallel,
+  isDelegatePlanner,
 } from "../shared/settings";
 import { isQuotaOrRateLimitError, pickReadOnlyMode } from "../shared/provider";
 import { addUsage, compactCount, roleTotalTokens, runTotalTokens, turnUsage, type UsageSnapshot } from "../shared/usage";
@@ -105,6 +113,11 @@ import {
   integrationVerifyFixPrompt,
   REVIEW_SHAPE_REMINDER,
   advisorQuestion,
+  blockedQuestion,
+  MAX_PLANNER_QUESTIONS,
+  plannerAnswerPrompt,
+  plannerQuestionPrompt,
+  taskFailedReport,
   escalationPrompt,
   formatRunStatus,
   isBlockedSidekickReport,
@@ -313,6 +326,10 @@ export class Engine {
   private readonly reportHolds = new Map<string, { since: number; timer: ReturnType<typeof setTimeout> | null }>();
   /** One task review at a time in a planner's conversation, for a workflow where the planner reviews. */
   private readonly plannerReviews = new KeyedQueue();
+  /** Failed tasks waiting to be told to their run's planner, together. */
+  private readonly failureReports = new Map<string, Set<string>>();
+  /** The last live summary written on each run's planner, to write only what changed. */
+  private readonly liveRuns = new Map<string, string>();
   private readonly plannerHandles = new Map<string, AgentHandle>();
   /** Composer planners asked to correct their plan after its review, by planner id. */
   private readonly revisions = new Map<string, { run: Run; resolve(plan: Plan): void }>();
@@ -491,7 +508,7 @@ export class Engine {
 
     const doneCount = run.tasks.filter((task) => task.status === "done").length;
     const needsVerify = Boolean(run.workflow?.integrationVerifyCommand?.trim());
-    const needsFinal = Boolean(run.workflow?.finalReview);
+    const needsFinal = runReviews(run.workflow, run.plan).finalReview;
     // Every check the workflow asks for already cleared the change (or none is asked): nothing is left to run.
     const cleared = (status: string | undefined) => status === "passed" || status === "fixed";
     const checksCleared =
@@ -652,6 +669,13 @@ export class Engine {
       await this.save(run, paseo);
       return run;
     }
+    // A planner whose last run used up the user's token budget does not spend more without them.
+    if (lastRunOverBudget(ownRuns)) {
+      run.workflow = { ...run.workflow, autoStart: false };
+      run.notes.push(textOf(run).autoStartOverBudget());
+      await this.save(run, paseo);
+      return run;
+    }
     await this.startProposed(run, paseo);
     return run;
   }
@@ -665,6 +689,67 @@ export class Engine {
       run.notes.push(textOf(run).autoStartFailed(messageIn(run.locale, error)));
       await this.save(run, paseo);
     }
+  }
+
+  /** The language of a run, for what its workers are told; English when the run is unknown. */
+  runLocale(runId: string): Locale {
+    try {
+      return this.store.get(runId).locale;
+    } catch {
+      return "en";
+    }
+  }
+
+  /**
+   * An implementer's question to its run's planner, through `ask_planner`. The planner holds the plan's intent and
+   * the code it read, in its cache: it answers in its own conversation, one question at a time with its reviews, as
+   * the implementer's message so the user sees it. A task asks a bounded number of questions per attempt.
+   */
+  async askPlanner(implementerId: string, runId: string, question: string, paseo: PaseoApi, signal: AbortSignal): Promise<string> {
+    let run: Run;
+    try {
+      run = this.store.get(runId);
+    } catch {
+      throw new UserError((t) => t.notAnImplementer());
+    }
+    const task = run.tasks.find((entry) => entry.implementerAgentId === implementerId);
+    if (!task || run.status !== "running") throw new UserError((t) => t.notAnImplementer());
+    return this.askPlannerFor(run, task, question, paseo, signal);
+  }
+
+  private async askPlannerFor(run: Run, task: TaskState, question: string, paseo: PaseoApi, signal: AbortSignal): Promise<string> {
+    const plannerId = run.plannerAgentId;
+    if (!plannerId) throw new UserError((t) => t.noPlannerToAsk());
+    if (task.questions >= MAX_PLANNER_QUESTIONS) throw new UserError((t) => t.questionsExhausted(MAX_PLANNER_QUESTIONS));
+    task.questions += 1;
+    await this.save(run, paseo);
+    // Paseo gives a tool call ten minutes: the planner answers within nine, or the implementer decides alone.
+    const deadline = Date.now() + ADVISOR_MAX_MS;
+    const prompt = plannerQuestionPrompt(task, question);
+    const answer = await this.plannerReviews.run(plannerId, async () => {
+      const planner = this.plannerHandle(paseo, run, plannerId);
+      const current = await planner.refresh().then(() => planner.current(), () => null);
+      if (!current || current.archivedAt || current.status === "closed") throw new UserError((t) => t.noPlannerToAsk());
+      const left = () => deadline - Date.now();
+      await this.idle(run, planner, Math.max(0, left() - 60_000));
+      // The user's conversation: only this answer is the run's, so the count starts from where it stands now.
+      if (planner !== this.active.get(run.id)?.planner) await this.baselineUsage(planner, true);
+      const send = { sourceAgentId: task.implementerAgentId ?? undefined, activeTurnBehavior: "queue" as const };
+      const outcome = await finishTurn(planner, (ms) => planner.run(prompt, { timeoutMs: ms, ...send }), {
+        timeoutMs: Math.max(30_000, left()),
+        signal,
+        access: "read",
+        onPermission: IGNORE_PERMISSION,
+      });
+      await planner.refresh().catch(() => undefined);
+      this.recordUsage(run, "planner", planner, undefined, task);
+      if (!outcome.ok) throw new UserError((t) => t.stepFailed(t.role.planner, outcome.error(t)));
+      return outcome.text.trim();
+    });
+    if (!answer) throw new UserError((t) => t.noPlannerToAsk());
+    run.notes.push(textOf(run).noteAskedPlanner(task.id));
+    await this.save(run, paseo);
+    return answer;
   }
 
   /**
@@ -975,7 +1060,8 @@ export class Engine {
       if (!picked.profile) throw new UserError((t) => t.noSidekick());
       const choice = JSON.stringify([picked.profile, picked.thinking, picked.mode]);
       const workflow = workflowOf(settings, team.workflow);
-      const maxSlots = Math.max(1, workflow.parallel);
+      // Auto: the lead decides how many slots it opens, within the hard maximum.
+      const maxSlots = workflow.parallel === AUTO_PARALLEL ? MAX_PARALLEL : Math.max(1, workflow.parallel);
       const requested = normalizeSlot(opts?.slot);
       const isWorktree = Boolean(opts?.worktree);
       const reviewing = workflow.companionReview;
@@ -2579,13 +2665,50 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
     if (this.disposing || run.origin !== "composer" || !run.plannerAgentId) return;
     const newest = this.store.list(run.gitDir).find((entry) => entry.plannerAgentId === run.plannerAgentId);
     if (newest && newest.id !== run.id) return;
-    const planner = paseo.agents.ref(run.plannerAgentId);
-    const current = await planner.refresh().then(() => planner.current(), () => null);
-    if (!current || current.archivedAt || current.status === "closed") return;
-    if (!composerTeamOf(current.metadata) || patternOf(current.metadata) !== "delegate") return;
+    const planner = await liveDelegatePlanner(paseo, run.plannerAgentId);
+    if (!planner) return;
     await planner
       .send(runOutcomeReport(run), { activeTurnBehavior: "queue" })
       .catch((error: unknown) => console.error("Orchestrator: notifying planner of run outcome failed", errorMessage(error)));
+  }
+
+  /**
+   * Tells a composer planner that tasks failed while its run goes on, so it can steer or pause the coming tasks
+   * instead of learning it at the end. Failures close together go in one message, a few seconds after the first;
+   * none once no other task is left or the run ended, since the run's own report follows.
+   */
+  private notifyPlannerOfTask(run: Run, task: TaskState, paseo: PaseoApi): void {
+    if (this.disposing || run.origin !== "composer" || !run.plannerAgentId) return;
+    const pending = this.failureReports.get(run.id);
+    if (pending) {
+      pending.add(task.id);
+      return;
+    }
+    this.failureReports.set(run.id, new Set([task.id]));
+    // Only the run's id is held while waiting: the run is read again when the message goes.
+    const runId = run.id;
+    setTimeout(() => void this.flushFailureReport(runId, paseo), FAILURE_REPORT_DELAY_MS);
+  }
+
+  private async flushFailureReport(runId: string, paseo: PaseoApi): Promise<void> {
+    const ids = this.failureReports.get(runId);
+    this.failureReports.delete(runId);
+    if (!ids || this.disposing) return;
+    let run: Run;
+    try {
+      run = this.store.get(runId);
+    } catch {
+      return;
+    }
+    if (!run.plannerAgentId || !isActive(run.status)) return;
+    const failed = run.tasks.filter((entry) => ids.has(entry.id) && entry.status === "failed");
+    const pending = run.tasks.filter((entry) => !TERMINAL_TASK_STATUSES.includes(entry.status)).length;
+    if (failed.length === 0 || pending === 0) return;
+    const planner = await liveDelegatePlanner(paseo, run.plannerAgentId);
+    if (!planner) return;
+    await planner
+      .send(taskFailedReport(run, failed, pending), { activeTurnBehavior: "queue" })
+      .catch((error: unknown) => console.error("Orchestrator: notifying planner of failed tasks failed", errorMessage(error)));
   }
 
   /** A run by id; verifies ownership against the caller's repository when a workspace is given. */
@@ -2663,8 +2786,9 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
   }
 
   private async execute(run: Run, paseo: PaseoApi, asked: Limits, adopted?: Map<string, AdoptedTask>): Promise<void> {
+    // The settings' reviews, and those the plan asks for while reviews are on.
+    let limits = { ...asked, ...runReviews(asked, run.plan) };
     // The plan's and the whole change's reviews need a read-only model: without one, said at the start, not the end.
-    let limits = asked;
     if ((limits.planReview || limits.finalReview) && run.planReview === null && run.finalReview === null) {
       const critic = await criticProfile(paseo, run).catch((error: unknown) => messageIn(run.locale, error));
       if (typeof critic === "string") {
@@ -2688,6 +2812,9 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
     const active = this.activeOf(run);
     const budgetState: BudgetState = { exceeded: false, pausedNoted: false };
     const running = new Map<string, Promise<void>>();
+    // Tasks of a run share the start of their prompt (rules, the plan): the first one goes alone for a moment, so the
+    // provider has that start in its cache when the others read it, instead of every task writing it at once.
+    let warmed = adopted !== undefined && adopted.size > 0;
     for (;;) {
       for (let blocked = blockedTasks(run.tasks); blocked.length > 0; blocked = blockedTasks(run.tasks)) {
         for (const task of blocked) {
@@ -2701,7 +2828,12 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
         ready.sort((a, b) => Number(adopted.has(b.id)) - Number(adopted.has(a.id)));
       }
       for (const task of ready) {
-        if (running.size >= limits.parallel) break;
+        if (running.size >= effectiveParallel(limits.parallel, run.plan?.parallelism)) break;
+        if (!warmed && running.size > 0) {
+          warmed = true;
+          await new Promise((resolve) => setTimeout(resolve, PREFIX_WARMUP_MS));
+          if (signal.aborted || run.dispatchPaused) break;
+        }
         task.status = "implementing";
         const index = run.tasks.indexOf(task);
         const adoptedTask = adopted?.get(task.id);
@@ -2714,6 +2846,7 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
               task.error = signal.aborted ? null : messageIn(run.locale, error);
               task.waitingPermission = false;
               await this.save(run, paseo);
+              if (task.status === "failed") this.notifyPlannerOfTask(run, task, paseo);
             })
             .finally(() => running.delete(task.id)),
         );
@@ -3131,7 +3264,7 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
         ? { kind: "worktree", cwd: run.repoDir, action: "checkout", refName: wanted, worktreeSlug }
         : { kind: "worktree", cwd: run.repoDir, action: "branch-off", refName: start, branchName: wanted, worktreeSlug },
       title: textOf(run).integrationTitle(shorten(run.request, 40)),
-      background: run.workflow?.backgroundWorkers ?? true,
+      background: run.workflow?.backgroundWorkers ?? false,
     });
     const directory = await directoryOf(integration);
     // A worktree made again for a retried run keeps where the branch started, not where it is now.
@@ -3377,6 +3510,21 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
         said = await runImplementerTurn((ms) => implementer!.waitForFinish(ms), initialPrompt, (t) => t.implementation());
       }
       checkTaskBudget();
+      // An implementer that stopped on a question gets the planner's answer and goes on, instead of a review of
+      // half-done work. Without a planner, or past the bound, the review reads what it said.
+      for (let question = blockedQuestion(said); question && implementer; question = blockedQuestion(said)) {
+        let answer: string;
+        try {
+          answer = await this.askPlannerFor(run, task, question, paseo, this.signalOf(run));
+        } catch (error) {
+          this.checkpoint(run);
+          said = await runFollowUpTurn(messageIn("en", error), initialPrompt, (t) => t.clarification());
+          checkTaskBudget();
+          break;
+        }
+        said = await runFollowUpTurn(plannerAnswerPrompt(answer), initialPrompt, (t) => t.clarification());
+        checkTaskBudget();
+      }
 
       // Once per attempt, a task its implementer could not get through review goes to the planner's model.
       let escalated = false;
@@ -3890,7 +4038,7 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
     const agent = await workspace.agents.create({
       config: agentConfig(profile, role),
       parent: run.plannerAgentId ?? undefined,
-      background: run.workflow?.backgroundWorkers ?? true,
+      background: run.workflow?.backgroundWorkers ?? false,
       labels: labels(run, role),
       metadata: { [WORKER_KEY]: run.id },
       ...options,
@@ -4034,7 +4182,7 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
 
   private async refreshTimelineCard(run: Run, paseo: PaseoApi): Promise<void> {
     if (!run.plannerAgentId || run.status === "planning") return;
-    await paseo.agents
+    const card = paseo.agents
       .ref(run.plannerAgentId)
       .timeline.append({
         type: "plugin",
@@ -4044,6 +4192,27 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
         data: toRunCard(run),
       })
       .catch((error: unknown) => console.error("Orchestrator: timeline card update failed", errorMessage(error)));
+    await Promise.all([this.refreshLiveRun(run, paseo), card]);
+  }
+
+  /**
+   * Keeps on the planner what its run is doing now, which its composer shows live: the card scrolls away as the
+   * conversation goes on. Written only when it changed, since a run saves often.
+   */
+  private async refreshLiveRun(run: Run, paseo: PaseoApi): Promise<void> {
+    if (!run.plannerAgentId) return;
+    const live = liveRunOf(run);
+    const key = JSON.stringify(live);
+    if (this.liveRuns.get(run.id) === key) return;
+    this.liveRuns.set(run.id, key);
+    if (TERMINAL_RUN_STATUSES.includes(run.status)) this.liveRuns.delete(run.id);
+    await paseo.agents
+      .ref(run.plannerAgentId)
+      .setMetadata({ [LIVE_RUN_KEY]: live })
+      .catch((error: unknown) => {
+        this.liveRuns.delete(run.id);
+        console.error("Orchestrator: live run update failed", errorMessage(error));
+      });
   }
 
   /** A failed write must not fail a task: the state stays in memory and the next save retries. */
@@ -4153,6 +4322,18 @@ const IDLE_POLL_MS = 2_000;
 
 /** Below the ten minutes Paseo gives a tool call. */
 const ADVISOR_MAX_MS = 9 * 60_000;
+/** A run's planner when it is still a live composer planner of the delegate way of working, else null. */
+async function liveDelegatePlanner(paseo: PaseoApi, plannerAgentId: string): Promise<AgentHandle | null> {
+  const planner = paseo.agents.ref(plannerAgentId);
+  const current = await planner.refresh().then(() => planner.current(), () => null);
+  if (!current || current.archivedAt || current.status === "closed") return null;
+  return isDelegatePlanner(current.metadata) ? planner : null;
+}
+
+/** How long a failed task waits for others before its planner is told: one message for failures close together. */
+const FAILURE_REPORT_DELAY_MS = 15_000;
+/** How long the first task of a run goes alone before the others, so they read its prompt's start from the cache. */
+const PREFIX_WARMUP_MS = 3_000;
 const DELEGATE_WAIT_MAX_MS = 9 * 60_000;
 /** How long finished sidekick reports wait for the rest of their wave before reaching the lead anyway. */
 const REPORT_HOLD_MAX_MS = 2 * 60_000;
@@ -4194,6 +4375,7 @@ class QuotaError extends UserError {
 
 /** The roles a run will start agents for: a workflow without any review never needs its reviewer. */
 function rolesAtWork(workflow: Workflow, roles: readonly Role[]): Role[] {
+  // Reviews on cover a final review the plan may ask for.
   const reviewing = workflow.review || workflow.planReview || workflow.finalReview;
   return roles.filter((role) => role !== "reviewer" || reviewing);
 }
@@ -4271,6 +4453,7 @@ function initialTask(task: PlanTask): TaskState {
     handoff: null,
     baseSha: null,
     replayedFiles: [],
+    questions: 0,
   };
 }
 
@@ -4288,6 +4471,14 @@ function collectUpstreamHandoffs(run: Run, planTask: PlanTask): UpstreamHandoff[
     });
   }
   return handoffs;
+}
+
+/** Whether the latest run that started among these used up its token budget. */
+export function lastRunOverBudget(runs: readonly Run[]): boolean {
+  const started = runs.filter((entry) => entry.integration !== null);
+  const last = started.reduce<Run | null>((latest, entry) => (!latest || entry.createdAt > latest.createdAt ? entry : latest), null);
+  const budget = last?.workflow?.maxRunTokens ?? 0;
+  return budget > 0 && runTotalTokens(last?.usage) >= budget;
 }
 
 function buildHandoffSummary(said: string, verdict: Verdict | null): string {

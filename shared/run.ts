@@ -1,8 +1,10 @@
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 import { LocaleSchema } from "./locale";
-import { PlanSchema } from "./plan";
+import { PlanSchema, type Plan } from "./plan";
 import {
+  AUTO_PARALLEL,
+  effectiveParallel,
   MAX_TOKEN_BUDGET,
   PatternSchema,
   PerRoleSchema,
@@ -13,6 +15,7 @@ import {
   ScopeEnforcementSchema,
   WorkflowSchema,
   type Profile,
+  type Workflow,
 } from "./settings";
 import { RunUsageSchema } from "./usage";
 import { FindingSchema, VerdictSchema } from "./verdict";
@@ -82,6 +85,8 @@ export const TaskStateSchema = z.object({
   baseSha: z.string().nullable().default(null),
   /** Files that held conflict markers during `replayOnto`, persisted across reload so markers cannot slip into merge. */
   replayedFiles: z.array(z.string()).default([]),
+  /** Questions this attempt's implementer asked the planner, with `ask_planner` or a `BLOCKED:` line. */
+  questions: z.number().int().nonnegative().default(0),
 });
 export type TaskState = z.infer<typeof TaskStateSchema>;
 
@@ -103,7 +108,7 @@ const StoredWorkflowSchema = WorkflowSchema.extend({
   planReview: z.boolean().default(false),
   finalReview: z.boolean().default(false),
   companionReview: z.boolean().default(false),
-  backgroundWorkers: z.boolean().default(true),
+  backgroundWorkers: z.boolean().default(false),
   runVerifyCommand: z.boolean().default(false),
   integrationVerifyCommand: z.string().max(1_000).default(""),
   scopeEnforcement: ScopeEnforcementSchema.default("off"),
@@ -186,6 +191,26 @@ export function isActive(status: RunStatus): boolean {
 }
 
 export const TERMINAL_TASK_STATUSES: readonly TaskStatus[] = ["done", "failed", "blocked", "cancelled"];
+
+/** Whether a run's team is worth showing: it works, or waits for the user to approve its plan. */
+export function showsActivity(status: RunStatus): boolean {
+  return isActive(status) || status === "plan_ready";
+}
+
+/**
+ * The reviews a run holds to: the settings' own, and those its plan asks for (a review of the plan, or of the whole
+ * change) while reviews are on.
+ */
+export function runReviews(
+  workflow: Pick<Workflow, "review" | "planReview" | "finalReview"> | null | undefined,
+  plan: Pick<Plan, "reviewPlan" | "finalReview"> | null | undefined,
+): { planReview: boolean; finalReview: boolean } {
+  const review = workflow?.review === true;
+  return {
+    planReview: workflow?.planReview === true || (review && plan?.reviewPlan === true),
+    finalReview: workflow?.finalReview === true || (review && plan?.finalReview === true),
+  };
+}
 
 /** A run that stopped leaves no task in progress, and none waiting on a permission. */
 export function stopUnfinishedTasks(run: Run): void {
@@ -428,6 +453,8 @@ export const RunCardSchema = z.object({
   dispatchPaused: z.boolean().optional(),
   /** Count of live steering instructions active on this run. */
   steeringCount: z.number().int().nonnegative().optional(),
+  /** How many tasks run at once, as the plan asked under the user's ceiling, and the planner's reason. */
+  parallelism: z.object({ count: z.number().int().positive(), reason: z.string().optional() }).optional(),
 });
 export type RunCard = z.infer<typeof RunCardSchema>;
 export const RUN_CARD_KIND = "orchestrator-run";
@@ -467,6 +494,53 @@ export function toRunCard(run: Run): RunCard {
     usage: Object.keys(run.usage).length > 0 ? run.usage : undefined,
     ...(run.status === "running" && run.dispatchPaused ? { dispatchPaused: true } : {}),
     ...(run.steering.length > 0 ? { steeringCount: run.steering.length } : {}),
+    ...(run.plan ? { parallelism: runParallelism(run) } : {}),
+  };
+}
+
+/** How many tasks of a planned run go at once, and why, for the run's card and view. */
+export function runParallelism(run: Run): { count: number; reason?: string } | undefined {
+  if (!run.plan) return undefined;
+  const count = effectiveParallel(run.workflow?.parallel ?? AUTO_PARALLEL, run.plan.parallelism);
+  const reason = run.plan.parallelismReason?.trim().slice(0, 300);
+  return reason ? { count, reason } : { count };
+}
+
+/**
+ * Metadata key on a planner agent: what its latest run is doing right now, so its composer shows the team at work
+ * without opening the panel, and without a subscription of its own.
+ */
+export const LIVE_RUN_KEY = "orchestrator.liveRun";
+
+export const LiveRunSchema = z.object({
+  runId: z.string(),
+  workspaceId: z.string(),
+  plannerAgentId: z.string().optional(),
+  status: RunStatusSchema,
+  /** Tasks whose implementer is coding, fixing or resolving a conflict. */
+  working: z.number().int().nonnegative(),
+  reviewing: z.number().int().nonnegative(),
+  merging: z.number().int().nonnegative(),
+  /** Workers stopped on a permission request someone has to answer in Paseo. */
+  waiting: z.number().int().nonnegative(),
+  done: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative(),
+});
+export type LiveRun = z.infer<typeof LiveRunSchema>;
+
+export function liveRunOf(run: Run): LiveRun {
+  const count = (statuses: readonly TaskStatus[]) => run.tasks.filter((task) => statuses.includes(task.status)).length;
+  return {
+    runId: run.id,
+    workspaceId: run.workspaceId,
+    ...(run.plannerAgentId ? { plannerAgentId: run.plannerAgentId } : {}),
+    status: run.status,
+    working: count(["implementing", "verifying", "fixing", "resolving"]),
+    reviewing: count(["reviewing"]),
+    merging: count(["merging"]),
+    waiting: run.tasks.filter((task) => task.waitingPermission).length,
+    done: count(["done"]),
+    total: run.tasks.length,
   };
 }
 
