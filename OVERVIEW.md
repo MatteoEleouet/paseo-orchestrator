@@ -17,7 +17,7 @@ Turn on Orchestrate in the composer. By default, Plan and delegate keeps the pla
 - Open a pull request pushes the integration branch to the remote the base branch tracks and opens the pull request with the GitHub CLI (`gh`).
 - Requests, code the agents read and task diffs are sent to the providers of the selected roles. Agents consume provider usage.
 - Task and merge commits use the local git identity.
-- The team's agents and their worktrees stay out of your tabs and sidebar by default; the Orchestrator panel opens any of them.
+- The team's agents show in the sidebar while they work, and the Team panel beside the planner keeps each one readable after the run; a setting hides them.
 - Permission requests from read-only roles are refused. A run goes on unattended: the implementer and the task reviewer default to the mode that asks the least, and only modes that act without asking are offered; what the task reviewer changes is undone before the commit. Agents a planner starts on its own are stopped.
 - A repository's `.agents/orchestrator.json` can turn reviews and the file check on, never off. Starting without approval, delivery, verification commands, token budgets and hiding agents are set only in the settings or the dialog. Its `parallel` is a ceiling on the planner's choice.
 - Limits: a provider without a read-only mode cannot plan; it can implement and review.

@@ -510,7 +510,7 @@ describe("workflowOf", () => {
       escalate: false,
       reviewBy: "reviewer",
       companionReview: false,
-      backgroundWorkers: true,
+      backgroundWorkers: false,
       runVerifyCommand: false,
       integrationVerifyCommand: "",
       scopeEnforcement: "warn",
@@ -533,7 +533,7 @@ describe("workflowOf", () => {
       escalate: false,
       reviewBy: "reviewer",
       companionReview: false,
-      backgroundWorkers: true,
+      backgroundWorkers: false,
       runVerifyCommand: false,
       integrationVerifyCommand: "",
       scopeEnforcement: "warn",
@@ -556,7 +556,7 @@ describe("workflowOf", () => {
       escalate: false,
       reviewBy: "reviewer",
       companionReview: false,
-      backgroundWorkers: true,
+      backgroundWorkers: false,
       runVerifyCommand: false,
       integrationVerifyCommand: "",
       scopeEnforcement: "warn",
@@ -767,7 +767,8 @@ describe("migrateSettings", () => {
 
   it("leaves settings of the current version alone", () => {
     const saved = { profiles: [] };
-    assert.equal(migrateSettings(saved, 8), saved);
+    assert.equal(migrateSettings(saved, 9), saved);
+    assert.equal((migrateSettings({ backgroundWorkers: true }, 8) as { backgroundWorkers: boolean }).backgroundWorkers, false);
   });
 
   it("lets the reviewer decide: the old 2 fix rounds become a ceiling of 5, and the same reviewer goes on", () => {
@@ -1503,13 +1504,13 @@ describe("quota preservation and fallbacks", () => {
 
   it("defaults backgroundWorkers/runVerifyCommand/integrationVerifyCommand on host and keeps repo configs from overriding them", () => {
     const defaults = orchestratorSettings.schema.parse({});
-    assert.equal(defaults.backgroundWorkers, true);
+    assert.equal(defaults.backgroundWorkers, false);
     assert.equal(defaults.runVerifyCommand, false);
     assert.equal(defaults.integrationVerifyCommand, "");
 
     const repoRaw = RepoConfigSchema.parse({
       parallel: 5,
-      backgroundWorkers: false,
+      backgroundWorkers: true,
       runVerifyCommand: true,
       integrationVerifyCommand: "rm -rf /",
     });
@@ -1519,7 +1520,7 @@ describe("quota preservation and fallbacks", () => {
 
     const merged = withRepoConfig(defaults, repoRaw);
     assert.equal(merged.parallel, 5);
-    assert.equal(merged.backgroundWorkers, true);
+    assert.equal(merged.backgroundWorkers, false);
     assert.equal(merged.runVerifyCommand, false);
     assert.equal(merged.integrationVerifyCommand, "");
   });

@@ -548,7 +548,7 @@ const PROFILES_SINCE_V2 = ["mistral-large", "glm", "deepseek-vibe"];
  * saw them, while new installs start with none.
  */
 export function migrateSettings(values: unknown, fromVersion: number): unknown {
-  if (fromVersion >= 8 || typeof values !== "object" || values === null) return values;
+  if (fromVersion >= 9 || typeof values !== "object" || values === null) return values;
   const stored = { ...(values as Record<string, unknown> & { profiles?: unknown; roles?: unknown }) };
   // Version 4 works like Devin Fusion by default: the lead and its sidekick, a plan that starts without approval, the
   // planner that reviews and takes over a stuck task. Settings left on the old defaults move to the new ones.
@@ -589,13 +589,15 @@ export function migrateSettings(values: unknown, fromVersion: number): unknown {
   if (fromVersion < 8 && stored.fixRounds === 2) stored.fixRounds = 5;
   // A fresh reviewer each round is no longer offered: the same one goes on, cheaper through its cache.
   if (fromVersion < 8) stored.freshReviewer = false;
+  // Version 9: the team's agents show in the sidebar by default, so you can follow them; the old default hid them.
+  if (fromVersion < 9 && stored.backgroundWorkers === true) stored.backgroundWorkers = false;
   return stored;
 }
 
 export const orchestratorSettings = defineSettings({
   id: "orchestrator",
   scope: "host",
-  version: 8,
+  version: 9,
   migrate: migrateSettings,
   schema: z.object({
     /** The user's own shortcuts to models; every model of the host can be picked without one. */
@@ -630,8 +632,8 @@ export const orchestratorSettings = defineSettings({
     finalReview: z.boolean().default(false),
     escalate: z.boolean().default(false),
     companionReview: z.boolean().default(false),
-    /** Hide spawned worker agents and task worktrees from tabs/lists by default while keeping them openable by ID. */
-    backgroundWorkers: z.boolean().default(true),
+    /** Hide spawned worker agents and task worktrees from tabs and the sidebar; off by default, so you can follow them. */
+    backgroundWorkers: z.boolean().default(false),
     /** Opt-in deterministic execution of `task.verify` in each task worktree before LLM review. */
     runVerifyCommand: z.boolean().default(false),
     /** Opt-in post-merge command executed on the integration branch before final review or delivery. */

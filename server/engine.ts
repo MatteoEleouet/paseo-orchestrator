@@ -3264,7 +3264,7 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
         ? { kind: "worktree", cwd: run.repoDir, action: "checkout", refName: wanted, worktreeSlug }
         : { kind: "worktree", cwd: run.repoDir, action: "branch-off", refName: start, branchName: wanted, worktreeSlug },
       title: textOf(run).integrationTitle(shorten(run.request, 40)),
-      background: run.workflow?.backgroundWorkers ?? true,
+      background: run.workflow?.backgroundWorkers ?? false,
     });
     const directory = await directoryOf(integration);
     // A worktree made again for a retried run keeps where the branch started, not where it is now.
@@ -4038,7 +4038,7 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
     const agent = await workspace.agents.create({
       config: agentConfig(profile, role),
       parent: run.plannerAgentId ?? undefined,
-      background: run.workflow?.backgroundWorkers ?? true,
+      background: run.workflow?.backgroundWorkers ?? false,
       labels: labels(run, role),
       metadata: { [WORKER_KEY]: run.id },
       ...options,

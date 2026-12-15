@@ -108,7 +108,7 @@ const StoredWorkflowSchema = WorkflowSchema.extend({
   planReview: z.boolean().default(false),
   finalReview: z.boolean().default(false),
   companionReview: z.boolean().default(false),
-  backgroundWorkers: z.boolean().default(true),
+  backgroundWorkers: z.boolean().default(false),
   runVerifyCommand: z.boolean().default(false),
   integrationVerifyCommand: z.string().max(1_000).default(""),
   scopeEnforcement: ScopeEnforcementSchema.default("off"),

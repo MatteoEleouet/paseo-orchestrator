@@ -2,6 +2,7 @@
 
 ## 0.5.1
 
+- **You see the team.** The team's agents now show in the sidebar while they work (settings version 9 turns the old hiding default off), and once a run is over the planner's composer keeps a "Team · 1/1 done" pill that opens the Team panel, to read what each agent did.
 - **The planner works on its own until the request is done.** It asks the user only when the request itself is ambiguous, before its first plan. After a run it checks the result itself when in doubt, retries failed tasks or proposes the follow-up plan at once, and reports what it did, instead of asking for approval.
 - **The planner reports evidence, not doubts.** The report of a finished run gives, for each task done, its implementer's summary (what changed and how it was verified), so the planner can tell the outcome instead of asking you to check it.
 - **An implementer stuck asks instead of digging.** Its instructions tell it to call `ask_planner` when something outside its task blocks it (a failure already there, a broken environment) or after about ten minutes without progress, rather than spend its time limit investigating alone.

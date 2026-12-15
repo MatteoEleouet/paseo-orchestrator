@@ -17,7 +17,7 @@ Active Orchestrer dans le composeur. Par défaut, Planifier et déléguer garde 
 - Ouvrir une pull request pousse la branche d'intégration vers le dépôt distant que suit la branche de départ et ouvre la pull request avec le CLI GitHub (`gh`).
 - Les demandes, le code lu par les agents et les diffs partent chez les fournisseurs des rôles choisis. Les agents consomment leur quota.
 - Les commits de tâche et de fusion utilisent l'identité git locale.
-- Par défaut, les agents de l'équipe et leurs worktrees restent hors de tes onglets et de ta barre latérale ; le panneau Orchestrateur ouvre chacun d'eux.
+- Les agents de l'équipe apparaissent dans la barre latérale pendant qu'ils travaillent, et le panneau Équipe, à côté du planificateur, permet de relire chacun après le run ; un réglage les cache.
 - Les demandes de permission des rôles en lecture seule sont refusées. Une exécution tourne sans toi : l'implémenteur et le relecteur des tâches prennent par défaut le mode qui demande le moins, et seuls des modes qui agissent sans demander sont proposés ; ce que le relecteur des tâches modifie est annulé avant le commit. Les agents qu'un planificateur lancerait de lui-même sont arrêtés.
 - Le `.agents/orchestrator.json` d'un dépôt peut activer les relectures et le contrôle des fichiers, jamais les désactiver. Lancer sans validation, la livraison, les commandes de vérification, les budgets de tokens et le masquage des agents se règlent uniquement dans les réglages ou le dialogue.
 - Limite : un fournisseur sans mode lecture seule ne peut pas planifier ; il peut implémenter et relire.

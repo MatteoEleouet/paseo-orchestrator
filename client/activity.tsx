@@ -45,7 +45,23 @@ export function RunActivity({ theme }: PluginComposerItemProps) {
   const { t } = useText();
   const raw = composer.context === "agent" ? composer.agent.metadata[LIVE_RUN_KEY] : undefined;
   const live = useMemo(() => LiveRunSchema.safeParse(raw).data, [raw]);
-  if (!live || !showsActivity(live.status)) return <HelpersActivity theme={theme} />;
+  if (!live) return <HelpersActivity theme={theme} />;
+  const plannerAgentId = live.plannerAgentId;
+  if (!showsActivity(live.status)) {
+    // Once the run is over its team stays one press away, to read what each agent did.
+    if (!plannerAgentId || live.total === 0) return <HelpersActivity theme={theme} />;
+    const label = t("activity.finished", { done: live.done, total: live.total });
+    return (
+      <ActivityPill
+        theme={theme}
+        color={theme.colors.foregroundMuted}
+        border={theme.colors.border}
+        label={label}
+        accessibilityLabel={`${t("activity.open")}: ${label}`}
+        onPress={() => openTeamPanel(live.workspaceId, plannerAgentId)}
+      />
+    );
+  }
   const line = activityLine(t, live);
   return (
     <ActivityPill
@@ -53,7 +69,7 @@ export function RunActivity({ theme }: PluginComposerItemProps) {
       color={statusColor(theme, live.status, live.waiting > 0)}
       label={line}
       accessibilityLabel={`${t("activity.open")}: ${line}`}
-      onPress={() => (live.plannerAgentId ? openTeamPanel(live.workspaceId, live.plannerAgentId) : openRunsPanel(live.workspaceId))}
+      onPress={() => (plannerAgentId ? openTeamPanel(live.workspaceId, plannerAgentId) : openRunsPanel(live.workspaceId))}
     />
   );
 }

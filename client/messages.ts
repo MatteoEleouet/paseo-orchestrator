@@ -269,6 +269,7 @@ export const en = {
     open: "Follow the team",
     badge: "{{count}} at work",
     helpers: "Team · {{count}}",
+    finished: "Team · {{done}}/{{total}} done",
   },
   teamPanel: {
     title: "Team",
@@ -764,6 +765,7 @@ export const fr: Strings<typeof en> = {
     open: "Suivre l'équipe",
     badge: "{{count}} au travail",
     helpers: "Équipe · {{count}}",
+    finished: "Équipe · {{done}}/{{total}} faites",
   },
   teamPanel: {
     title: "Équipe",
