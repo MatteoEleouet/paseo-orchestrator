@@ -509,11 +509,6 @@ function ComposerWorkflowEditor({
       setSwitchingPattern(false);
     }
   };
-  const scopeChipLabel = (mode: ScopeEnforcement) =>
-    t(mode === "off" ? "workflow.scopeOff" : mode === "warn" ? "workflow.scopeWarn" : "workflow.scopeBlock");
-  const tokenPresets = (presets: readonly number[], current: number) =>
-    [...new Set([...presets, current])].sort((a, b) => a - b);
-  const tokenChipLabel = (count: number) => (count === 0 ? t("settings.unlimited") : localCount(count, locale));
   const presetName = (preset: WorkflowPreset) => builtInWorkflowText(t, preset.id)?.name ?? preset.label;
   const pick = (preset: WorkflowPreset) => {
     const target = patternOfPreset(preset);
@@ -577,25 +572,9 @@ function ComposerWorkflowEditor({
   const overridden = (...keys: (keyof Workflow)[]) => keys.some((key) => team.workflow[key] !== undefined);
   const ownFallbacks = (role: Role) => team.workflow.fallbacks?.[role] !== undefined;
   const ownInstructions = (role: keyof RoleInstructions) => Boolean(team.workflow.instructions?.[role]);
-  const switchOption = (key: "autoStart" | "planReview" | "escalate" | "runVerifyCommand" | "freshReviewer" | "finalReview", label: string, hint: string) => (
+  const switchOption = (key: "autoStart", label: string, hint: string) => (
     <OptionRow {...option(key)} label={label} hint={hint}>
       <OptionSwitch theme={theme} label={label} value={workflow[key]} onChange={(value) => set(key, value)} />
-    </OptionRow>
-  );
-  const tokenOption = (key: "maxTaskTokens", choices: readonly number[], hint: string) => (
-    <OptionRow {...option(key)} label={t(`workflow.${key}`)} hint={hint} stacked>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-        {tokenPresets(choices, workflow[key]).map((limit) => (
-          <ChoiceChip
-            key={limit}
-            theme={theme}
-            label={tokenChipLabel(limit)}
-            accessibilityLabel={`${t(`workflow.${key}`)}: ${tokenChipLabel(limit)}`}
-            selected={workflow[key] === limit}
-            onPress={() => set(key, limit)}
-          />
-        ))}
-      </View>
     </OptionRow>
   );
   const steps: WorkflowStep[] = [
@@ -610,7 +589,6 @@ function ComposerWorkflowEditor({
         <>
           {forkPanel}
           {switchOption("autoStart", t("workflow.autoStart"), t("workflow.autoStartHint"))}
-          {switchOption("planReview", t("workflow.planReview"), t("workflow.planReviewHint"))}
         </>
       ),
       // A started planner's instructions were set when it was created: the field only serves a new one.
@@ -632,31 +610,11 @@ function ComposerWorkflowEditor({
       ),
       advanced: (
         <>
-          {switchOption("escalate", t("workflow.escalate"), t("workflow.escalateHint"))}
-          {switchOption("runVerifyCommand", t("workflow.runVerifyCommand"), t("workflow.runVerifyCommandHint"))}
-          <OptionRow {...option("scopeEnforcement")} label={t("workflow.scopeEnforcement")} hint={t("workflow.scopeEnforcementHint")} stacked>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-              {SCOPE_ENFORCEMENTS.map((mode) => (
-                <ChoiceChip
-                  key={mode}
-                  theme={theme}
-                  label={scopeChipLabel(mode)}
-                  accessibilityLabel={`${t("workflow.scopeEnforcement")}: ${scopeChipLabel(mode)}`}
-                  selected={workflow.scopeEnforcement === mode}
-                  onPress={() => set("scopeEnforcement", mode)}
-                />
-              ))}
-            </View>
-          </OptionRow>
-          {tokenOption("maxTaskTokens", [0, 100_000, 250_000, 500_000, 1_000_000], t("workflow.maxTaskTokensHint"))}
           {fallbacksField("implementer")}
           {instructionsField("implementer")}
         </>
       ),
-      advancedChanged:
-        overridden("escalate", "runVerifyCommand", "scopeEnforcement", "maxTaskTokens") ||
-        ownFallbacks("implementer") ||
-        ownInstructions("implementer"),
+      advancedChanged: ownFallbacks("implementer") || ownInstructions("implementer"),
     },
     {
       key: "reviewer",

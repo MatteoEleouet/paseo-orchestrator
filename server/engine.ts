@@ -2772,7 +2772,12 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
 
   private async execute(run: Run, paseo: PaseoApi, asked: Limits, adopted?: Map<string, AdoptedTask>): Promise<void> {
     // The whole change is reviewed when the settings always want it, or when the plan asks for it and reviews are on.
-    let limits = { ...asked, finalReview: asked.finalReview || (asked.review && run.plan?.finalReview === true) };
+    // The plan's review likewise, when the planner found its plan risky.
+    let limits = {
+      ...asked,
+      finalReview: asked.finalReview || (asked.review && run.plan?.finalReview === true),
+      planReview: asked.planReview || (asked.review && run.plan?.reviewPlan === true),
+    };
     // The plan's and the whole change's reviews need a read-only model: without one, said at the start, not the end.
     if ((limits.planReview || limits.finalReview) && run.planReview === null && run.finalReview === null) {
       const critic = await criticProfile(paseo, run).catch((error: unknown) => messageIn(run.locale, error));

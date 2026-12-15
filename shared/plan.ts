@@ -29,6 +29,8 @@ export const PlanSchema = z.object({
   parallelismReason: z.string().max(300).optional(),
   /** The whole change is reviewed once every task merged: the planner asks for it when its tasks interact. */
   finalReview: z.boolean().optional(),
+  /** A reviewer reads the plan before any code: the planner asks for it when its plan is risky. */
+  reviewPlan: z.boolean().optional(),
 });
 export type Plan = z.infer<typeof PlanSchema>;
 

@@ -49,7 +49,8 @@ const PLAN_SHAPE = `{
   "outOfScope": ["what must not be touched"],
   "parallelism": 2,
   "parallelismReason": "why that many, in one short sentence for the user",
-  "finalReview": false
+  "finalReview": false,
+  "reviewPlan": false
 }`;
 
 /** Plan modes push some providers to write a plan file and ask to leave plan mode; the orchestrator only needs the answer. */
@@ -93,7 +94,8 @@ export const PARALLELISM_RULES = `Choose the plan's \`parallelism\`: how many ta
 - Raise it when tasks are small, truly disjoint and cheap to verify (separate pages, packages, endpoints or test files).
 - As a guide: 1 for sequential work or one area of the code, 2 to 4 for most plans, more only for many small isolated tasks.
 Say why in \`parallelismReason\`, one short sentence the user reads on the run card.
-Set \`finalReview\` to true when the tasks interact (one feeds another, several touch the same module, an API and its callers): a reviewer then checks the whole change once every task merged. Leave it false for a single task or truly independent ones.`;
+Set \`finalReview\` to true when the tasks interact (one feeds another, several touch the same module, an API and its callers): a reviewer then checks the whole change once every task merged. Leave it false for a single task or truly independent ones.
+Set \`reviewPlan\` to true when the plan is risky (a migration, security, deleting or moving code, a public API, many tasks): a reviewer then reads the plan before any code. Leave it false for small or obvious work.`;
 
 const PLANNING_RULES = `Read the code you need. Do not modify any file. Follow the repository's rules (AGENTS.md, CLAUDE.md, GEMINI.md when they exist).
 Split the work into small tasks. Two tasks that do not depend on each other must never modify the same files, since they run at the same time. For each task, give the exact files, self-contained instructions, a verification command and its own acceptance criteria. Each task's reviewer judges only that task: a criterion of the plan that no task lists is checked by nobody, so put every one in the task that delivers it. Paths are relative to the repository root.

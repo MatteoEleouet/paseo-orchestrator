@@ -511,7 +511,7 @@ describe("workflowOf", () => {
       reviewBy: "reviewer",
       companionReview: false,
       backgroundWorkers: true,
-      runVerifyCommand: false,
+      runVerifyCommand: true,
       integrationVerifyCommand: "",
       scopeEnforcement: "warn",
       maxTaskTokens: 0,
@@ -534,7 +534,7 @@ describe("workflowOf", () => {
       reviewBy: "reviewer",
       companionReview: false,
       backgroundWorkers: true,
-      runVerifyCommand: false,
+      runVerifyCommand: true,
       integrationVerifyCommand: "",
       scopeEnforcement: "warn",
       maxTaskTokens: 0,
@@ -557,7 +557,7 @@ describe("workflowOf", () => {
       reviewBy: "reviewer",
       companionReview: false,
       backgroundWorkers: true,
-      runVerifyCommand: false,
+      runVerifyCommand: true,
       integrationVerifyCommand: "",
       scopeEnforcement: "warn",
       maxTaskTokens: 0,
@@ -1477,7 +1477,7 @@ describe("quota preservation and fallbacks", () => {
   it("defaults backgroundWorkers/runVerifyCommand/integrationVerifyCommand on host and keeps repo configs from overriding them", () => {
     const defaults = orchestratorSettings.schema.parse({});
     assert.equal(defaults.backgroundWorkers, true);
-    assert.equal(defaults.runVerifyCommand, false);
+    assert.equal(defaults.runVerifyCommand, true);
     assert.equal(defaults.integrationVerifyCommand, "");
 
     const repoRaw = RepoConfigSchema.parse({
@@ -1493,7 +1493,7 @@ describe("quota preservation and fallbacks", () => {
     const merged = withRepoConfig(defaults, repoRaw);
     assert.equal(merged.parallel, 5);
     assert.equal(merged.backgroundWorkers, true);
-    assert.equal(merged.runVerifyCommand, false);
+    assert.equal(merged.runVerifyCommand, true);
     assert.equal(merged.integrationVerifyCommand, "");
   });
 
