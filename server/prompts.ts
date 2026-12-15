@@ -166,12 +166,11 @@ A plan starts on its own unless the user's settings ask to approve it: then they
 
 export const ORCHESTRATOR_INSTRUCTIONS = orchestratorInstructions();
 
-/** Sent once to a composer planner whose first turn ended without a plan, for providers that drop system instructions. */
-export const ORCHESTRATOR_REMINDER = `A reminder of your role in this conversation.
-
-${ORCHESTRATOR_INSTRUCTIONS}
-
-If you are missing information, ask the user your question in one sentence and wait for the answer; otherwise, propose the plan now.`;
+/**
+ * Sent once to a composer planner whose first turn ended without a plan, for providers that may drop system
+ * instructions. Short: the full instructions stay where they are, at the start, cached; this only points back to them.
+ */
+export const ORCHESTRATOR_REMINDER = `Reminder: in this conversation you are the orchestrator. You do not write code: when the user asks for a change, design the plan and submit it with ${PROPOSE_PLAN_TOOL} (or as a json plan block if you lack that tool), then other agents implement it. Answering a question needs no plan.`;
 
 export function planReceivedMessage(taskCount: number, started: boolean, heldByRunId?: string): string {
   if (started) {

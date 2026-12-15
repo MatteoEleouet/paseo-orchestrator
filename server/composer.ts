@@ -104,6 +104,8 @@ async function agentMarked(paseo: PaseoApi, nonce: string) {
 
 /** Set once the orchestrator reminded a planner of its role, so it never repeats it. */
 const REMINDED_KEY = "orchestrator.reminded";
+/** Providers whose harness keeps the system instructions the plugin appends: they never need the reminder. */
+const KEEPS_SYSTEM_PROMPT = new Set(["claude", "codex"]);
 
 /** A reply that writes a plan in json, as opposed to showing some other json from the code. */
 const PLAN_JSON = /"tasks"\s*:/;
@@ -534,6 +536,8 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
     // A turn that ends on a question waits for the user, as the instructions ask; a turn that used tools
     // was working on something, and a reminder would only interrupt it.
     if (output.text.trim().endsWith("?") || output.tools.length > 0) return;
+    // Claude and Codex keep the instructions given at the start: a reminder would only repeat them in the context.
+    if (KEEPS_SYSTEM_PROMPT.has(agent.provider.split("/")[0] ?? "")) return;
     if (agent.metadata[REMINDED_KEY] === true || (await engine.hasPlanFrom(paseo, agent.id, agent.workspaceId))) return;
     if (!(await idle())) return;
     await handle.setMetadata({ [REMINDED_KEY]: true });
