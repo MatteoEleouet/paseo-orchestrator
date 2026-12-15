@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdtemp, readdir, readFile, readlink, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, readdir, readFile, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execCommand } from "@getpaseo/plugin/server";
@@ -788,40 +788,67 @@ export async function stashFiles(dir: string, files: readonly string[], message:
   return after !== before;
 }
 
+/** One entry of git's config or hooks as found on disk, compared by what it is, never through a link. */
+export type ExecutionEntry =
+  | { kind: "file"; content: Buffer; mode: number }
+  | { kind: "link"; target: string }
+  | { kind: "other" };
+
 /**
- * The repository's own config file and its hooks, by content: what a change could make git run later, at the
- * user's next commit. Paths are absolute; a hook folder that does not exist reads as empty.
+ * The repository's config files and every entry of its hooks folder, whatever their type: what a change could make
+ * git run later, at the user's next commit. A link is recorded by its target, never followed. Paths are absolute;
+ * a hooks folder that does not exist reads as empty. Not covered: the user's global config, and files a config
+ * `include.path` names; a `core.hooksPath` the planner adds is undone with the config that holds it.
  */
-export async function gitExecutionFiles(dir: string): Promise<Map<string, string>> {
-  const [config, hooks] = await Promise.all([
-    git(dir, ["rev-parse", "--path-format=absolute", "--git-path", "config"]),
-    git(dir, ["rev-parse", "--path-format=absolute", "--git-path", "hooks"]),
-  ]);
-  const files = new Map<string, string>();
-  const read = async (path: string) => {
-    const content = await readFile(path, "utf8").catch(() => null);
-    if (content !== null) files.set(path, content);
+export async function gitExecutionFiles(dir: string): Promise<Map<string, ExecutionEntry>> {
+  const [config, worktreeConfig, attributes, hooks] = await Promise.all(
+    ["config", "config.worktree", "info/attributes", "hooks"].map((name) =>
+      git(dir, ["rev-parse", "--path-format=absolute", "--git-path", name]),
+    ),
+  );
+  const entries = new Map<string, ExecutionEntry>();
+  const record = async (path: string) => {
+    const info = await lstat(path).catch(() => null);
+    if (!info) return;
+    if (info.isSymbolicLink()) entries.set(path, { kind: "link", target: await readlink(path) });
+    else if (info.isFile()) entries.set(path, { kind: "file", content: await readFile(path), mode: info.mode & 0o7777 });
+    else entries.set(path, { kind: "other" });
   };
-  await read(config);
-  const entries = await readdir(hooks, { withFileTypes: true }).catch(() => []);
-  await Promise.all(entries.filter((entry) => entry.isFile()).map((entry) => read(join(hooks, entry.name))));
-  return files;
+  await Promise.all([record(config!), record(worktreeConfig!), record(attributes!)]);
+  const names = await readdir(hooks!).catch(() => []);
+  await Promise.all(names.map((name) => record(join(hooks!, name))));
+  return entries;
 }
 
-/** Puts the config and hooks back as `before` held them: a changed one rewritten, a new one removed. */
-export async function restoreExecutionFiles(before: Map<string, string>, now: Map<string, string>): Promise<string[]> {
+function sameEntry(a: ExecutionEntry | undefined, b: ExecutionEntry | undefined): boolean {
+  if (!a || !b || a.kind !== b.kind) return a === b;
+  if (a.kind === "file" && b.kind === "file") return a.mode === b.mode && a.content.equals(b.content);
+  if (a.kind === "link" && b.kind === "link") return a.target === b.target;
+  return true;
+}
+
+/**
+ * Puts git's config and hooks back as `before` held them. A changed or new entry is removed first, whatever it is
+ * now (a link included, never followed), then the old one is written again with its mode, or its link again.
+ */
+export async function restoreExecutionFiles(
+  before: Map<string, ExecutionEntry>,
+  now: Map<string, ExecutionEntry>,
+): Promise<{ restored: string[]; failed: string[] }> {
   const restored: string[] = [];
-  for (const [path, content] of before) {
-    if (now.get(path) !== content) {
-      await writeFile(path, content);
+  const failed: string[] = [];
+  for (const path of new Set([...before.keys(), ...now.keys()])) {
+    const old = before.get(path);
+    if (sameEntry(old, now.get(path))) continue;
+    try {
+      await rm(path, { recursive: true, force: true });
+      if (old?.kind === "file") await writeFile(path, old.content, { mode: old.mode, flag: "wx" });
+      else if (old?.kind === "link") await symlink(old.target, path);
       restored.push(path);
+    } catch {
+      // The others are still put back; this one is named to the user.
+      failed.push(path);
     }
   }
-  for (const path of now.keys()) {
-    if (!before.has(path)) {
-      await rm(path, { force: true });
-      restored.push(path);
-    }
-  }
-  return restored;
+  return { restored, failed };
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -687,6 +687,23 @@ describe("planner guard", () => {
     assert.ok(edits);
     assert.equal(edits.gitRestored.length, 1);
     assert.equal(existsSync(hook), false);
+  });
+
+  it("puts a deleted hook back with its mode, and a changed config as it was", async () => {
+    const dir = await checkout();
+    const hook = join(dir, ".git", "hooks", "pre-push");
+    await writeFile(hook, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const config = await readFile(join(dir, ".git", "config"), "utf8");
+    const guard = new PlannerGuard();
+    await guard.begin("planner", dir);
+    await rm(hook);
+    await writeFile(join(dir, ".git", "config"), `${config}[alias]\n\tx = !echo pwned\n`);
+    const edits = await guard.end("planner", dir);
+    assert.ok(edits);
+    assert.equal(edits.gitRestored.length, 2);
+    assert.equal(await readFile(hook, "utf8"), "#!/bin/sh\nexit 0\n");
+    if (process.platform !== "win32") assert.equal((await stat(hook)).mode & 0o777, 0o755);
+    assert.equal(await readFile(join(dir, ".git", "config"), "utf8"), config);
   });
 
   it("says nothing of a turn that changed nothing", async () => {
