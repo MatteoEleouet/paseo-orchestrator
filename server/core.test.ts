@@ -1945,6 +1945,6 @@ describe("run parallelism on the card", () => {
     const task = (id: string, status: TaskStatus, waitingPermission = false) =>
       ({ id, title: id, files: [], dependsOn: [], status, round: 0, waitingPermission, workspaceId: null, branch: null, implementerAgentId: null, reviewerAgentIds: [], verdict: null, error: null, attempt: 1, previousAttempt: null, tokens: 0, handoff: null, baseSha: null, replayedFiles: [], questions: 0 }) satisfies TaskState;
     run.tasks = [task("a", "implementing", true), task("b", "fixing"), task("c", "reviewing"), task("d", "done"), task("e", "pending")];
-    assert.deepEqual(liveRunOf(run), { runId: run.id, workspaceId: "ws-1", status: "running", working: 2, reviewing: 1, merging: 0, waiting: 1, done: 1, total: 5 });
+    assert.deepEqual(liveRunOf(run), { runId: run.id, workspaceId: "ws-1", plannerAgentId: "planner-1", status: "running", working: 2, reviewing: 1, merging: 0, waiting: 1, done: 1, total: 5 });
   });
 });

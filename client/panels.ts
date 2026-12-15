@@ -11,3 +11,14 @@ export function setRunsPanelOpener(open: (workspaceId: string) => void): void {
 export function openRunsPanel(workspaceId: string): void {
   opener?.(workspaceId);
 }
+
+/** Opens the team at work beside a planner, lead or executor conversation. */
+let teamOpener: ((workspaceId: string, agentId: string) => void) | null = null;
+
+export function setTeamPanelOpener(open: (workspaceId: string, agentId: string) => void): void {
+  teamOpener = open;
+}
+
+export function openTeamPanel(workspaceId: string, agentId: string): void {
+  teamOpener?.(workspaceId, agentId);
+}

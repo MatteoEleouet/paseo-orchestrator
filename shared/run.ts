@@ -494,6 +494,7 @@ export const LIVE_RUN_KEY = "orchestrator.liveRun";
 export const LiveRunSchema = z.object({
   runId: z.string(),
   workspaceId: z.string(),
+  plannerAgentId: z.string().optional(),
   status: RunStatusSchema,
   /** Tasks whose implementer is coding, fixing or resolving a conflict. */
   working: z.number().int().nonnegative(),
@@ -511,6 +512,7 @@ export function liveRunOf(run: Run): LiveRun {
   return {
     runId: run.id,
     workspaceId: run.workspaceId,
+    ...(run.plannerAgentId ? { plannerAgentId: run.plannerAgentId } : {}),
     status: run.status,
     working: count(["implementing", "verifying", "fixing", "resolving"]),
     reviewing: count(["reviewing"]),

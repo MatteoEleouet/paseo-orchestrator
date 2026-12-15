@@ -15,7 +15,8 @@ import {
 } from "./client/composer-controls";
 import { RunsSidebarItem, RECENT_RUNS_SCREEN, RecentRunsScreen } from "./client/recent-runs";
 import { RunActivity, RunsWorkspaceBadge } from "./client/activity";
-import { setRunsPanelOpener } from "./client/panels";
+import { setRunsPanelOpener, setTeamPanelOpener } from "./client/panels";
+import { TeamPanel } from "./client/team-panel";
 import { RunCardView } from "./client/run-card";
 import { RunsPanel } from "./client/runs-panel";
 import { SettingsScreen } from "./client/settings-screen";
@@ -29,6 +30,9 @@ export default function contribute(client: PluginClientContext) {
   client.addSidebarHeaderItem({ id: "runs", title: name, Component: RunsSidebarItem });
   client.addWorkspacePanel({ id: "runs", title: name, icon: "Workflow", Component: RunsPanel });
   setRunsPanelOpener((workspaceId) => client.openPanel("runs", { workspaceId }));
+  // Beside a conversation: its team at work, each agent's reasoning, messages and tools, live.
+  client.addAgentPanel({ id: "team", title: text.message("teamPanel.title"), icon: "Users", Component: TeamPanel });
+  setTeamPanelOpener((workspaceId, agentId) => client.openPanel("team", { workspaceId, agentId }));
   // The team at work, seen without opening anything: on the workspace's row, and in its planner's composer.
   client.addWorkspaceRowBadgeItem({ id: "runs", title: name, icon: "Workflow", Component: RunsWorkspaceBadge });
   client.addSettingsScreen({ id: "settings", title: name, icon: "Workflow", Component: SettingsScreen });

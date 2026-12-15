@@ -5,7 +5,7 @@ import { Pressable, Text, View } from "react-native";
 import { isActive, LIVE_RUN_KEY, LiveRunSchema, liveRunOf, watchRecentRuns, type LiveRun, type Run } from "../shared/run";
 import { useText, type Translate } from "./i18n";
 import { StatusDot } from "./kit";
-import { openRunsPanel } from "./panels";
+import { openRunsPanel, openTeamPanel } from "./panels";
 
 /** What a run's team is doing, in a few words: who codes, who is reviewed, what waits on the user, and progress. */
 export function activityLine(t: Translate, live: LiveRun): string {
@@ -41,7 +41,7 @@ export function RunActivity({ theme }: PluginComposerItemProps) {
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`${t("activity.open")}: ${line}`}
-      onPress={() => openRunsPanel(live.workspaceId)}
+      onPress={() => (live.plannerAgentId ? openTeamPanel(live.workspaceId, live.plannerAgentId) : openRunsPanel(live.workspaceId))}
       style={({ pressed }) => ({
         flexDirection: "row",
         alignItems: "center",
