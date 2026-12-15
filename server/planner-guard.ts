@@ -31,6 +31,8 @@ export interface PlannerEdits {
   gitRestored: string[];
   /** Git config or hook files it changed that could not be put back: a warning for the user. */
   gitFailed: string[];
+  /** The config could not be put back, so git was not run: the turn's file edits were neither checked nor put aside. */
+  unchecked: boolean;
   stashMessage: string;
 }
 
@@ -72,7 +74,7 @@ export class PlannerGuard {
     // A config left as the planner wrote it may make git run its commands (a clean filter, an fsmonitor): git is not
     // run on it, and the user is warned instead.
     if (gitFailed.some((path) => before.executionPaths.files.includes(path))) {
-      return { files: [], stashed: false, headMoved: false, gitRestored, gitFailed, stashMessage: "" };
+      return { files: [], stashed: false, headMoved: false, gitRestored, gitFailed, unchecked: true, stashMessage: "" };
     }
     const [tree, head] = await Promise.all([workingTree(cwd), headOf(cwd)]);
     const headMoved = head !== before.head;
@@ -80,7 +82,7 @@ export class PlannerGuard {
     if (files.length === 0 && !headMoved && gitRestored.length === 0 && gitFailed.length === 0) return null;
     const stashMessage = `orchestrator: planner edits ${new Date().toISOString()}`;
     const stashed = files.length > 0 && !headMoved ? await stashFiles(cwd, files, stashMessage).catch(() => false) : false;
-    return { files, stashed, headMoved, gitRestored, gitFailed, stashMessage };
+    return { files, stashed, headMoved, gitRestored, gitFailed, unchecked: false, stashMessage };
   }
 
   forget(agentId: string): void {
@@ -101,7 +103,9 @@ export function plannerEditsNotice(edits: PlannerEdits): string {
   const git = edits.gitRestored.length > 0 ? `It also changed git's config or hooks; the orchestrator put them back as they were. ` : "";
   const warning =
     edits.gitFailed.length > 0
-      ? `WARNING for the user: the orchestrator could NOT put back ${edits.gitFailed.map((path) => `\`${path}\``).join(", ")}, which git may run at the next commit: tell the user to check these files before committing. `
+      ? `WARNING for the user: the orchestrator could NOT put back ${edits.gitFailed.map((path) => `\`${path}\``).join(", ")}, which git may run at the next commit: tell the user to check these files before committing. ${
+          edits.unchecked ? "Because the git config could not be trusted, the files you changed in this turn were neither checked nor put aside: tell the user to review the checkout. " : ""
+        }`
       : "";
   return `${warning}${what}${edits.files.length > 0 || edits.headMoved ? done : ""}${git}You are the planner: you never modify files or run commands that do, whatever your mode. Put any change in the plan with propose_plan, and do not redo these edits.`;
 }

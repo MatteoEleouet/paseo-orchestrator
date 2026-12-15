@@ -842,14 +842,15 @@ export async function gitExecutionFiles(paths: ExecutionPaths): Promise<Map<stri
 }
 
 const MAX_LINKED_HOOK_BYTES = 1_000_000;
+const UNVERIFIABLE = "unverifiable";
 
 /** What a link's target holds, as a digest, or what kind of thing it is when that is not a small regular file. */
 async function linkDigest(path: string): Promise<string> {
   const info = await stat(path).catch(() => null);
   if (!info) return "missing";
   if (!info.isFile()) return "not-a-file";
-  // Too large to read: its inode and change time, which no program can set back, unlike its modification time.
-  if (info.size > MAX_LINKED_HOOK_BYTES) return `large:${info.size}:${info.dev}:${info.ino}:${info.ctimeMs}`;
+  // Too large to read: it cannot be verified, so it never reads as unchanged and the user is told to check it.
+  if (info.size > MAX_LINKED_HOOK_BYTES) return UNVERIFIABLE;
   const content = await readFile(path).catch(() => null);
   return content ? `sha256:${createHash("sha256").update(content).digest("hex")}:${info.mode & 0o7777}` : "unreadable";
 }
@@ -857,7 +858,9 @@ async function linkDigest(path: string): Promise<string> {
 function sameEntry(a: ExecutionEntry | undefined, b: ExecutionEntry | undefined): boolean {
   if (!a || !b || a.kind !== b.kind) return a === b;
   if (a.kind === "file" && b.kind === "file") return a.mode === b.mode && a.content.equals(b.content);
-  if (a.kind === "link" && b.kind === "link") return a.target === b.target && a.resolved === b.resolved;
+  if (a.kind === "link" && b.kind === "link") {
+    return a.target === b.target && a.resolved === b.resolved && a.resolved !== UNVERIFIABLE;
+  }
   return true;
 }
 
