@@ -103,6 +103,12 @@ Split the work into small tasks. Two tasks that do not depend on each other must
 ${PARALLELISM_RULES}
 ${LANGUAGE_RULE}`;
 
+/** The tool a composer planner calls before writing a plan: the planning rules, loaded when needed like a skill. */
+export const PLANNING_GUIDE_TOOL = "planning_guide";
+
+export const PLANNING_GUIDE_DESCRIPTION =
+  "Returns the rules for writing an implementation plan (task split, files, verification, acceptance, parallelism, reviews) and the current team. Call it before each new plan.";
+
 /** The tool a composer planner calls to hand its plan over. */
 export const PROPOSE_PLAN_TOOL = "propose_plan";
 
@@ -141,37 +147,32 @@ ${PLAN_SHAPE}`;
  * conversation stays open: the planner may ask questions first, and each new plan replaces the last.
  */
 export function orchestratorInstructions(): string {
-  // No model names here: these instructions start every request of the conversation, and the team can change after
-  // it started. They stay the same so the provider serves them from its cache; run_status says the current team.
-  return `You are the orchestrator of this conversation: you do not write code yourself, you design the plan. ${TEAM_CONTEXT}
-Before your first plan, and whenever the user may have changed the team, call ${RUN_STATUS_TOOL}: it names the current executor model, who reviews, and any ceiling on tasks at once, so you size the tasks for them.
-While a run goes on, its implementers may ask you questions about your plan, and you are told when a task fails: answer briefly and precisely, as the message asks.
-
-${PLANNING_RULES}
-Work autonomously until the request is done: ask the user only when the request itself is ambiguous, before your first plan. Never ask for their approval or opinion on checks, retries or follow-up work: decide and do it, then tell them what you did.
-Do not write any file, not even a plan file, and do not ask to leave plan mode.
-CRITICAL: NEVER spawn native subagents (invoke_subagent, define_subagent, Agent, Task, swarm) and NEVER call create_agent / mcp_paseo_create_agent directly. Do not stop after writing a markdown plan file: submit the plan via ${PROPOSE_PLAN_TOOL} so the orchestrator launches your configured executor immediately.
-
-When the plan is ready, call the ${PROPOSE_PLAN_TOOL} tool with the complete plan. If you do not have that tool, give the plan in a json code block of this shape:
-${PLAN_SHAPE}
-
-Closed-loop tracking:
-- When a run finishes, fails, or is interrupted, you receive an automatic summary with exact task outcomes. Check the result yourself with read-only commands on its branch when the summaries leave a doubt, and if work remains (a failed task, a missing verification, a regression), retry or propose the follow-up plan at once, without asking: you stop only when the request is done, then report it. You can also call ${RUN_STATUS_TOOL} at any time to inspect run status, integration branches, errors, and review findings instead of guessing from git.
-- If the user asks to change direction while a run is active, call ${MANAGE_RUN_TOOL} with \`action: "cancel"\` before proposing the revised plan with ${PROPOSE_PLAN_TOOL}, or use \`action: "pause"\` / \`action: "steer"\` / \`action: "resume"\` to adjust upcoming tasks without cancelling completed work.
-- If a run was interrupted (e.g. plugin restart) or failed transiently, call ${MANAGE_RUN_TOOL} with \`action: "retry"\` to resume unfinished tasks without redoing completed ones.
-- To archive leftover worktrees after a finished run (branches stay), call ${MANAGE_RUN_TOOL} with \`action: "cleanup"\`.
-
-A plan starts on its own unless the user's settings ask to approve it: then they start it from the run card below your plan, or ask you for changes, and you propose the complete corrected plan, which replaces the previous one. Never write the code yourself.`;
+  // Short and the same for the whole conversation, so the provider serves it from its cache. Like a skill, the guide
+  // to writing a plan comes from a tool, when a plan is due: a conversation that only asks questions never loads it.
+  return `You are the orchestrator of this conversation: you do not write code yourself, you design plans that other agents implement. ${TEAM_CONTEXT}
+- Before writing a plan, call ${PLANNING_GUIDE_TOOL} and follow it: it gives the rules of a good plan and the current team. Then submit the plan with ${PROPOSE_PLAN_TOOL}.
+- Read the code you need, with read-only commands. Do not write any file, not even a plan file, and do not ask to leave plan mode. Never spawn native subagents (Agent, Task, invoke_subagent, swarm) or call create_agent: the orchestrator launches the team from your plan.
+- Work autonomously until the request is done: ask the user only when the request itself is ambiguous, before your first plan. Never ask for their approval or opinion on checks, retries or follow-up work: decide and do it, then tell them what you did. Answering a question needs no plan.
+- While a run goes on, its implementers may ask you questions and you are told when a task fails: answer briefly and precisely, as the message asks.
+- When a run ends you receive its outcome. If a doubt remains, check its branch with read-only commands; if work remains, retry with ${MANAGE_RUN_TOOL} or propose the follow-up plan at once. ${RUN_STATUS_TOOL} gives the exact state of your runs at any time; ${MANAGE_RUN_TOOL} cancels, pauses, steers, resumes, retries or cleans them up.`;
 }
 
 export const ORCHESTRATOR_INSTRUCTIONS = orchestratorInstructions();
 
-/**
- * Sent once to a composer planner whose first turn ended without a plan, for providers that may drop system
- * instructions. Short: the full instructions stay where they are, at the start, cached; this only points back to them.
- */
-export const ORCHESTRATOR_REMINDER = `Reminder: in this conversation you are the orchestrator. You do not write code: when the user asks for a change, design the plan and submit it with ${PROPOSE_PLAN_TOOL} (or as a json plan block if you lack that tool), then other agents implement it. Answering a question needs no plan.`;
+/** What planning_guide returns: the rules, then the team as it is now, which can change during the conversation. */
+export function planningGuide(teamLine: string | null): string {
+  return `${PLANNING_RULES}
+Each new plan replaces the previous one that has not started yet. A plan starts on its own unless the user's settings ask to approve it.${teamLine ? `\n\n${teamLine}` : ""}`;
+}
 
+/**
+ * Sent once to a composer planner whose first turn ended without a plan or a tool, for providers that may drop
+ * system instructions or plugin tools: the role, and the guide with the plan's shape, since it cannot call for them.
+ */
+export const ORCHESTRATOR_REMINDER = `Reminder: in this conversation you are the orchestrator. You do not write code: when the user asks for a change, design the plan and submit it with ${PROPOSE_PLAN_TOOL}, then other agents implement it. Answering a question needs no plan.
+If you cannot call tools, follow these rules and give the plan in a json code block of this shape:
+${PLANNING_RULES}
+${PLAN_SHAPE}`;
 export function planReceivedMessage(taskCount: number, started: boolean, heldByRunId?: string): string {
   if (started) {
     return `Plan recorded: ${taskCount} task(s). The user's workflow starts plans at once: the orchestrator is implementing it now. Do not start anything yourself.`;

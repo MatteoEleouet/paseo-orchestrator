@@ -195,7 +195,7 @@ const WRITING_TOOL =
 const PLANNER_ASKS = new Set(["read", "search", "fetch", "shell", "plan"]);
 
 /** The orchestrator's own tools a planner calls; a provider that asks about every tool must not see them refused. */
-const PLANNER_TOOLS = new Set(["propose_plan", "run_status", "manage_run"]);
+const PLANNER_TOOLS = new Set(["planning_guide", "propose_plan", "run_status", "manage_run"]);
 
 /**
  * Whether a planner's permission request is refused before anyone is asked. `fullName` is the tool's name as the

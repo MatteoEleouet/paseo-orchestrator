@@ -60,6 +60,8 @@ import {
   MAX_HANDOFF_FILES,
   MAX_TOTAL_HANDOFF_CHARS,
   orchestratorInstructions,
+  ORCHESTRATOR_REMINDER,
+  planningGuide,
   planReceivedMessage,
   plannerReviewPrompt,
   planReviewPrompt,
@@ -1220,14 +1222,19 @@ describe("quota preservation and fallbacks", () => {
     const orch = orchestratorInstructions();
     // The planner's instructions name no model, so they stay the same, cached, when the team changes.
     assert.ok(!orch.includes("DeepSeek"));
-    assert.ok(orch.includes("call run_status"));
-    assert.ok(orch.includes("Choose the plan's `parallelism`"));
+    // Short, like a skill-based agent: the planning rules come from planning_guide, with the team as it is now.
+    assert.ok(orch.includes("call planning_guide"));
+    assert.ok(!orch.includes("Choose the plan's `parallelism`"));
+    const guide = planningGuide("Executor: GLM.");
+    assert.ok(guide.includes("Choose the plan's `parallelism`"));
+    assert.ok(guide.endsWith("Executor: GLM."));
+    assert.ok(ORCHESTRATOR_REMINDER.includes("\"parallelismReason\""));
     const team = teamStatusLine({ implementer: "DeepSeek (Vibe)", reviewer: "GLM", reviewBy: "reviewer", parallel: 3 });
     assert.ok(team.includes("Executor: DeepSeek (Vibe)."));
     assert.ok(team.includes("Reviewer: GLM."));
     assert.ok(team.includes("caps tasks at once at 3"));
     assert.ok(teamStatusLine({ implementer: null, reviewer: null, reviewBy: "planner", parallel: 0 }).includes("your plan's `parallelism`"));
-    assert.ok(orch.includes("NEVER spawn native subagents"));
+    assert.ok(orch.includes("Never spawn native subagents"));
     assert.ok(orch.includes("propose_plan"));
   });
 

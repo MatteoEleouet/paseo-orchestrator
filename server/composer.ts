@@ -41,6 +41,9 @@ import {
   planReceivedMessage,
   PROPOSE_PLAN_DESCRIPTION,
   PROPOSE_PLAN_TOOL,
+  PLANNING_GUIDE_DESCRIPTION,
+  PLANNING_GUIDE_TOOL,
+  planningGuide,
   RUN_STATUS_DESCRIPTION,
   RUN_STATUS_TOOL,
   teamStatusLine,
@@ -216,6 +219,19 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
       } catch (error) {
         return { text: messageIn(locale, error), isError: true };
       }
+    },
+  });
+
+  // The guide to writing a plan, loaded when a plan is due rather than carried by every turn: a skill for any provider.
+  const planningGuideTool = defineAgentTool({
+    name: PLANNING_GUIDE_TOOL,
+    title: "Planning guide",
+    description: PLANNING_GUIDE_DESCRIPTION,
+    input: z.object({}),
+    async execute(_input, { agent }) {
+      const team = composerTeamOf(agent.metadata);
+      const ctx = team ? await engine.plannerPromptContext(team).catch(() => null) : null;
+      return { text: planningGuide(ctx ? teamStatusLine(ctx) : null) };
     },
   });
 
@@ -409,7 +425,7 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
         ? [askAdvisor]
         : pattern === "lead"
           ? [delegateTask, waitDelegates, cancelDelegate]
-          : [proposePlan, runStatus, manageRun];
+          : [planningGuideTool, proposePlan, runStatus, manageRun];
     // A conversation switched to another way of working: its saved system prompt holds the first one's
     // instructions, so the new ones come with each open and say they replace them.
     const created = createdPatternOf(request.metadata);

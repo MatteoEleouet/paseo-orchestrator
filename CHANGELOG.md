@@ -2,6 +2,7 @@
 
 ## 0.5.1
 
+- **A short role, a guide on demand.** Like a skill-based orchestrator, the planner starts with a few lines (its role, autonomy, no code, no native subagents) instead of the whole planning manual: about 1,600 characters instead of 5,900, the same for the whole conversation and cached. Before a plan it calls the new `planning_guide` tool, which returns the planning rules with the current team, so a conversation that only asks questions never carries them. The plan's json shape goes only to a provider that cannot call tools, in the reminder.
 - **No more instructions repeated in the conversation.** The reminder a planner gets when its first turn ends without a plan was the whole set of instructions again, sent as a message: it is now two sentences, says that answering a question needs no plan, and is never sent to Claude or Codex, which keep the instructions given at the start.
 - **You see the team.** The team's agents now show in the sidebar while they work (settings version 9 turns the old hiding default off), and once a run is over the planner's composer keeps a "Team · 1/1 done" pill that opens the Team panel, to read what each agent did.
 - **The planner works on its own until the request is done.** It asks the user only when the request itself is ambiguous, before its first plan. After a run it checks the result itself when in doubt, retries failed tasks or proposes the follow-up plan at once, and reports what it did, instead of asking for approval.
