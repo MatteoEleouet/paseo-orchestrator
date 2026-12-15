@@ -28,14 +28,14 @@ export default function contribute(client: PluginClientContext) {
   const name = text.message("app.name");
   client.addScreen({ id: RECENT_RUNS_SCREEN, title: name, Component: RecentRunsScreen });
   client.addSidebarHeaderItem({ id: "runs", title: name, Component: RunsSidebarItem });
-  client.addWorkspacePanel({ id: "runs", title: name, icon: "Workflow", Component: RunsPanel });
+  client.addWorkspacePanel({ id: "runs", title: name, icon: "Network", Component: RunsPanel });
   setRunsPanelOpener((workspaceId) => client.openPanel("runs", { workspaceId }));
   // Beside a conversation: its team at work, each agent's reasoning, messages and tools, live.
   client.addAgentPanel({ id: "team", title: text.message("teamPanel.title"), icon: "Users", Component: TeamPanel });
   setTeamPanelOpener((workspaceId, agentId) => client.openPanel("team", { workspaceId, agentId }));
   // The team at work, seen without opening anything: on the workspace's row, and in its planner's composer.
-  client.addWorkspaceRowBadgeItem({ id: "runs", title: name, icon: "Workflow", Component: RunsWorkspaceBadge });
-  client.addSettingsScreen({ id: "settings", title: name, icon: "Workflow", Component: SettingsScreen });
+  client.addWorkspaceRowBadgeItem({ id: "runs", title: name, icon: "Network", Component: RunsWorkspaceBadge });
+  client.addSettingsScreen({ id: "settings", title: name, icon: "Network", Component: SettingsScreen });
   client.addTimelineRenderer({
     kind: RUN_CARD_KIND,
     version: RUN_CARD_VERSION,
@@ -78,7 +78,7 @@ export default function contribute(client: PluginClientContext) {
   client.addCommandCenterItem({
     id: "open-runs",
     title: text.message("commands.openRuns"),
-    icon: "Workflow",
+    icon: "Network",
     keywords: ["orchestrator", "team", "plan", "agents", "orchestrateur", "équipe"],
     context: "workspace",
     onSelect: ({ openPanel }) => openPanel("runs"),

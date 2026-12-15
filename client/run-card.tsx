@@ -68,7 +68,7 @@ export function RunCardView({ agentId, item, theme, layout }: PluginTimelineItem
   return (
     <View style={styles.card}>
       <View style={styles.header}>
-        <Icon name="Workflow" size={16} color={theme.colors.accent} />
+        <Icon name="Network" size={16} color={theme.colors.accent} />
         <Text style={styles.title}>{t("app.name")}</Text>
         <Text style={styles.status}>{t(`runStatus.${card.status}`)}</Text>
       </View>

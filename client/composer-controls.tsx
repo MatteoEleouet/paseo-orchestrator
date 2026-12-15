@@ -113,8 +113,8 @@ function saveTeam(composer: PluginComposer, team: ComposerTeam | null, locale: L
 }
 
 /**
- * Turns orchestration on for the agent this composer creates: the model and reasoning picked beside it become
- * the planner, which runs read-only. Hidden on a running agent, whose role is set at creation.
+ * Turns orchestration on for the agent this composer creates, or for a running conversation that has none yet
+ * (reloaded with the orchestrator's instructions): the model and reasoning picked beside it plan, lead or execute.
  */
 export function OrchestrateToggle() {
   const composer = useComposer();
@@ -126,6 +126,7 @@ export function OrchestrateToggle() {
   const provider = composer.agent.provider;
   const readOnlyMode = useReadOnlyModes(provider ? [provider] : []).get(provider ?? "");
   const appliedModeRef = useRef<string | null>(null);
+  const switchRpc = useRpc(switchPattern);
   // The team set up before orchestration was turned off: turning it back on gives it back, workflow and models.
   const parkedRef = useRef<ComposerTeam | null>(null);
   const enabled = team !== null;
@@ -138,11 +139,12 @@ export function OrchestrateToggle() {
       : ((team ?? parkedRef.current)?.workflow.pattern ?? defaultPattern);
   const plans = enabled && pattern === "delegate";
 
-  if (composer.context === "agent") return null;
+  // A running conversation already orchestrated shows its Workflow button instead; one that is not can turn it on.
+  if (composer.context === "agent" && enabled) return null;
   return (
     <Toggle
       title={t(pattern === "lead" ? "team.toggleLead" : pattern === "advisor" ? "team.toggleAdvisor" : "team.toggleDelegate")}
-      icon="Workflow"
+      icon="Network"
       value={enabled}
       disabled={settings.status !== "ready"}
       onValueChange={async ({ value }) => {
@@ -178,6 +180,21 @@ export function OrchestrateToggle() {
           locale,
         );
         parkedRef.current = null;
+        if (composer.context === "agent") {
+          // Started without the orchestrator: the daemon reloads it with the way of working's instructions and tools.
+          try {
+            const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+            const target = parked?.workflow.pattern ?? settings.values.pattern;
+            await composer.setMetadata({ [SWITCH_KEY]: nonce });
+            await switchRpc({ nonce, pattern: target, locale });
+            await composer.setMetadata({ [PATTERN_KEY]: target, [SWITCH_KEY]: null });
+          } catch (error) {
+            await composer.setMetadata({ [SWITCH_KEY]: null }).catch(() => undefined);
+            await saveTeam(composer, null, locale).catch(() => undefined);
+            toast.error(errorMessage(error));
+            return;
+          }
+        }
         if (nextMode) await composer.setMode(nextMode);
       }}
     />
@@ -211,11 +228,11 @@ export function WorkflowButton({ theme, layout }: PluginComposerItemProps) {
   const title = held ? name : t("workflow.buttonModified", { name });
   return (
     <>
-      <Action title={title} icon="Workflow" onPress={() => setOpen(true)} />
+      <Action title={title} icon="Network" onPress={() => setOpen(true)} />
       <WideDialog
         open={open}
         title={t("workflow.title")}
-        icon="Workflow"
+        icon="Network"
         theme={theme}
         onClose={() => setOpen(false)}
         footer={<Button theme={theme} label={t("workflow.done")} onPress={() => setOpen(false)} />}

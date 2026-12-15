@@ -74,7 +74,7 @@ export function RunsWorkspaceBadge({ workspaceId }: PluginWorkspaceRowBadgeItemP
   const label = waiting ? activityLine(t, lives.find((live) => live.waiting > 0 || live.status === "plan_ready")!) : t("activity.badge", { count: atWork });
   return (
     <View>
-      <WorkspaceRowBadge icon="Workflow" label={label} tone={waiting ? "warning" : "muted"} />
+      <WorkspaceRowBadge icon="Network" label={label} tone={waiting ? "warning" : "muted"} />
     </View>
   );
 }

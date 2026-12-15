@@ -1123,10 +1123,15 @@ export function blockedQuestion(text: string): string | null {
   return question.slice(0, 4_000) || null;
 }
 
-/** Told to a composer planner as soon as one of its run's tasks fails while others go on. */
-export function taskFailedReport(run: Pick<Run, "id">, task: Pick<TaskState, "id" | "title" | "error">, pending: number): string {
-  const reason = task.error ? sanitizeInline(task.error).slice(0, 400) : "no reason given";
-  return `Run ${run.id.slice(0, 8)}: task ${task.id} (${sanitizeInline(task.title).slice(0, 120)}) failed: ${reason}. ${pending} other task(s) still running or waiting; tasks that depend on it are blocked. You may steer the coming tasks with ${MANAGE_RUN_TOOL} (\`steer\`, \`pause\`), plan a fix once the run ends (\`retry\`), or tell the user. Do not answer at length: act if needed, otherwise say in one line that you are waiting for the run to end.`;
+/** Told to a composer planner when tasks of its run fail while others go on: one message for failures close together. */
+export function taskFailedReport(run: Pick<Run, "id">, tasks: readonly Pick<TaskState, "id" | "title" | "error">[], pending: number): string {
+  const lines = tasks.map((task) => {
+    const reason = task.error ? sanitizeInline(task.error).slice(0, 400) : "no reason given";
+    return `- ${task.id} (${sanitizeInline(task.title).slice(0, 120)}): ${reason}`;
+  });
+  return `Run ${run.id.slice(0, 8)}: ${tasks.length === 1 ? "a task" : `${tasks.length} tasks`} failed:
+${lines.join("\n")}
+${pending} other task(s) still running or waiting; tasks that depend on a failed one are blocked. You may steer the coming tasks with ${MANAGE_RUN_TOOL} (\`steer\`, \`pause\`), plan a fix once the run ends (\`retry\`), or tell the user. Do not answer at length: act if needed, otherwise say in one line that you are waiting for the run to end.`;
 }
 
 /** The team a composer planner works with right now, first in what run_status returns. */

@@ -323,6 +323,8 @@ export class Engine {
   private readonly reportHolds = new Map<string, { since: number; timer: ReturnType<typeof setTimeout> | null }>();
   /** One task review at a time in a planner's conversation, for a workflow where the planner reviews. */
   private readonly plannerReviews = new KeyedQueue();
+  /** Failed tasks waiting to be told to their run's planner, together. */
+  private readonly failureReports = new Map<string, Set<string>>();
   /** The last live summary written on each run's planner, to write only what changed. */
   private readonly liveRuns = new Map<string, string>();
   private readonly plannerHandles = new Map<string, AgentHandle>();
@@ -720,6 +722,8 @@ export class Engine {
       if (!current || current.archivedAt || current.status === "closed") throw new UserError((t) => t.noPlannerToAsk());
       const left = () => deadline - Date.now();
       await this.idle(run, planner, Math.max(0, left() - 60_000));
+      // The user's conversation: only this answer is the run's, so the count starts from where it stands now.
+      if (planner !== this.active.get(run.id)?.planner) await this.baselineUsage(planner, true);
       const send = { sourceAgentId: task.implementerAgentId ?? undefined, activeTurnBehavior: "queue" as const };
       const outcome = await finishTurn(planner, (ms) => planner.run(prompt, { timeoutMs: ms, ...send }), {
         timeoutMs: Math.max(30_000, left()),
@@ -727,6 +731,8 @@ export class Engine {
         access: "read",
         onPermission: IGNORE_PERMISSION,
       });
+      await planner.refresh().catch(() => undefined);
+      this.recordUsage(run, "planner", planner, undefined, task);
       if (!outcome.ok) throw new UserError((t) => t.stepFailed(t.role.planner, outcome.error(t)));
       return outcome.text.trim();
     });
@@ -2659,20 +2665,35 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
   }
 
   /**
-   * Tells a composer planner at once that a task failed while its run goes on, so it can steer or pause the coming
-   * tasks instead of learning it at the end. Nothing when no other task is left: the run's own report follows.
+   * Tells a composer planner that tasks failed while its run goes on, so it can steer or pause the coming tasks
+   * instead of learning it at the end. Failures close together go in one message, a few seconds after the first;
+   * none once no other task is left or the run ended, since the run's own report follows.
    */
-  private async notifyPlannerOfTask(run: Run, task: TaskState, paseo: PaseoApi): Promise<void> {
+  private notifyPlannerOfTask(run: Run, task: TaskState, paseo: PaseoApi): void {
     if (this.disposing || run.origin !== "composer" || !run.plannerAgentId) return;
-    const pending = run.tasks.filter((entry) => entry !== task && !["done", "failed", "cancelled", "blocked"].includes(entry.status)).length;
-    if (pending === 0) return;
+    const pending = this.failureReports.get(run.id);
+    if (pending) {
+      pending.add(task.id);
+      return;
+    }
+    this.failureReports.set(run.id, new Set([task.id]));
+    setTimeout(() => void this.flushFailureReport(run, paseo), FAILURE_REPORT_DELAY_MS);
+  }
+
+  private async flushFailureReport(run: Run, paseo: PaseoApi): Promise<void> {
+    const ids = this.failureReports.get(run.id);
+    this.failureReports.delete(run.id);
+    if (!ids || this.disposing || !run.plannerAgentId || !isActive(run.status)) return;
+    const failed = run.tasks.filter((entry) => ids.has(entry.id) && entry.status === "failed");
+    const pending = run.tasks.filter((entry) => !["done", "failed", "cancelled", "blocked"].includes(entry.status)).length;
+    if (failed.length === 0 || pending === 0) return;
     const planner = paseo.agents.ref(run.plannerAgentId);
     const current = await planner.refresh().then(() => planner.current(), () => null);
     if (!current || current.archivedAt || current.status === "closed") return;
     if (!composerTeamOf(current.metadata) || patternOf(current.metadata) !== "delegate") return;
     await planner
-      .send(taskFailedReport(run, task, pending), { activeTurnBehavior: "queue" })
-      .catch((error: unknown) => console.error("Orchestrator: notifying planner of a failed task failed", errorMessage(error)));
+      .send(taskFailedReport(run, failed, pending), { activeTurnBehavior: "queue" })
+      .catch((error: unknown) => console.error("Orchestrator: notifying planner of failed tasks failed", errorMessage(error)));
   }
 
   /** A run by id; verifies ownership against the caller's repository when a workspace is given. */
@@ -2810,7 +2831,7 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
               task.error = signal.aborted ? null : messageIn(run.locale, error);
               task.waitingPermission = false;
               await this.save(run, paseo);
-              if (task.status === "failed") void this.notifyPlannerOfTask(run, task, paseo);
+              if (task.status === "failed") this.notifyPlannerOfTask(run, task, paseo);
             })
             .finally(() => running.delete(task.id)),
         );
@@ -4286,6 +4307,8 @@ const IDLE_POLL_MS = 2_000;
 
 /** Below the ten minutes Paseo gives a tool call. */
 const ADVISOR_MAX_MS = 9 * 60_000;
+/** How long a failed task waits for others before its planner is told: one message for failures close together. */
+const FAILURE_REPORT_DELAY_MS = 15_000;
 /** How long the first task of a run goes alone before the others, so they read its prompt's start from the cache. */
 const PREFIX_WARMUP_MS = 3_000;
 const DELEGATE_WAIT_MAX_MS = 9 * 60_000;

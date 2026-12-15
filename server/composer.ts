@@ -51,9 +51,12 @@ const PLANNER_WRITE_DENIAL = "You are the planner: you do not modify files. Put 
 const PLANNER_SUBAGENT_DENIAL = "You are the planner: do not start subagents yourself. Put the work in propose_plan instead.";
 const LEAD_SUBAGENT_DENIAL = "Do not start native subagents or create_agent directly: use the delegate tool so work runs on the configured sidekick model.";
 
+/** The created pattern of a conversation that turned orchestration on only after it started. */
+const STARTED_WITHOUT = "none";
+
 /** Opens the instructions of a conversation switched to another way of working. */
 const SWITCHED_PREFACE =
-  "The user switched this conversation to another way of working. The orchestrator instructions below replace " +
+  "The user switched this conversation to another way of working, or turned the orchestrator on in it. The orchestrator instructions below replace " +
   "any earlier ones in this prompt about planning, delegating or asking an advisor; follow only these.\n\n";
 
 /** How many pages of active agents a switch looks through for the one the composer marked. */
@@ -388,7 +391,8 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
           : [proposePlan, runStatus, manageRun];
     // A conversation switched to another way of working: its saved system prompt holds the first one's
     // instructions, so the new ones come with each open and say they replace them.
-    const created = PatternSchema.safeParse(request.metadata[CREATED_PATTERN_KEY]).data;
+    const createdRaw = request.metadata[CREATED_PATTERN_KEY];
+    const created = createdRaw === STARTED_WITHOUT ? STARTED_WITHOUT : PatternSchema.safeParse(createdRaw).data;
     if (!created || created === pattern) return { ...request, tools: [...request.tools, ...tools] };
     const instructions = await instructionsForPattern(team, pattern, { provider: request.provider });
     const appendSystemPrompt = [...(request.appendSystemPrompt ?? []), SWITCHED_PREFACE + instructions];
@@ -422,7 +426,13 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
       const agent = await agentMarked(paseo, nonce);
       if (!agent) throw new UserError((t) => t.switchNotFound());
       const handle = paseo.agents.ref(agent.id);
-      const created = PatternSchema.safeParse(agent.metadata?.[CREATED_PATTERN_KEY]).data ?? patternOf(agent.metadata);
+      // A conversation that never had a way of working was created without the orchestrator's instructions: it is
+      // marked so, and gets them with each open from now on, as a switched one does.
+      const created =
+        PatternSchema.safeParse(agent.metadata?.[CREATED_PATTERN_KEY]).data ??
+        (agent.metadata?.[CREATED_PATTERN_KEY] === STARTED_WITHOUT || agent.metadata?.[PATTERN_KEY] === undefined
+          ? STARTED_WITHOUT
+          : patternOf(agent.metadata));
       await handle.setMetadata({ [PATTERN_KEY]: pattern, [CREATED_PATTERN_KEY]: created, [SWITCH_KEY]: null });
       await handle.reload();
       return { agentId: agent.id };

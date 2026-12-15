@@ -40,7 +40,7 @@ export function RunsPanel({ theme, layout, workspaceId, navigation }: PluginWork
     >
       <View style={{ gap: 4 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Icon name="Workflow" size={20} color={theme.colors.accent} />
+          <Icon name="Network" size={20} color={theme.colors.accent} />
           <Text style={{ color: theme.colors.foreground, fontSize: layout.compact ? 20 : 24, fontWeight: "700" }}>{t("app.name")}</Text>
         </View>
         <Text style={{ color: theme.colors.foregroundMuted }}>{t("panel.intro")}</Text>

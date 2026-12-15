@@ -1893,8 +1893,9 @@ describe("implementer questions to the planner", () => {
   });
 
   it("reports a failed task to the planner with what it can do", () => {
-    const text = taskFailedReport({ id: "12345678-aaaa" }, { id: "db", title: "Migrate", error: "verification failed" }, 2);
-    assert.ok(text.startsWith("Run 12345678: task db (Migrate) failed: verification failed."));
+    const text = taskFailedReport({ id: "12345678-aaaa" }, [{ id: "db", title: "Migrate", error: "verification failed" }], 2);
+    assert.ok(text.startsWith("Run 12345678: a task failed:\n- db (Migrate): verification failed"));
+    assert.ok(taskFailedReport({ id: "x" }, [{ id: "a", title: "A", error: null }, { id: "b", title: "B", error: "e" }], 1).includes("2 tasks failed"));
     assert.ok(text.includes("2 other task(s)"));
     assert.ok(text.includes("manage_run"));
   });
