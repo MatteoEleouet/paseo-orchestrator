@@ -1,7 +1,7 @@
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 import { LocaleSchema } from "./locale";
-import { PlanSchema } from "./plan";
+import { PlanSchema, type Plan } from "./plan";
 import {
   AUTO_PARALLEL,
   effectiveParallel,
@@ -15,6 +15,7 @@ import {
   ScopeEnforcementSchema,
   WorkflowSchema,
   type Profile,
+  type Workflow,
 } from "./settings";
 import { RunUsageSchema } from "./usage";
 import { FindingSchema, VerdictSchema } from "./verdict";
@@ -190,6 +191,26 @@ export function isActive(status: RunStatus): boolean {
 }
 
 export const TERMINAL_TASK_STATUSES: readonly TaskStatus[] = ["done", "failed", "blocked", "cancelled"];
+
+/** Whether a run's team is worth showing: it works, or waits for the user to approve its plan. */
+export function showsActivity(status: RunStatus): boolean {
+  return isActive(status) || status === "plan_ready";
+}
+
+/**
+ * The reviews a run holds to: the settings' own, and those its plan asks for (a review of the plan, or of the whole
+ * change) while reviews are on.
+ */
+export function runReviews(
+  workflow: Pick<Workflow, "review" | "planReview" | "finalReview"> | null | undefined,
+  plan: Pick<Plan, "reviewPlan" | "finalReview"> | null | undefined,
+): { planReview: boolean; finalReview: boolean } {
+  const review = workflow?.review === true;
+  return {
+    planReview: workflow?.planReview === true || (review && plan?.reviewPlan === true),
+    finalReview: workflow?.finalReview === true || (review && plan?.finalReview === true),
+  };
+}
 
 /** A run that stopped leaves no task in progress, and none waiting on a permission. */
 export function stopUnfinishedTasks(run: Run): void {

@@ -5,7 +5,6 @@ import { useEffect, useReducer, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
   DELIVERIES,
-  MAX_FIX_ROUNDS,
   AUTO_PARALLEL,
   MAX_PARALLEL,
   orchestratorSettings,

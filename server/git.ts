@@ -782,10 +782,11 @@ export async function filesBetweenTrees(dir: string, from: string, to: string): 
  */
 export async function stashFiles(dir: string, files: readonly string[], message: string): Promise<boolean> {
   if (files.length === 0) return false;
-  const before = await git(dir, ["stash", "list"]).catch(() => "");
+  // The stash's tip before and after: it moved only when git stashed something.
+  const tip = () => git(dir, ["rev-parse", "-q", "--verify", "refs/stash"]).catch(() => "");
+  const before = await tip();
   await git(dir, ["stash", "push", "--include-untracked", "--message", message, "--", ...files.map((file) => `:(literal)${file}`)], WRITE_TIMEOUT_MS);
-  const after = await git(dir, ["stash", "list"]).catch(() => "");
-  return after !== before;
+  return (await tip()) !== before;
 }
 
 /** One entry of git's config or hooks as found on disk, compared by what it is, never through a link. */
@@ -805,12 +806,12 @@ export interface ExecutionPaths {
 }
 
 export async function gitExecutionPaths(dir: string): Promise<ExecutionPaths> {
-  const [config, worktreeConfig, attributes, hooks] = await Promise.all(
-    ["config", "config.worktree", "info/attributes", "hooks"].map((name) =>
-      git(dir, ["rev-parse", "--path-format=absolute", "--git-path", name]),
-    ),
-  );
-  return { files: [config!, worktreeConfig!, attributes!], hooks: hooks! };
+  // One git process for the four paths, printed one per line in the order asked.
+  const names = ["config", "config.worktree", "info/attributes", "hooks"];
+  const out = await git(dir, ["rev-parse", "--path-format=absolute", ...names.flatMap((name) => ["--git-path", name])]);
+  const [config, worktreeConfig, attributes, hooks] = out.split(/\r?\n/);
+  if (!config || !worktreeConfig || !attributes || !hooks) throw new Error(`git rev-parse --git-path gave: ${out}`);
+  return { files: [config, worktreeConfig, attributes], hooks };
 }
 
 /**

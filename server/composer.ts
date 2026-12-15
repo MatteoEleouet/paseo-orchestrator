@@ -15,6 +15,8 @@ import {
   patternOf,
   SELF_KEY,
   SWITCH_KEY,
+  helpersOf,
+  isDelegatePlanner,
   type ComposerTeam,
 } from "../shared/settings";
 import { ADVISOR_KEY, COMPANION_REVIEWER_KEY, SIDEKICK_KEY, SIDEKICKS_KEY, turnOutput, WORKER_KEY, type PaseoApi } from "./agents";
@@ -63,7 +65,16 @@ const PLANNER_SUBAGENT_DENIAL = "You are the planner: do not start subagents you
 const LEAD_SUBAGENT_DENIAL = "Do not start native subagents or create_agent directly: use the delegate tool so work runs on the configured sidekick model.";
 
 /** The created pattern of a conversation that turned orchestration on only after it started. */
-const STARTED_WITHOUT = "none";
+const STARTED_WITHOUT = "none" as const;
+
+/**
+ * The way of working a conversation's saved instructions are for: the one it was created with, `STARTED_WITHOUT`
+ * when it turned orchestration on only later, undefined when it never switched.
+ */
+function createdPatternOf(metadata: Readonly<Record<string, unknown>>): ReturnType<typeof patternOf> | typeof STARTED_WITHOUT | undefined {
+  const created = metadata[CREATED_PATTERN_KEY];
+  return created === STARTED_WITHOUT ? STARTED_WITHOUT : PatternSchema.safeParse(created).data;
+}
 
 /** Opens the instructions of a conversation switched to another way of working. */
 const SWITCHED_PREFACE =
@@ -108,7 +119,7 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
   // A planner in a mode that asks nothing (bypass) cannot be refused a write: what its turn changes is put aside.
   const guard = new PlannerGuard();
   const guarded = (metadata: Readonly<Record<string, unknown>> | null | undefined) =>
-    metadata?.[WORKER_KEY] === undefined && composerTeamOf(metadata) !== null && patternOf(metadata) === "delegate";
+    metadata?.[WORKER_KEY] === undefined && isDelegatePlanner(metadata);
 
   server.addHook("agent.turn.before", async ({ agent }) => {
     if (guarded(agent.metadata)) void guard.begin(agent.id, agent.cwd);
@@ -321,17 +332,7 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
   // some providers do through Paseo's tools, would work outside the plan and its review: it is stopped.
   // A lead or an executor that ends takes its sidekick(s), advisor, and companion reviewer with it.
   const stopHelpers = async ({ agent }: { agent: { id: string; metadata: Readonly<Record<string, unknown>> } }, { paseo }: { paseo: PaseoApi }) => {
-    const ids = new Set<string>();
-    for (const key of [SIDEKICK_KEY, ADVISOR_KEY, COMPANION_REVIEWER_KEY]) {
-      const helper = agent.metadata[key] as { id?: unknown } | undefined;
-      if (typeof helper?.id === "string") ids.add(helper.id);
-    }
-    const sidekicks = agent.metadata[SIDEKICKS_KEY] as Record<string, { id?: unknown }> | undefined;
-    if (sidekicks && typeof sidekicks === "object") {
-      for (const entry of Object.values(sidekicks)) {
-        if (typeof entry?.id === "string") ids.add(entry.id);
-      }
-    }
+    const ids = new Set(helpersOf(agent.metadata).map((helper) => helper.agentId));
     if (!engine.hasSidekickState(agent.id) && ids.size === 0) return;
     if (engine.hasSidekickState(agent.id)) await engine.cancelDelegates(agent.id, paseo).catch(() => undefined);
     for (const id of ids) {
@@ -409,8 +410,7 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
           : [proposePlan, runStatus, manageRun];
     // A conversation switched to another way of working: its saved system prompt holds the first one's
     // instructions, so the new ones come with each open and say they replace them.
-    const createdRaw = request.metadata[CREATED_PATTERN_KEY];
-    const created = createdRaw === STARTED_WITHOUT ? STARTED_WITHOUT : PatternSchema.safeParse(createdRaw).data;
+    const created = createdPatternOf(request.metadata);
     if (!created || created === pattern) return { ...request, tools: [...request.tools, ...tools], metadata: { ...request.metadata, [SELF_KEY]: request.agentId } };
     const instructions = await instructionsForPattern(team, pattern, { provider: request.provider });
     const appendSystemPrompt = [...(request.appendSystemPrompt ?? []), SWITCHED_PREFACE + instructions];
@@ -447,10 +447,7 @@ export function registerComposerPlanner(server: PluginServerContext, engine: Eng
       // A conversation that never had a way of working was created without the orchestrator's instructions: it is
       // marked so, and gets them with each open from now on, as a switched one does.
       const created =
-        PatternSchema.safeParse(agent.metadata?.[CREATED_PATTERN_KEY]).data ??
-        (agent.metadata?.[CREATED_PATTERN_KEY] === STARTED_WITHOUT || agent.metadata?.[PATTERN_KEY] === undefined
-          ? STARTED_WITHOUT
-          : patternOf(agent.metadata));
+        createdPatternOf(agent.metadata ?? {}) ?? (agent.metadata?.[PATTERN_KEY] === undefined ? STARTED_WITHOUT : patternOf(agent.metadata));
       await handle.setMetadata({ [PATTERN_KEY]: pattern, [CREATED_PATTERN_KEY]: created, [SWITCH_KEY]: null, [SELF_KEY]: agent.id });
       await handle.reload();
       return { agentId: agent.id };

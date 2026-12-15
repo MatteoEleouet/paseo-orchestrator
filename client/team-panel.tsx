@@ -2,22 +2,15 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { type PluginAgentPanelProps, useAgent, usePaseo, useSubscription } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useState } from "react";
-import { Pressable, Text, View } from "react-native";
-import { isActive, liveRunOf, watchRuns, type Run, type TaskState } from "../shared/run";
+import { Text, View } from "react-native";
+import { liveRunOf, showsActivity, watchRuns, type Run, type TaskState } from "../shared/run";
+import { helpersOf, type Helper } from "../shared/settings";
 import { activityLine } from "./activity";
 import { AgentPill, type Navigation } from "./agent-pill";
 import { useText, type Translate } from "./i18n";
-import { StatusDot } from "./kit";
+import { StatusDot, TextLink } from "./kit";
 import { feedOf, type FeedItem } from "./feed";
 import { statusColor, taskStatusLabel } from "./presentation";
-
-/** Metadata keys the daemon sets on a lead or an executor for its helpers (see server/agents.ts). */
-const HELPER_KEYS = {
-  sidekicks: "orchestrator.sidekicks",
-  sidekick: "orchestrator.sidekick",
-  advisor: "orchestrator.advisor",
-  reviewer: "orchestrator.reviewer",
-} as const;
 
 /** How often a working agent's feed is read again. */
 const FEED_POLL_MS = 2_500;
@@ -46,7 +39,7 @@ export function TeamPanel({ params, workspaceId, theme, navigation }: PluginAgen
             <StatusDot color={statusColor(theme, run.status)} />
             <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>{t(`runStatus.${run.status}`)}</Text>
           </View>
-          {isActive(run.status) || run.status === "plan_ready" ? <Text style={muted}>{activityLine(t, liveRunOf(run))}</Text> : null}
+          {showsActivity(run.status) ? <Text style={muted}>{activityLine(t, liveRunOf(run))}</Text> : null}
           {run.plan?.goal ? <Text style={muted}>{run.plan.goal}</Text> : null}
         </View>
       ) : helpers.length === 0 ? (
@@ -84,35 +77,22 @@ function TaskBlock({ task, theme, navigation }: { task: TaskState; theme: Plugin
   );
 }
 
-/** The helpers a lead or an executor keeps in its metadata: its sidekick slots, its advisor, its reviewer. */
+/** The helpers a lead or an executor keeps in its metadata, named for the panel. */
 function useHelpers(ownerId: string, t: Translate): { agentId: string; label: string }[] {
-  const raw = useAgent(ownerId, (agent) =>
-    JSON.stringify([
-      agent.metadata[HELPER_KEYS.sidekicks] ?? null,
-      agent.metadata[HELPER_KEYS.sidekick] ?? null,
-      agent.metadata[HELPER_KEYS.advisor] ?? null,
-      agent.metadata[HELPER_KEYS.reviewer] ?? null,
-    ]),
-  );
+  const raw = useAgent(ownerId, (agent) => JSON.stringify(helpersOf(agent.metadata)));
   return useMemo(() => {
     if (!raw) return [];
-    const [slots, sidekick, advisor, reviewer] = JSON.parse(raw) as unknown[];
-    const idOf = (value: unknown) =>
-      typeof value === "object" && value !== null && typeof (value as { id?: unknown }).id === "string" ? (value as { id: string }).id : null;
-    const found: { agentId: string; label: string }[] = [];
-    if (typeof slots === "object" && slots !== null) {
-      for (const [slot, entry] of Object.entries(slots)) {
-        const id = idOf(entry);
-        if (id) found.push({ agentId: id, label: t("teamPanel.sidekick", { slot }) });
-      }
-    }
-    const single = idOf(sidekick);
-    if (single && !found.some((entry) => entry.agentId === single)) found.push({ agentId: single, label: t("workflow.sidekick") });
-    const advisorId = idOf(advisor);
-    if (advisorId) found.push({ agentId: advisorId, label: t("workflow.advisor") });
-    const reviewerId = idOf(reviewer);
-    if (reviewerId) found.push({ agentId: reviewerId, label: t("roleShort.reviewer") });
-    return found;
+    return (JSON.parse(raw) as Helper[]).map((helper) => ({
+      agentId: helper.agentId,
+      label:
+        helper.kind === "advisor"
+          ? t("workflow.advisor")
+          : helper.kind === "reviewer"
+            ? t("roleShort.reviewer")
+            : helper.slot
+              ? t("teamPanel.sidekick", { slot: helper.slot })
+              : t("workflow.sidekick"),
+    }));
   }, [raw, t]);
 }
 
@@ -137,7 +117,10 @@ function AgentFeed({ agentId, label, theme, navigation }: { agentId: string; lab
         .ref(agentId)
         .timeline.refetch({ direction: "tail", limit: 60 })
         .catch(() => null);
-      if (!stopped && page) setItems(feedOf(page.entries.map((entry) => entry.item)));
+      if (stopped || !page) return;
+      // An unchanged feed keeps its lines: nothing re-renders between two reads of an agent that is thinking.
+      const next = feedOf(page.entries.map((entry) => entry.item));
+      setItems((current) => (current && JSON.stringify(current) === JSON.stringify(next) ? current : next));
     };
     void read();
     if (!working) return () => void (stopped = true);
@@ -152,9 +135,7 @@ function AgentFeed({ agentId, label, theme, navigation }: { agentId: string; lab
     <View style={{ gap: 6 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <AgentPill agentId={agentId} label={label} theme={theme} navigation={navigation} />
-        <Pressable accessibilityRole="button" accessibilityState={{ expanded: unfolded }} onPress={() => setOpen(!unfolded)} hitSlop={6}>
-          <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: "600" }}>{t(unfolded ? "teamPanel.hide" : "teamPanel.show")}</Text>
-        </Pressable>
+        <TextLink theme={theme} label={t(unfolded ? "teamPanel.hide" : "teamPanel.show")} onPress={() => setOpen(!unfolded)} expanded={unfolded} />
       </View>
       {unfolded ? (
         <View style={{ gap: 4, paddingLeft: 10, borderLeftWidth: 2, borderLeftColor: theme.colors.border }}>

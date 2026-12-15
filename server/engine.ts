@@ -15,9 +15,11 @@ import {
   RUN_CARD_VERSION,
   stopUnfinishedTasks,
   TERMINAL_RUN_STATUSES,
+  TERMINAL_TASK_STATUSES,
   toRunCard,
   LIVE_RUN_KEY,
   liveRunOf,
+  runReviews,
   type getTeam,
   type Run,
   type startRun,
@@ -43,6 +45,7 @@ import {
   AUTO_PARALLEL,
   MAX_PARALLEL,
   effectiveParallel,
+  isDelegatePlanner,
 } from "../shared/settings";
 import { isQuotaOrRateLimitError, pickReadOnlyMode } from "../shared/provider";
 import { addUsage, compactCount, roleTotalTokens, runTotalTokens, turnUsage, type UsageSnapshot } from "../shared/usage";
@@ -505,7 +508,7 @@ export class Engine {
 
     const doneCount = run.tasks.filter((task) => task.status === "done").length;
     const needsVerify = Boolean(run.workflow?.integrationVerifyCommand?.trim());
-    const needsFinal = Boolean(run.workflow?.finalReview || (run.workflow?.review && run.plan?.finalReview));
+    const needsFinal = runReviews(run.workflow, run.plan).finalReview;
     // Every check the workflow asks for already cleared the change (or none is asked): nothing is left to run.
     const cleared = (status: string | undefined) => status === "passed" || status === "fixed";
     const checksCleared =
@@ -2655,10 +2658,8 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
     if (this.disposing || run.origin !== "composer" || !run.plannerAgentId) return;
     const newest = this.store.list(run.gitDir).find((entry) => entry.plannerAgentId === run.plannerAgentId);
     if (newest && newest.id !== run.id) return;
-    const planner = paseo.agents.ref(run.plannerAgentId);
-    const current = await planner.refresh().then(() => planner.current(), () => null);
-    if (!current || current.archivedAt || current.status === "closed") return;
-    if (!composerTeamOf(current.metadata) || patternOf(current.metadata) !== "delegate") return;
+    const planner = await liveDelegatePlanner(paseo, run.plannerAgentId);
+    if (!planner) return;
     await planner
       .send(runOutcomeReport(run), { activeTurnBehavior: "queue" })
       .catch((error: unknown) => console.error("Orchestrator: notifying planner of run outcome failed", errorMessage(error)));
@@ -2677,20 +2678,27 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
       return;
     }
     this.failureReports.set(run.id, new Set([task.id]));
-    setTimeout(() => void this.flushFailureReport(run, paseo), FAILURE_REPORT_DELAY_MS);
+    // Only the run's id is held while waiting: the run is read again when the message goes.
+    const runId = run.id;
+    setTimeout(() => void this.flushFailureReport(runId, paseo), FAILURE_REPORT_DELAY_MS);
   }
 
-  private async flushFailureReport(run: Run, paseo: PaseoApi): Promise<void> {
-    const ids = this.failureReports.get(run.id);
-    this.failureReports.delete(run.id);
-    if (!ids || this.disposing || !run.plannerAgentId || !isActive(run.status)) return;
+  private async flushFailureReport(runId: string, paseo: PaseoApi): Promise<void> {
+    const ids = this.failureReports.get(runId);
+    this.failureReports.delete(runId);
+    if (!ids || this.disposing) return;
+    let run: Run;
+    try {
+      run = this.store.get(runId);
+    } catch {
+      return;
+    }
+    if (!run.plannerAgentId || !isActive(run.status)) return;
     const failed = run.tasks.filter((entry) => ids.has(entry.id) && entry.status === "failed");
-    const pending = run.tasks.filter((entry) => !["done", "failed", "cancelled", "blocked"].includes(entry.status)).length;
+    const pending = run.tasks.filter((entry) => !TERMINAL_TASK_STATUSES.includes(entry.status)).length;
     if (failed.length === 0 || pending === 0) return;
-    const planner = paseo.agents.ref(run.plannerAgentId);
-    const current = await planner.refresh().then(() => planner.current(), () => null);
-    if (!current || current.archivedAt || current.status === "closed") return;
-    if (!composerTeamOf(current.metadata) || patternOf(current.metadata) !== "delegate") return;
+    const planner = await liveDelegatePlanner(paseo, run.plannerAgentId);
+    if (!planner) return;
     await planner
       .send(taskFailedReport(run, failed, pending), { activeTurnBehavior: "queue" })
       .catch((error: unknown) => console.error("Orchestrator: notifying planner of failed tasks failed", errorMessage(error)));
@@ -2771,13 +2779,8 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
   }
 
   private async execute(run: Run, paseo: PaseoApi, asked: Limits, adopted?: Map<string, AdoptedTask>): Promise<void> {
-    // The whole change is reviewed when the settings always want it, or when the plan asks for it and reviews are on.
-    // The plan's review likewise, when the planner found its plan risky.
-    let limits = {
-      ...asked,
-      finalReview: asked.finalReview || (asked.review && run.plan?.finalReview === true),
-      planReview: asked.planReview || (asked.review && run.plan?.reviewPlan === true),
-    };
+    // The settings' reviews, and those the plan asks for while reviews are on.
+    let limits = { ...asked, ...runReviews(asked, run.plan) };
     // The plan's and the whole change's reviews need a read-only model: without one, said at the start, not the end.
     if ((limits.planReview || limits.finalReview) && run.planReview === null && run.finalReview === null) {
       const critic = await criticProfile(paseo, run).catch((error: unknown) => messageIn(run.locale, error));
@@ -4172,8 +4175,7 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
 
   private async refreshTimelineCard(run: Run, paseo: PaseoApi): Promise<void> {
     if (!run.plannerAgentId || run.status === "planning") return;
-    await this.refreshLiveRun(run, paseo);
-    await paseo.agents
+    const card = paseo.agents
       .ref(run.plannerAgentId)
       .timeline.append({
         type: "plugin",
@@ -4183,6 +4185,7 @@ ${stillRunningNote([...new Set(pendingAsync.map((entry) => entry.slot))])}`
         data: toRunCard(run),
       })
       .catch((error: unknown) => console.error("Orchestrator: timeline card update failed", errorMessage(error)));
+    await Promise.all([this.refreshLiveRun(run, paseo), card]);
   }
 
   /**
@@ -4312,6 +4315,14 @@ const IDLE_POLL_MS = 2_000;
 
 /** Below the ten minutes Paseo gives a tool call. */
 const ADVISOR_MAX_MS = 9 * 60_000;
+/** A run's planner when it is still a live composer planner of the delegate way of working, else null. */
+async function liveDelegatePlanner(paseo: PaseoApi, plannerAgentId: string): Promise<AgentHandle | null> {
+  const planner = paseo.agents.ref(plannerAgentId);
+  const current = await planner.refresh().then(() => planner.current(), () => null);
+  if (!current || current.archivedAt || current.status === "closed") return null;
+  return isDelegatePlanner(current.metadata) ? planner : null;
+}
+
 /** How long a failed task waits for others before its planner is told: one message for failures close together. */
 const FAILURE_REPORT_DELAY_MS = 15_000;
 /** How long the first task of a run goes alone before the others, so they read its prompt's start from the cache. */

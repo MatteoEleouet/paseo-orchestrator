@@ -31,7 +31,6 @@ import {
   composerTeamOf,
   DEFAULT_WORKFLOW,
   holdsPreset,
-  MAX_FIX_ROUNDS,
   modelRef,
   orchestratorSettings,
   presetFrom,
@@ -39,7 +38,6 @@ import {
   REPO_CONFIG_PATH,
   sameLabel,
   resolveProfile,
-  SCOPE_ENFORCEMENTS,
   SWITCH_KEY,
   PATTERN_KEY,
   MENU_ACCESS,
@@ -52,7 +50,6 @@ import {
   type Role,
   type RoleChoice,
   type RoleInstructions,
-  type ScopeEnforcement,
   type Workflow,
   type WorkflowPreset,
 } from "../shared/settings";
@@ -70,14 +67,13 @@ import { useText, type Translate } from "./i18n";
 import { Button, ChoiceChip } from "./kit";
 import { ROLE_ICONS, useRoleRow } from "./role-row";
 import type { TeamRow } from "./team-editor";
-import { builtInWorkflowText, localCount, workflowSteps } from "./presentation";
+import { builtInWorkflowText, workflowSteps } from "./presentation";
 import { WorkflowPicker } from "./workflow-picker";
 import {
   FallbackEditor,
   InstructionsField,
   OptionRow,
   OptionSwitch,
-  Stepper,
   WideDialog,
   WorkflowEditor,
   type WorkflowStep,
@@ -183,7 +179,7 @@ export function OrchestrateToggle() {
         if (composer.context === "agent") {
           // Started without the orchestrator: the daemon reloads it with the way of working's instructions and tools.
           try {
-            const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+            const nonce = switchNonce();
             const target = parked?.workflow.pattern ?? settings.values.pattern;
             await composer.setMetadata({ [SWITCH_KEY]: nonce });
             await switchRpc({ nonce, pattern: target, locale });
@@ -313,7 +309,7 @@ function ComposerWorkflowEditor({
     if (forking) return;
     setForking(true);
     try {
-      const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      const nonce = switchNonce();
       await composer.setMetadata({ [SWITCH_KEY]: nonce });
       const opened = await forkRpc({ nonce, provider: target.provider, model: target.model, thinking: target.thinking, locale }).finally(() =>
         composer.setMetadata({ [SWITCH_KEY]: null }).catch(() => undefined),
@@ -483,7 +479,7 @@ function ComposerWorkflowEditor({
     const target = patternOfPreset(preset);
     try {
       // The daemon switches first; the dialog and the mode follow only once it did, so a failure changes nothing.
-      const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      const nonce = switchNonce();
       await composer.setMetadata({ [SWITCH_KEY]: nonce });
       try {
         await switchRpc({ nonce, pattern: target, locale });
@@ -622,7 +618,6 @@ function ComposerWorkflowEditor({
       hint: t("workflow.reviewHint"),
       icon: ROLE_ICONS.reviewer,
       badge: t("access.read"),
-      // The planner reviewing needs no reviewer of its own: its model is the planner's, above.
       // The planner reviewing needs no reviewer of its own, unless the plan or the whole change is reviewed too.
       // Read-only by design (its edits are discarded): the orchestrator picks its mode, no picker.
       row: workflow.reviewBy === "planner" && !workflow.planReview && !workflow.finalReview ? undefined : { ...reviewer, modes: undefined },
@@ -1054,18 +1049,18 @@ function CompactThinkingSelect({ role, layout }: { role: CompactRole; layout: Pl
 }
 
 /**
- * Phones: a picked model's mode, as a row of the composer's overflow sheet. Only for the roles that pick one: the
- * implementer, the sidekick, and the reviewer of a planned run; the others always read.
+ * Phones: a picked model's mode, as a row of the composer's overflow sheet. Only for the roles that write: the
+ * implementer and the sidekick; the others always read, in a mode the orchestrator picks.
  */
-function CompactModeSelect({ role, layout }: { role: "implementer" | "reviewer" | "sidekick"; layout: PluginComposerItemProps["layout"] }) {
+function CompactModeSelect({ role, layout }: { role: "implementer" | "sidekick"; layout: PluginComposerItemProps["layout"] }) {
   const { t } = useText();
   const paseo = usePaseo();
-  const { shown, pattern, choice, profile, update } = useCompactRole(role, layout);
+  const { shown, choice, profile, update } = useCompactRole(role, layout);
   const modes = useQuery({ ...hostQueries.modes(paseo, profile?.provider ?? ""), enabled: Boolean(profile) });
   const all = modes.data ?? [];
   // A run works unattended: only the modes that act without asking are offered, each once.
   const acting = all.filter((mode) => !isReadOnlyMode(mode) && isDangerousMode(mode));
-  if (!shown || !choice || all.length === 0 || (role === "reviewer" && pattern !== "delegate")) return null;
+  if (!shown || !choice || all.length === 0) return null;
   const access = ROLE_ACCESS[COMPACT_AS[role]];
   const autoId = (access === "write" ? profile?.writeMode : profile?.readMode) ?? defaultModeOf(all, access);
   const fullId = fullAccessMode(all);
@@ -1096,7 +1091,6 @@ function CompactModeSelect({ role, layout }: { role: "implementer" | "reviewer" 
 }
 
 export const CompactImplementerMode = ({ layout }: PluginComposerItemProps) => <CompactModeSelect role="implementer" layout={layout} />;
-export const CompactReviewerMode = ({ layout }: PluginComposerItemProps) => <CompactModeSelect role="reviewer" layout={layout} />;
 
 export const CompactImplementerSelect = ({ layout }: PluginComposerItemProps) => (
   <CompactProfileSelect role="implementer" layout={layout} />
@@ -1115,3 +1109,8 @@ export const CompactSidekickThinking = ({ layout }: PluginComposerItemProps) => 
 export const CompactSidekickMode = ({ layout }: PluginComposerItemProps) => <CompactModeSelect role="sidekick" layout={layout} />;
 export const CompactAdvisorSelect = ({ layout }: PluginComposerItemProps) => <CompactProfileSelect role="advisor" layout={layout} />;
 export const CompactAdvisorThinking = ({ layout }: PluginComposerItemProps) => <CompactThinkingSelect role="advisor" layout={layout} />;
+
+/** Marks the conversation the daemon must find for a switch: unique enough for one person's open composers. */
+function switchNonce(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}

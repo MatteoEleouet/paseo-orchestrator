@@ -49,9 +49,9 @@ export class PlannerGuard {
 
   /** Called when a planner's turn starts. A checkout git cannot read is not guarded. */
   begin(agentId: string, cwd: string): Promise<unknown> {
-    const snapshot = gitExecutionPaths(cwd)
-        .then((executionPaths) => Promise.all([workingTree(cwd), headOf(cwd), gitExecutionFiles(executionPaths), executionPaths]))
-        .then(([tree, head, execution, executionPaths]) => ({ tree, head, execution, executionPaths }))
+    const execution = gitExecutionPaths(cwd).then(async (executionPaths) => ({ executionPaths, files: await gitExecutionFiles(executionPaths) }));
+    const snapshot = Promise.all([workingTree(cwd), headOf(cwd), execution])
+        .then(([tree, head, { executionPaths, files }]) => ({ tree, head, execution: files, executionPaths }))
         .catch((error: unknown) => {
           console.error(`Orchestrator: snapshot of planner ${agentId}'s checkout failed`, errorMessage(error));
           return null;

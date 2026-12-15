@@ -117,6 +117,47 @@ export function RoleChips({
   );
 }
 
+/** A pressable pill with a status dot: what a team is doing, in the composer. */
+export function ActivityPill({
+  theme,
+  color,
+  border = color,
+  label,
+  accessibilityLabel,
+  onPress,
+}: {
+  theme: PluginTheme;
+  color: string;
+  border?: string;
+  label: string;
+  accessibilityLabel: string;
+  onPress(): void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      onPress={onPress}
+      style={({ pressed }) => ({
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        paddingHorizontal: 10,
+        paddingVertical: 4,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: border,
+        backgroundColor: pressed ? theme.colors.surface2 : theme.colors.surface1,
+      })}
+    >
+      <StatusDot color={color} />
+      <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }} numberOfLines={1}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
 /** A small text link, such as one that unfolds a detail. */
 export function TextLink({ theme, label, onPress, expanded }: { theme: PluginTheme; label: string; onPress(): void; expanded?: boolean }) {
   return (

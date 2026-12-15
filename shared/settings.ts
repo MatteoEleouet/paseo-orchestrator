@@ -451,6 +451,53 @@ export const CREATED_PATTERN_KEY = "orchestrator.createdPattern";
 export const SWITCH_KEY = "orchestrator.switch";
 /** Set on an orchestrated conversation: its own agent id, which its composer does not otherwise know. */
 export const SELF_KEY = "orchestrator.self";
+/** Set on an executor of the advisor pattern: the id of its advisor, continued from one question to the next. */
+export const ADVISOR_KEY = "orchestrator.advisor";
+/** Set on a lead of the lead pattern: its sidekick, continued from one brief to the next. */
+export const SIDEKICK_KEY = "orchestrator.sidekick";
+/** Set on a lead of the lead pattern: map of slot name to its sidekick `{ id, choice }` for parallel briefs. */
+export const SIDEKICKS_KEY = "orchestrator.sidekicks";
+/** Set on a lead or an executor whose work is reviewed: its reviewer, continued from one review to the next. */
+export const COMPANION_REVIEWER_KEY = "orchestrator.reviewer";
+
+/** One helper of a lead or an executor, as its metadata names it. */
+export interface Helper {
+  agentId: string;
+  kind: "sidekick" | "advisor" | "reviewer";
+  /** The sidekick slot it works in; absent for the default sidekick and the other helpers. */
+  slot?: string;
+}
+
+/** The helpers a lead or an executor keeps in its metadata: its sidekick slots, its sidekick, advisor and reviewer. */
+export function helpersOf(metadata: Readonly<Record<string, unknown>>): Helper[] {
+  const idOf = (value: unknown) => {
+    const id = typeof value === "object" && value !== null ? (value as { id?: unknown }).id : undefined;
+    return typeof id === "string" ? id : null;
+  };
+  const found: Helper[] = [];
+  const add = (helper: Helper) => {
+    if (!found.some((entry) => entry.agentId === helper.agentId)) found.push(helper);
+  };
+  const slots = metadata[SIDEKICKS_KEY];
+  if (typeof slots === "object" && slots !== null) {
+    for (const [slot, entry] of Object.entries(slots)) {
+      const id = idOf(entry);
+      if (id) add({ agentId: id, kind: "sidekick", slot });
+    }
+  }
+  const sidekick = idOf(metadata[SIDEKICK_KEY]);
+  if (sidekick) add({ agentId: sidekick, kind: "sidekick" });
+  const advisor = idOf(metadata[ADVISOR_KEY]);
+  if (advisor) add({ agentId: advisor, kind: "advisor" });
+  const reviewer = idOf(metadata[COMPANION_REVIEWER_KEY]);
+  if (reviewer) add({ agentId: reviewer, kind: "reviewer" });
+  return found;
+}
+
+/** A conversation that plans for a team: orchestrated, in the delegate way of working. */
+export function isDelegatePlanner(metadata: Readonly<Record<string, unknown>> | null | undefined): boolean {
+  return composerTeamOf(metadata) !== null && patternOf(metadata) === "delegate";
+}
 
 /** The pattern an orchestrating agent works in: the one it was created with, else the one its team picks now. */
 export function patternOf(metadata: Readonly<Record<string, unknown>> | null | undefined): Pattern {
