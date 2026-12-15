@@ -721,6 +721,20 @@ describe("planner guard", () => {
     assert.throws(() => git(dir, "config", "core.hooksPath"));
   });
 
+  it("makes the hooks folder again when the planner replaced it, and puts its hooks back", async () => {
+    const dir = await checkout();
+    const hooks = join(dir, ".git", "hooks");
+    await writeFile(join(hooks, "pre-commit"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const guard = new PlannerGuard();
+    await guard.begin("planner", dir);
+    await rm(hooks, { recursive: true, force: true });
+    await writeFile(hooks, "not a folder\n");
+    const edits = await guard.end("planner", dir);
+    assert.ok(edits);
+    assert.ok((await stat(hooks)).isDirectory());
+    assert.equal(await readFile(join(hooks, "pre-commit"), "utf8"), "#!/bin/sh\nexit 0\n");
+  });
+
   it("says nothing of a turn that changed nothing", async () => {
     const dir = await checkout();
     const guard = new PlannerGuard();

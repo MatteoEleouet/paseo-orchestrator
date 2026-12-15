@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdtemp, readdir, readFile, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execCommand } from "@getpaseo/plugin/server";
@@ -791,8 +791,11 @@ export async function stashFiles(dir: string, files: readonly string[], message:
 /** One entry of git's config or hooks as found on disk, compared by what it is, never through a link. */
 export type ExecutionEntry =
   | { kind: "file"; content: Buffer; mode: number }
-  /** A link, by its own target and by what that target holds now (null when it does not resolve to a file). */
-  | { kind: "link"; target: string; resolved: Buffer | null }
+  /**
+   * A link, by its own target and by a digest of what that target holds: read only when it resolves to a regular
+   * file of at most a megabyte, else a marker of what it is, so a link to a pipe or a huge file never hangs a read.
+   */
+  | { kind: "link"; target: string; resolved: string }
   | { kind: "other" };
 
 /** Where git's config files and hooks are, resolved once, before anyone could change the config that names them. */
@@ -822,7 +825,7 @@ export async function gitExecutionFiles(paths: ExecutionPaths): Promise<Map<stri
     const info = await lstat(path).catch(() => null);
     if (!info) return;
     if (info.isSymbolicLink()) {
-      entries.set(path, { kind: "link", target: await readlink(path), resolved: await readFile(path).catch(() => null) });
+      entries.set(path, { kind: "link", target: await readlink(path), resolved: await linkDigest(path) });
     } else if (info.isFile()) {
       entries.set(path, { kind: "file", content: await readFile(path), mode: info.mode & 0o7777 });
     } else {
@@ -838,27 +841,54 @@ export async function gitExecutionFiles(paths: ExecutionPaths): Promise<Map<stri
   return entries;
 }
 
+const MAX_LINKED_HOOK_BYTES = 1_000_000;
+
+/** What a link's target holds, as a digest, or what kind of thing it is when that is not a small regular file. */
+async function linkDigest(path: string): Promise<string> {
+  const info = await stat(path).catch(() => null);
+  if (!info) return "missing";
+  if (!info.isFile()) return "not-a-file";
+  if (info.size > MAX_LINKED_HOOK_BYTES) return `large:${info.size}:${info.mtimeMs}`;
+  const content = await readFile(path).catch(() => null);
+  return content ? `sha256:${createHash("sha256").update(content).digest("hex")}:${info.mode & 0o7777}` : "unreadable";
+}
+
 function sameEntry(a: ExecutionEntry | undefined, b: ExecutionEntry | undefined): boolean {
   if (!a || !b || a.kind !== b.kind) return a === b;
   if (a.kind === "file" && b.kind === "file") return a.mode === b.mode && a.content.equals(b.content);
-  if (a.kind === "link" && b.kind === "link") {
-    return a.target === b.target && (a.resolved === null ? b.resolved === null : b.resolved !== null && a.resolved.equals(b.resolved));
-  }
+  if (a.kind === "link" && b.kind === "link") return a.target === b.target && a.resolved === b.resolved;
   return true;
 }
 
 /**
- * Puts git's config and hooks back as `before` held them, at the paths resolved before the turn. Only a file or a
- * link is ever removed, and never through a link; a folder, or a link whose target alone changed, is left as it is
- * and named in `failed`, for the user to check. One failure does not stop the others.
+ * Puts git's config and hooks back as `before` held them, at the paths resolved before the turn. The hooks folder
+ * comes first: replaced by a link or a file, or removed, that one is removed without being followed and the folder
+ * made again, so its hooks go back into a real folder. Otherwise only a file or a link is ever removed, never
+ * through a link; a folder, or a link whose target alone changed, is left as it is and named in `failed`, for the
+ * user to check. One failure does not stop the others.
  */
 export async function restoreExecutionFiles(
   before: Map<string, ExecutionEntry>,
   now: Map<string, ExecutionEntry>,
+  hooks: string,
 ): Promise<{ restored: string[]; failed: string[] }> {
   const restored: string[] = [];
   const failed: string[] = [];
+  const hooksBefore = before.get(hooks);
+  const hooksNow = now.get(hooks);
+  if (hooksBefore?.kind === "other" && hooksNow?.kind !== "other") {
+    try {
+      if (hooksNow) await rm(hooks, { force: true });
+      await mkdir(hooks);
+      restored.push(hooks);
+    } catch {
+      // The folder could not be made again: none of its hooks is written, through whatever stands there.
+      failed.push(hooks);
+      return { restored, failed: [...failed, ...[...before.keys()].filter((path) => path !== hooks && path.startsWith(hooks))] };
+    }
+  }
   for (const path of new Set([...before.keys(), ...now.keys()])) {
+    if (path === hooks && restored.includes(hooks)) continue;
     const old = before.get(path);
     const current = now.get(path);
     if (sameEntry(old, current)) continue;

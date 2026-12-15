@@ -67,7 +67,7 @@ export class PlannerGuard {
     // Git's own files first, at the paths resolved before the turn, before git reads a config the planner changed.
     const execution = await gitExecutionFiles(before.executionPaths);
     // What git would run later goes back at once: a hook left there would run at the user's next commit.
-    const { restored: gitRestored, failed: gitFailed } = await restoreExecutionFiles(before.execution, execution);
+    const { restored: gitRestored, failed: gitFailed } = await restoreExecutionFiles(before.execution, execution, before.executionPaths.hooks);
     if (gitFailed.length > 0) console.error(`Orchestrator: could not put back ${gitFailed.join(", ")} after planner ${agentId}`);
     const [tree, head] = await Promise.all([workingTree(cwd), headOf(cwd)]);
     const headMoved = head !== before.head;
