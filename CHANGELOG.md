@@ -2,6 +2,7 @@
 
 ## 0.5.1
 
+- **The planner works on its own until the request is done.** It asks the user only when the request itself is ambiguous, before its first plan. After a run it checks the result itself when in doubt, retries failed tasks or proposes the follow-up plan at once, and reports what it did, instead of asking for approval.
 - **The planner reports evidence, not doubts.** The report of a finished run gives, for each task done, its implementer's summary (what changed and how it was verified), so the planner can tell the outcome instead of asking you to check it.
 - **An implementer stuck asks instead of digging.** Its instructions tell it to call `ask_planner` when something outside its task blocks it (a failure already there, a broken environment) or after about ten minutes without progress, rather than spend its time limit investigating alone.
 - **The planner decides how many tasks run at once.** A plan carries its own `parallelism`, chosen from how independent its tasks are, how likely they are to conflict at merge and how heavy they are to build and test; the planning instructions say how to choose it, and a plan review flags a value that runs conflicting tasks together. A lead decides the same way how many sidekick slots to open. The setting becomes **Auto** by default (settings version 7 moves the old default of 3 to Auto); a number set in the settings or in `.agents/orchestrator.json` is now a ceiling on the planner's choice, not a fixed count.
