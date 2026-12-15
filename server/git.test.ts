@@ -706,6 +706,21 @@ describe("planner guard", () => {
     assert.equal(await readFile(join(dir, ".git", "config"), "utf8"), config);
   });
 
+  it("never deletes what a hooks path the planner set points to", async () => {
+    const dir = await checkout();
+    const elsewhere = await mkdtemp(join(tmpdir(), "orchestrator-elsewhere-"));
+    roots.push(elsewhere);
+    await writeFile(join(elsewhere, "precious.txt"), "keep me\n");
+    const guard = new PlannerGuard();
+    await guard.begin("planner", dir);
+    git(dir, "config", "core.hooksPath", elsewhere);
+    const edits = await guard.end("planner", dir);
+    assert.ok(edits);
+    assert.equal(await readFile(join(elsewhere, "precious.txt"), "utf8"), "keep me\n");
+    // The config that pointed there is put back.
+    assert.throws(() => git(dir, "config", "core.hooksPath"));
+  });
+
   it("says nothing of a turn that changed nothing", async () => {
     const dir = await checkout();
     const guard = new PlannerGuard();

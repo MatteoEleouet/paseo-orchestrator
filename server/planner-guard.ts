@@ -1,5 +1,15 @@
 import { errorMessage } from "../shared/format";
-import { filesBetweenTrees, gitExecutionFiles, headOf, restoreExecutionFiles, stashFiles, workingTree, type ExecutionEntry } from "./git";
+import {
+  filesBetweenTrees,
+  gitExecutionFiles,
+  gitExecutionPaths,
+  headOf,
+  restoreExecutionFiles,
+  stashFiles,
+  workingTree,
+  type ExecutionEntry,
+  type ExecutionPaths,
+} from "./git";
 
 /** What the checkout held when a planner's turn started. */
 interface Snapshot {
@@ -7,6 +17,8 @@ interface Snapshot {
   head: string;
   /** The repository's config and hooks: a change there would run at the user's next commit. */
   execution: Map<string, ExecutionEntry>;
+  /** Where they are, resolved at the start: never again from a config the planner may have changed. */
+  executionPaths: ExecutionPaths;
 }
 
 /** What a planner's turn changed in its checkout, once put aside. */
@@ -35,8 +47,9 @@ export class PlannerGuard {
 
   /** Called when a planner's turn starts. A checkout git cannot read is not guarded. */
   begin(agentId: string, cwd: string): Promise<unknown> {
-    const snapshot = Promise.all([workingTree(cwd), headOf(cwd), gitExecutionFiles(cwd)])
-        .then(([tree, head, execution]) => ({ tree, head, execution }))
+    const snapshot = gitExecutionPaths(cwd)
+        .then((executionPaths) => Promise.all([workingTree(cwd), headOf(cwd), gitExecutionFiles(executionPaths), executionPaths]))
+        .then(([tree, head, execution, executionPaths]) => ({ tree, head, execution, executionPaths }))
         .catch((error: unknown) => {
           console.error(`Orchestrator: snapshot of planner ${agentId}'s checkout failed`, errorMessage(error));
           return null;
@@ -51,10 +64,12 @@ export class PlannerGuard {
     this.snapshots.delete(agentId);
     const before = pending ? await pending : null;
     if (!before) return null;
-    const [tree, head, execution] = await Promise.all([workingTree(cwd), headOf(cwd), gitExecutionFiles(cwd)]);
+    // Git's own files first, at the paths resolved before the turn, before git reads a config the planner changed.
+    const execution = await gitExecutionFiles(before.executionPaths);
     // What git would run later goes back at once: a hook left there would run at the user's next commit.
     const { restored: gitRestored, failed: gitFailed } = await restoreExecutionFiles(before.execution, execution);
     if (gitFailed.length > 0) console.error(`Orchestrator: could not put back ${gitFailed.join(", ")} after planner ${agentId}`);
+    const [tree, head] = await Promise.all([workingTree(cwd), headOf(cwd)]);
     const headMoved = head !== before.head;
     const files = await filesBetweenTrees(cwd, before.tree, tree);
     if (files.length === 0 && !headMoved && gitRestored.length === 0 && gitFailed.length === 0) return null;
